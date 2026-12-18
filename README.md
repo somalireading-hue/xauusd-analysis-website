@@ -68,22 +68,21 @@ and the browser without burning API credits.
 
 ## Deploy runbook
 
-Both Vercel projects are **sourceless** in this account (created via the API —
-they do not auto-deploy from git pushes), so deployments are triggered manually:
+The repo is the source of truth for both projects; pushes to the branch trigger
+auto-deployments (preview). The production deployment is triggered explicitly
+(production target from the branch) since the branch is not `main`.
 
-1. Run `npm run build` and `pytest service/tests -q` (or `npm run build` on Vercel).
-2. Push the branch to GitHub — the repo is the source of truth for both projects.
-3. In the Vercel dashboard, trigger a deployment of the dashboard project
-   (`xauusd-analysis-website`, framework Next.js) from the branch, then deploy the
-   Python service project (`xauusd-smc-service`, root directory `service/`).
-   Alternatively deploy from the CLI: `vercel deploy`.
-4. Verify the service deployed — hit `https://<service>.vercel.app/api/analyze`
-   with `GET` (should return `{"ok":true,...}`).
-5. Set `PYTHON_SERVICE_URL` = the service's base URL (no trailing slash) on the
-   dashboard project.
+1. `npm run build` and `pytest service/tests -q` (or let Vercel build).
+2. Push the branch to GitHub — this creates preview deployments on both projects.
+3. Trigger production deployments of the dashboard and the Python service from
+   the branch (production target, then verify both are `READY`/`PROMOTED`).
+4. Verify the service — `GET /api/analyze` on the service URL (should return
+   `{"ok":true,...}`).
+5. Set `PYTHON_SERVICE_URL` = the service production URL on the dashboard project
+   (once set, rebuild the dashboard so it's baked in).
 6. Trigger a manual scan:
    `curl -X GET https://<dashboard>/api/cron/scan-xauusd -H "Authorization: Bearer $CRON_SECRET"`
-   — or let the hourly Vercel Cron do it.
+   — or let the (daily) Vercel Cron do it.
 7. Open the dashboard — it reads the Supabase cache.
 
 ## Development
@@ -119,11 +118,27 @@ momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 
 - **Verified here**: production build (Next.js), the service engine (pytest, 6/6
   against synthetic OHLCV), dashboard render (HTTP 200, all four panels, graceful
-  no-config state), Vercel projects created, Supabase schema applied (+ column
-  migration), env vars provisioned.
-- **Needs a real deploy to fully verify**: the cron running against the live
-  Python service, and the service fetching live yfinance candles (needs outbound
-  network from Vercel, which the sandbox does not have for Yahoo Finance).
+  no-config state), Vercel projects created (dashboard + Python service, production
+  deployments READY), Supabase schema applied (+ column migration), env vars
+  provisioned.
+- **Deployed** (2026-12-18, branch `arena/9da3eca3-xauusd-analysis-website`):
+  - dashboard `xauusd-analysis-website` (Next.js, production) —
+    https://xauusd-analysis-website-somalireading-2111.vercel.app
+    (cron `0 0 * * *` registered, `PYTHON_SERVICE_URL` = the service production URL)
+  - service `xauusd-smc-service` (Python, production, root `service/`) —
+    https://xauusd-smc-service-somalireading-2111.vercel.app
+    (`POST /api/analyze`, `maxDuration: 60`, `memory: 1024`)
+- **Needs the user / the live cron to fully verify**: the first scheduled scan
+  (the cron runs once per day at 00:00 UTC; the route has a 30-minute re-fetch
+  guard, so overlapping runs are cheap no-ops) and the service fetching live yfinance candles (outbound from Vercel —
+  the sandbox has none). Trigger one immediately with:
+  `curl -X GET https://xauusd-analysis-website-somalireading-2111.vercel.app/api/cron/scan-xauusd -H "Authorization: Bearer $CRON_SECRET"`
+  — then confirm rows in Supabase (`scan_runs`, `candles`, `signals`) and that the
+  dashboard shows all four panels.
+- **Not deployable from the sandbox**: pushing the service to the standalone
+  repo `somalireading-hue/xauusd-analysis-service` is blocked by the integration
+  (403, see the repo-layout note above). Service currently lives in this repo's
+  `service/` directory.
 - The HMS summary metrics (Flow / Struct / Liquid / Diverg) are transparent
   heuristics over the cached rows — they are honest read-outs, not
   predictions.
