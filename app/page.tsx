@@ -3,6 +3,7 @@ import CandleChart, { type ChartCandle, type ChartMarker, type ChartPriceLine } 
 import { HudTable, StatusBar, SignalFeed, WaveStatus, LiqSummary } from "@/app/components/panels"
 import { getDashboardData } from "@/lib/fetch"
 import { summarize, rsiOfLast } from "@/lib/summary"
+import RefreshButton from "@/app/components/RefreshButton"
 import { isConfigured } from "@/lib/supabase"
 import type { DashboardData } from "@/lib/types"
 
@@ -164,10 +165,13 @@ export default async function Page({
           <span className="brand-mark">●</span>
           <h1>XAU/USD SMC Scanner</h1>
         </div>
-        <nav className="interval-toggle" aria-label="Timeframe">
-          <a href="/?interval=1h" className={interval === "1h" ? "active" : ""}>1H</a>
-          <a href="/?interval=4h" className={interval === "4h" ? "active" : ""}>4H</a>
-        </nav>
+        <div className="header-actions">
+          <nav className="interval-toggle" aria-label="Timeframe">
+            <a href="/?interval=1h" className={interval === "1h" ? "active" : ""}>1H</a>
+            <a href="/?interval=4h" className={interval === "4h" ? "active" : ""}>4H</a>
+          </nav>
+          <RefreshButton interval={interval} />
+        </div>
       </header>
 
       {!isConfigured() ? (

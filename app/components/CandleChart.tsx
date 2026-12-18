@@ -136,7 +136,7 @@ export default function CandleChart({ data, markers = [], lines = [], height = 3
   if (data.length === 0) {
     return (
       <div className="chart-empty" style={{ height }}>
-        <p>No candles yet — run the scanner (cron or dashboard refresh).</p>
+        <p>No candles yet — press <strong>Run scan</strong> in the header, or let the daily cron rescan.</p>
       </div>
     )
   }

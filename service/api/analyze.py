@@ -70,10 +70,24 @@ class handler(BaseHTTPRequestHandler):
         swing_limit = int(body.get("swing_limit", 50))
 
         try:
+            used = source
+            df = None
+            fallback_note = None
+
             if source == "spot":
                 df = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
             else:
                 df = feeds.fetch_candles(symbol=symbol, interval=interval, period=period)
+                # Resilient dual-feed: if Yahoo Finance fails or returns too few
+                # rows, fall back to the Twelve Data spot feed (if an API key is
+                # configured). The payload reports which feed actually served the
+                # data.
+                if df is None or len(df) < 30:
+                    spot = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
+                    if spot is not None and len(spot) >= 30:
+                        df = spot
+                        fallback_note = "yfinance unavailable, used twelvedata spot"
+                        used = "spot"
 
             if df is None or len(df) < 30:
                 self._send_json(
@@ -89,11 +103,17 @@ class handler(BaseHTTPRequestHandler):
             analysis = analyze(df, swing_length=swing_length, limit=swing_limit)
             payload = {
                 "ok": True,
-                "symbol": symbol,
+                "symbol": symbol if used != "spot" else "XAU/USD",
                 "interval": interval,
-                "source": source,
+                "source": used,
                 "fetched_at": analysis["meta"].get("fetched_at"),
-                "meta": {**analysis["meta"], "symbol": symbol, "interval": interval, "source": source},
+                "meta": {
+                    **analysis["meta"],
+                    "symbol": symbol if used != "spot" else "XAU/USD",
+                    "interval": interval,
+                    "source": used,
+                    **({"fallback_note": fallback_note} if fallback_note else {}),
+                },
                 "candles": candles_to_json(df, limit=candle_limit),
                 "swings": analysis["swings"],
                 "bos_choch": analysis["bos_choch"],

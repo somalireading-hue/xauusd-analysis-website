@@ -202,3 +202,48 @@ html, body {
   color: var(--muted); font-size: 11px; letter-spacing: 0.02em;
 }
 .footer-muted { color: #5f6e82; }
+
+/* Run scan button */
+.header-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.run-scan {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.run-scan button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #0b0d10;
+  background: linear-gradient(180deg, #f5c542, #e0a80d);
+  border: 1px solid #c99415;
+  border-radius: 999px;
+  padding: 7px 16px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.run-scan button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.run-scan button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.run-scan-ok {
+  font-size: 12px;
+  color: #3fb68f;
+}
+.run-scan-error {
+  font-size: 11px;
+  color: #e85d5d;
+  max-width: 220px;
+}
+.run-scan-note {
+  font-size: 10px;
+  color: #8b929e;
+  max-width: 200px;
+  line-height: 1.3;
+}
