@@ -21,12 +21,20 @@ projects — the Vercel "Services" pattern).
 }
 ```
 
+Accepted intervals are `1h`, `4h`, `1d`, and `1wk`; sources are `futures` and
+`spot`; symbols are `GC=F` and `XAU/USD`. `swing_length` is bounded to 1–50,
+`candle_limit` to 1–5000, and `swing_limit` to 1–1000. Request bodies are limited
+to 64 KiB. Malformed JSON and invalid parameters return HTTP 400 before any
+feed call. TwelveData intraday requests explicitly use `timezone=UTC` and
+`order=asc`; returned timestamps are normalized to aware UTC.
+
 Returns a full analysis payload: candles, swings, BOS/CHOCH, order blocks, FVG,
 liquidity zones, previous high/low, wave records, confluence signals, momentum,
 exhaustion, and metadata. `GET /api/analyze` returns a health check.
 
-Fails soft — network/data failures return HTTP 200 with `meta.error` /
-`ok: false`, never a silent hang.
+Fails soft — network/data failures return HTTP 200 with a top-level `error` and
+`ok: false` (plus metadata when available), never a silent hang. This validity/fail-soft boundary does not make
+the legacy full-frame analysis causal or backtest-validated.
 
 ## Environment
 
@@ -38,3 +46,11 @@ Fails soft — network/data failures return HTTP 200 with `meta.error` /
 This service computes and returns data over HTTP only. The Next.js cron route
 (`app/api/cron/scan-xauusd`) calls it and persists to Supabase — the service
 itself never writes to the database.
+
+## Research audit
+
+The causal research engine, backtester, walk-forward selector, feed-alignment
+diagnostics, and verification drivers are under `lib/` and `scripts/`. They are
+not wired to this production endpoint. See [`../docs/QUANT_AUDIT.md`](../docs/QUANT_AUDIT.md)
+for the no-promotion decision, exact results, touched-holdout warning, and
+reproduction commands.

@@ -9,6 +9,19 @@ runs the market-structure analysis, and writes the results to Supabase every
 ~hour. The dashboard reads the cached state, so it loads instantly for the bot
 and the browser without burning API credits.
 
+## Causal research audit — no strategy promoted
+
+See **[`docs/QUANT_AUDIT.md`](docs/QUANT_AUDIT.md)** for the 2026-12-18 causal
+engine review, nested walk-forward results, frozen-config external evaluation,
+feed/cost limitations, freeze-hash verification, and reproducible drivers.
+**No candidate passed the promotion gates.** The production scanner still uses
+the legacy full-frame `smartmoneyconcepts` engine; its signals and `last.close`
+risk levels are reference output, not causally validated executions. The
+GetData external sample has already been evaluated and must not be reused for
+retuning or a fresh-OOS claim. Feed labels now identify the last-scan provider,
+but stored futures/spot history is not feed-aligned and no Supabase strategy
+schema was promoted.
+
 ## Architecture
 
 ```
@@ -52,7 +65,7 @@ and the browser without burning API credits.
   **Signal Engine // 3-way confluence** (bottom-right): `[STRUCT]` `[LIQ]` `[WAVES]`
   status lights + terminal log streaming SCAN/SWEEP/SIGNAL rows with neon ALERT
   rows (glowing border) + browser toast on 3/3 agreement.
-  The header shows a live spot ticker, feed badge (`GC=F Volume` / `TwelveData`),
+  The header shows a live spot ticker, a source-aware last-scan feed badge,
   timeframe toggle (1H/4H), a manual Run Scan trigger and a full-width
   **Risk · ATR(14)** strip — entry (last close), stop (1.5 × ATR) and
   TP1/TP2/TP3 in risk multiples (1× / 2× / 3×), composited from the latest
@@ -88,7 +101,7 @@ The repo is the source of truth for both projects; pushes to the branch trigger
 auto-deployments (preview). The production deployment is triggered explicitly
 (production target from the branch) since the branch is not `main`.
 
-1. `npm run build` and `pytest service/tests -q` (or let Vercel build).
+1. `npm run typecheck && npm run build` and `PYTHONPATH=service pytest service/tests -q` (or let Vercel build).
 2. Push the branch to GitHub — this creates preview deployments on both projects.
 3. Trigger production deployments of the dashboard and the Python service from
    the branch (production target, then verify both are `READY`/`PROMOTED`).
@@ -107,7 +120,7 @@ auto-deployments (preview). The production deployment is triggered explicitly
 npm install
 npm run dev        # dashboard (needs SUPABASE_URL + anon key in .env.local)
 npm run build      # production build
-pytest service/tests -q   # Python service tests
+PYTHONPATH=service pytest service/tests -q   # Python service + research tests
 ```
 
 Dashboard renders a clear "Supabase is not configured" banner when the
@@ -132,8 +145,9 @@ momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 
 ## Honest status / limitations
 
-- **Verified here**: production build (Next.js), the service engine (pytest, 6/6
-  against synthetic OHLCV), dashboard render (HTTP 200, all four panels, graceful
+- **Earlier baseline verification** (the current research evidence and limits are
+  in the audit above): production build (Next.js), the baseline service engine
+  (pytest, 6/6 against synthetic OHLCV), dashboard render (HTTP 200, all four panels, graceful
   no-config state), Vercel projects created (dashboard + Python service, production
   deployments READY), Supabase schema applied (+ column migration), env vars
   provisioned.

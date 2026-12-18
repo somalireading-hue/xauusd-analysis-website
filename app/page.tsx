@@ -30,6 +30,7 @@ import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
+import { feedLabel } from "@/lib/feed"
 import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
@@ -576,7 +577,7 @@ export default async function Page({
           <span>CONTENT ABOVE</span>
         </div>
         <div className="footer-row">
-          <span>XAU/USD · {data.symbol} futures · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
+          <span>Last scan: {feedLabel(data.scan?.source)} · Supabase history is not feed-aligned · {chartData.length} candles rendered · {interval.toUpperCase()} · legacy signals, not validated executions</span>
           <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow}</span>
         </div>
       </footer>

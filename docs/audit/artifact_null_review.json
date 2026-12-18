@@ -1,0 +1,194 @@
+{
+  "scope": "schema/semantics review only; saved result numbers are not modified",
+  "null_interpretation": {
+    "cooldown": "null means inherit lookback",
+    "liquidity_fallback_r": "null means reject when no liquidity target exists",
+    "zero_trade_rates": "undefined, not zero",
+    "infinite_pf": "no losing net-R trade in that block; unstable, not a precise estimate",
+    "degenerate_bootstrap": "identical interval endpoints; no resampling uncertainty in that artifact"
+  },
+  "totals": {
+    "metric_blocks": 688,
+    "zero_trade_blocks": 250,
+    "undefined_metric_values": 1590,
+    "unexpected_nulls": [],
+    "canonical_fields_absent": 3314,
+    "legacy_metric_labels": 1376,
+    "infinite_pf_cells": 59,
+    "bootstrap_blocks": 236,
+    "degenerate_bootstrap_intervals": [
+      "folds[0].research_out_of_sample.bootstrap",
+      "research.bootstrap"
+    ],
+    "intentional_config_nulls": {
+      "cooldown": 839,
+      "liquidity_fallback_r": 63
+    }
+  },
+  "files": {
+    ".cache/walk_forward/nested_1h.json": {
+      "metric_blocks": 66,
+      "zero_trade_blocks": 0,
+      "undefined_metric_values": 4,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 198,
+      "legacy_metric_labels": 132,
+      "infinite_pf_cells": 2,
+      "bootstrap_blocks": 20,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 124,
+        "liquidity_fallback_r": 1
+      }
+    },
+    ".cache/walk_forward/nested_4h.json": {
+      "metric_blocks": 66,
+      "zero_trade_blocks": 14,
+      "undefined_metric_values": 107,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 268,
+      "legacy_metric_labels": 132,
+      "infinite_pf_cells": 19,
+      "bootstrap_blocks": 20,
+      "degenerate_bootstrap_intervals": [
+        "folds[0].research_out_of_sample.bootstrap"
+      ],
+      "intentional_config_nulls": {
+        "cooldown": 75,
+        "liquidity_fallback_r": 28
+      }
+    },
+    ".cache/walk_forward/freeze_1h.json": {
+      "metric_blocks": 18,
+      "zero_trade_blocks": 0,
+      "undefined_metric_values": 0,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 54,
+      "legacy_metric_labels": 36,
+      "infinite_pf_cells": 0,
+      "bootstrap_blocks": 3,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 20,
+        "liquidity_fallback_r": 3
+      }
+    },
+    ".cache/walk_forward/freeze_4h.json": {
+      "metric_blocks": 18,
+      "zero_trade_blocks": 2,
+      "undefined_metric_values": 24,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 64,
+      "legacy_metric_labels": 36,
+      "infinite_pf_cells": 12,
+      "bootstrap_blocks": 3,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 20,
+        "liquidity_fallback_r": 10
+      }
+    },
+    ".cache/walk_forward_external/external_1h.json": {
+      "metric_blocks": 3,
+      "zero_trade_blocks": 0,
+      "undefined_metric_values": 0,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 9,
+      "legacy_metric_labels": 6,
+      "infinite_pf_cells": 0,
+      "bootstrap_blocks": 3,
+      "degenerate_bootstrap_intervals": [
+        "research.bootstrap"
+      ],
+      "intentional_config_nulls": {
+        "cooldown": 18,
+        "liquidity_fallback_r": 0
+      }
+    },
+    ".cache/walk_forward_external/external_4h.json": {
+      "metric_blocks": 3,
+      "zero_trade_blocks": 3,
+      "undefined_metric_values": 18,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 24,
+      "legacy_metric_labels": 6,
+      "infinite_pf_cells": 0,
+      "bootstrap_blocks": 3,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 3,
+        "liquidity_fallback_r": 1
+      }
+    },
+    ".cache/factor_audit/factors_1h.json": {
+      "metric_blocks": 185,
+      "zero_trade_blocks": 8,
+      "undefined_metric_values": 69,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 595,
+      "legacy_metric_labels": 370,
+      "infinite_pf_cells": 4,
+      "bootstrap_blocks": 74,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 492,
+        "liquidity_fallback_r": 13
+      }
+    },
+    ".cache/factor_audit/factors_4h.json": {
+      "metric_blocks": 185,
+      "zero_trade_blocks": 163,
+      "undefined_metric_values": 992,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 1370,
+      "legacy_metric_labels": 370,
+      "infinite_pf_cells": 6,
+      "bootstrap_blocks": 74,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 51,
+        "liquidity_fallback_r": 1
+      }
+    },
+    ".cache/factor_audit/sensitivity_1h.json": {
+      "metric_blocks": 72,
+      "zero_trade_blocks": 0,
+      "undefined_metric_values": 4,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 216,
+      "legacy_metric_labels": 144,
+      "infinite_pf_cells": 4,
+      "bootstrap_blocks": 18,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 18,
+        "liquidity_fallback_r": 0
+      }
+    },
+    ".cache/factor_audit/sensitivity_4h.json": {
+      "metric_blocks": 72,
+      "zero_trade_blocks": 60,
+      "undefined_metric_values": 372,
+      "unexpected_nulls": [],
+      "canonical_fields_absent": 516,
+      "legacy_metric_labels": 144,
+      "infinite_pf_cells": 12,
+      "bootstrap_blocks": 18,
+      "degenerate_bootstrap_intervals": [],
+      "intentional_config_nulls": {
+        "cooldown": 18,
+        "liquidity_fallback_r": 6
+      }
+    }
+  },
+  "sensitivity_path_pairs": {
+    "1h": {
+      "pairs": 9,
+      "identical_metric_pairs": 9
+    },
+    "4h": {
+      "pairs": 9,
+      "identical_metric_pairs": 9
+    }
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "development/1h/selected": {
+    "trades": 24,
+    "errors": [],
+    "net_r_reconciled": 4.416425560141225,
+    "net_usd_reconciled": 35.73904698512901,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 24,
+    "csv_columns": 33
+  },
+  "development/1h/research": {
+    "trades": 18,
+    "errors": [],
+    "net_r_reconciled": -1.3323233728403479,
+    "net_usd_reconciled": -10.290189490110475,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 18,
+    "csv_columns": 33
+  },
+  "development/1h/baseline": {
+    "trades": 13,
+    "errors": [],
+    "net_r_reconciled": 1.4718166087229494,
+    "net_usd_reconciled": 22.316062694542747,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 13,
+    "csv_columns": 33
+  },
+  "development/4h/selected": {
+    "trades": 0,
+    "errors": [],
+    "net_r_reconciled": 0,
+    "net_usd_reconciled": 0,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 0,
+    "csv_columns": 33
+  },
+  "development/4h/research": {
+    "trades": 6,
+    "errors": [],
+    "net_r_reconciled": -6.132209279707162,
+    "net_usd_reconciled": -70.43133768463,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 6,
+    "csv_columns": 33
+  },
+  "development/4h/baseline": {
+    "trades": 0,
+    "errors": [],
+    "net_r_reconciled": 0,
+    "net_usd_reconciled": 0,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 0,
+    "csv_columns": 33
+  },
+  "external/1h/selected": {
+    "trades": 9,
+    "errors": [],
+    "net_r_reconciled": 2.4115468118441385,
+    "net_usd_reconciled": 87.95515017725137,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 9,
+    "csv_columns": 33
+  },
+  "external/1h/research": {
+    "trades": 3,
+    "errors": [],
+    "net_r_reconciled": 1.9762824552086287,
+    "net_usd_reconciled": 72.57158700409495,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 3,
+    "csv_columns": 33
+  },
+  "external/1h/baseline": {
+    "trades": 3,
+    "errors": [],
+    "net_r_reconciled": 2.980505538233677,
+    "net_usd_reconciled": 90.03550047612245,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 3,
+    "csv_columns": 33
+  },
+  "external/4h/selected": {
+    "trades": 0,
+    "errors": [],
+    "net_r_reconciled": 0,
+    "net_usd_reconciled": 0,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 0,
+    "csv_columns": 33
+  },
+  "external/4h/research": {
+    "trades": 0,
+    "errors": [],
+    "net_r_reconciled": 0,
+    "net_usd_reconciled": 0,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 0,
+    "csv_columns": 33
+  },
+  "external/4h/baseline": {
+    "trades": 0,
+    "errors": [],
+    "net_r_reconciled": 0,
+    "net_usd_reconciled": 0,
+    "scope": "saved-artifact accounting consistency; not raw-candle or fill-path reconstruction",
+    "csv_rows": 0,
+    "csv_columns": 33
+  }
+}

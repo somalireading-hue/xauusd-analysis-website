@@ -28,6 +28,51 @@ from lib import feeds  # noqa: E402
 from lib.analysis import analyze, candles_to_json  # noqa: E402
 
 
+MAX_BODY_BYTES = 64 * 1024
+ALLOWED_INTERVALS = {"1h", "4h", "1d", "1wk"}
+ALLOWED_SOURCES = {"futures", "spot"}
+ALLOWED_SYMBOLS = {"GC=F", "XAU/USD"}
+
+
+def _bounded_int(body, key, default, minimum, maximum):
+    value = body.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{key} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} must be an integer") from exc
+    if parsed < minimum or parsed > maximum:
+        raise ValueError(f"{key} must be between {minimum} and {maximum}")
+    return parsed
+
+
+def _request_params(body):
+    if not isinstance(body, dict):
+        raise ValueError("JSON body must be an object")
+    symbol = body.get("symbol", "GC=F")
+    interval = body.get("interval", "1h")
+    period = body.get("period", "1mo")
+    source = body.get("source", "futures")
+    if not isinstance(symbol, str) or symbol not in ALLOWED_SYMBOLS:
+        raise ValueError(f"symbol must be one of {sorted(ALLOWED_SYMBOLS)}")
+    if not isinstance(interval, str) or interval not in ALLOWED_INTERVALS:
+        raise ValueError(f"interval must be one of {sorted(ALLOWED_INTERVALS)}")
+    if not isinstance(period, str) or not period.strip() or len(period) > 16:
+        raise ValueError("period must be a non-empty string of at most 16 characters")
+    if not isinstance(source, str) or source not in ALLOWED_SOURCES:
+        raise ValueError(f"source must be one of {sorted(ALLOWED_SOURCES)}")
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "period": period,
+        "source": source,
+        "swing_length": _bounded_int(body, "swing_length", 5, 1, 50),
+        "candle_limit": _bounded_int(body, "candle_limit", 200, 1, 5000),
+        "swing_limit": _bounded_int(body, "swing_limit", 50, 1, 1000),
+    }
+
+
 class handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # noqa: A002 - silence per-request spam
         return
@@ -55,19 +100,22 @@ class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > MAX_BODY_BYTES:
+                raise ValueError("invalid request size")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             body = json.loads(raw.decode("utf-8")) if raw else {}
-        except Exception:
-            self._send_json(400, {"ok": False, "error": "invalid JSON body"})
+            params = _request_params(body)
+        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(400, {"ok": False, "error": f"invalid request: {exc}"})
             return
 
-        symbol = body.get("symbol", "GC=F")
-        interval = body.get("interval", "1h")
-        period = body.get("period", "1mo")
-        swing_length = int(body.get("swing_length", 5))
-        source = body.get("source", "futures")
-        candle_limit = int(body.get("candle_limit", 200))
-        swing_limit = int(body.get("swing_limit", 50))
+        symbol = params["symbol"]
+        interval = params["interval"]
+        period = params["period"]
+        swing_length = params["swing_length"]
+        source = params["source"]
+        candle_limit = params["candle_limit"]
+        swing_limit = params["swing_limit"]
 
         try:
             used = source

@@ -11,6 +11,7 @@ All functions fail soft: they return ``None`` and let the caller decide
 import os
 import time
 import datetime
+from urllib.parse import urlencode
 
 import pandas as pd
 
@@ -92,9 +93,17 @@ def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
             "1d": "1day",
             "1wk": "1week",
         }.get(interval, "1h")
-        url = (
-            "https://api.twelvedata.com/time_series"
-            f"?symbol={symbol}&interval={v}&outputsize=5000&apikey={api_key}"
+        # Intraday TwelveData defaults to Exchange time. Pin UTC explicitly so
+        # naive parsing below cannot silently mix broker/exchange calendars.
+        url = "https://api.twelvedata.com/time_series?" + urlencode(
+            {
+                "symbol": symbol,
+                "interval": v,
+                "outputsize": 5000,
+                "apikey": api_key,
+                "timezone": "UTC",
+                "order": "asc",
+            }
         )
         resp = requests.get(url, timeout=30)
         resp.raise_for_status()
@@ -104,7 +113,10 @@ def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
             return None
         rows = []
         for item in values:
-            t = datetime.datetime.fromisoformat(item["datetime"].replace("Z", "+00:00"))
+            # Naive values are UTC only because this request explicitly asked
+            # for timezone=UTC. Respect an offset if a provider includes one.
+            t = pd.Timestamp(item["datetime"])
+            t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
             rows.append(
                 {
                     "time": t,

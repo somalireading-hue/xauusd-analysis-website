@@ -1,0 +1,13 @@
+domain,timeframe,series,trades,errors,net_r_reconciled,net_usd_reconciled,scope,csv_rows,csv_columns
+development,1h,selected,24,[],4.416425560141225,35.73904698512901,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,24,33
+development,1h,research,18,[],-1.3323233728403479,-10.290189490110475,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,18,33
+development,1h,baseline,13,[],1.4718166087229494,22.316062694542747,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,13,33
+development,4h,selected,0,[],0,0,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,0,33
+development,4h,research,6,[],-6.132209279707162,-70.43133768463,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,6,33
+development,4h,baseline,0,[],0,0,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,0,33
+external,1h,selected,9,[],2.4115468118441385,87.95515017725137,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,9,33
+external,1h,research,3,[],1.9762824552086287,72.57158700409495,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,3,33
+external,1h,baseline,3,[],2.980505538233677,90.03550047612245,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,3,33
+external,4h,selected,0,[],0,0,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,0,33
+external,4h,research,0,[],0,0,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,0,33
+external,4h,baseline,0,[],0,0,saved-artifact accounting consistency; not raw-candle or fill-path reconstruction,0,33
