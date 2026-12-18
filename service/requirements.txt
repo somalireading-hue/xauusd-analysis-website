@@ -1,4 +1,5 @@
-smartmoneyconcepts
-pandas
-yfinance
-requests
+smartmoneyconcepts>=0.4.0
+pandas>=2.0.0
+numpy>=2.0.0
+yfinance>=0.2.40
+requests>=2.31.0

@@ -1,2 +1,15 @@
+[project]
+name = "xauusd-smc-service"
+version = "1.0.0"
+description = "XAU/USD SMC analysis service"
+requires-python = ">=3.10"
+dependencies = [
+    "smartmoneyconcepts>=0.4.0",
+    "pandas>=2.0.0",
+    "numpy>=2.0.0",
+    "yfinance>=0.2.40",
+    "requests>=2.31.0",
+]
+
 [tool.vercel]
 entrypoint = "api.analyze:handler"
