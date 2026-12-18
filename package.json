@@ -4,6 +4,7 @@
   "private": true,
   "description": "Cloud-native XAU/USD Smart Money Concepts scanner and chart viewer (Next.js + Supabase + Vercel)",
   "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

@@ -11,12 +11,13 @@ import {
   type IChartApi,
   type ISeriesPrimitive,
   type IPrimitivePaneView,
-  type SeriesMarker,
   type UTCTimestamp,
   type CandlestickData,
   type LineData,
   type Time,
 } from "lightweight-charts"
+
+import { dedupeMarkers, type ChartMarker } from "@/lib/chartMarkers"
 
 export interface ChartCandle {
   time: number // unix seconds
@@ -24,15 +25,6 @@ export interface ChartCandle {
   high: number
   low: number
   close: number
-}
-
-export interface ChartMarker {
-  time: number
-  position: "aboveBar" | "belowBar" | "inBar"
-  shape: "circle" | "square" | "arrowUp" | "arrowDown"
-  color: string
-  text?: string
-  size?: number
 }
 
 export interface ChartPriceLine {
@@ -596,22 +588,4 @@ function dedupeBars(bars: ChartCandle[]): ChartCandle[] {
     out.push(b)
   }
   return out
-}
-
-function dedupeMarkers(markers: ChartMarker[]): SeriesMarker<UTCTimestamp>[] {
-  const seen = new Set<number>()
-  const out: SeriesMarker<UTCTimestamp>[] = []
-  for (const m of markers) {
-    if (!isFinite(m.time) || seen.has(m.time)) continue
-    seen.add(m.time)
-    out.push({
-      time: m.time as UTCTimestamp,
-      position: m.position,
-      shape: m.shape,
-      color: m.color,
-      ...(m.text ? { text: m.text } : {}),
-      ...(m.size ? { size: m.size } : {}),
-    } as SeriesMarker<UTCTimestamp>)
-  }
-  return out.sort((a, b) => a.time - b.time)
 }

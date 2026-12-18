@@ -101,7 +101,7 @@ The repo is the source of truth for both projects; pushes to the branch trigger
 auto-deployments (preview). The production deployment is triggered explicitly
 (production target from the branch) since the branch is not `main`.
 
-1. `npm run typecheck && npm run build` and `PYTHONPATH=service pytest service/tests -q` (or let Vercel build).
+1. `npm test && npm run typecheck && npm run build` and `PYTHONPATH=service pytest service/tests -q` (or let Vercel build). The UI tests use Node 22's built-in TypeScript stripping.
 2. Push the branch to GitHub — this creates preview deployments on both projects.
 3. Trigger production deployments of the dashboard and the Python service from
    the branch (production target, then verify both are `READY`/`PROMOTED`).
@@ -119,6 +119,7 @@ auto-deployments (preview). The production deployment is triggered explicitly
 ```bash
 npm install
 npm run dev        # dashboard (needs SUPABASE_URL + anon key in .env.local)
+npm test           # chart/signal visibility regression tests (Node 22+)
 npm run build      # production build
 PYTHONPATH=service pytest service/tests -q   # Python service + research tests
 ```
@@ -141,7 +142,7 @@ momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 | **HMS** Holographic Microstructure | swings + BOS/CHOCH + OB + FVG | candles with structure markers, order-block/FVG price lines, floating summary (Flow / Struct / Wave / Liquid / Diverg) |
 | **Liq Contour Map** | liquidity zones + swing-high/low clusters | PDH/PDL/EQH-EQL price lines, liquidity-zone lines (swept vs unswept), sweep markers |
 | **Market Waves Pro** | wave_swings + RSI + momentum | wave-swing markers (exhaustion flagged), Wave / Momentum / RSI / Exhaustion status card |
-| **Signal Engine / Confluence Log** | signals table | SCAN / SWEEP / SIGNAL events with a **3-way confluence badge** when microstructure + liquidity + waves all agree |
+| **Signal Engine / Confluence Log** | signals table + swings | SCAN / SWEEP / SIGNAL log rows and same-bar chart markers (specific signals replace swing markers on their bar), with a **3-way confluence badge** when microstructure + liquidity + waves all agree |
 
 ## Honest status / limitations
 

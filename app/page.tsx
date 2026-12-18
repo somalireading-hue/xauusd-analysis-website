@@ -1,7 +1,6 @@
 import type { DashboardData } from "@/lib/types"
 import CandleChart, {
   type ChartCandle,
-  type ChartMarker,
   type ChartPriceLine,
   type ZoneSpec,
   type ChartEMA,
@@ -10,6 +9,8 @@ import CandleChart, {
   type ContourSpec,
   type TrendLineSpec,
 } from "@/app/components/CandleChart"
+import type { ChartMarker } from "@/lib/chartMarkers"
+import { buildSignalMarkers } from "@/lib/signalMarkers"
 import {
   StatusBar,
   ConfluenceLights,
@@ -328,23 +329,6 @@ function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
   ]
 }
 
-function signalsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
-  const markers: ChartMarker[] = []
-  const seen = new Set<number>()
-  // BULL pills on swing lows, BEAR pills on swing highs
-  for (const s of data.swings.slice(0, 8)) {
-    const t = toSeconds(s.time)
-    if (!t || t > lastTime || seen.has(t)) continue
-    seen.add(t)
-    if (s.direction === "low") {
-      markers.push({ time: t, position: "belowBar", shape: "circle", color: "#2dd4bf", text: "BULL", size: 0.7 })
-    } else {
-      markers.push({ time: t, position: "aboveBar", shape: "circle", color: "#f43f5e", text: "BEAR", size: 0.7 })
-    }
-  }
-  return markers.sort((a, b) => a.time - b.time)
-}
-
 /* ================================================================== */
 /* Page                                                                */
 /* ================================================================== */
@@ -402,7 +386,7 @@ export default async function Page({
   const liqLinesData = liqLines(data)
   const liqMarkersData = liqMarkers(data, lastTime)
   const waveMarkersData = waveMarkers(data, lastTime)
-  const signalsMarkersData = signalsMarkers(data, lastTime)
+  const signalsMarkersData = buildSignalMarkers(data, chartData)
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
