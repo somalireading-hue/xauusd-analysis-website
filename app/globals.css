@@ -1274,3 +1274,272 @@ body {
   .pane-title { font-size: 11px; }
   .risk-atr { font-size: 20px; }
 }
+
+/* ================================================================== */
+/*  10 AM Power of 3 — rules, chart and marked trades                 */
+/* ================================================================== */
+
+.po3-panel {
+  margin-bottom: 16px;
+  border-color: rgba(245, 197, 66, 0.28);
+  background: linear-gradient(145deg, rgba(18, 23, 34, 0.99), rgba(8, 13, 23, 0.99));
+  box-shadow: 0 14px 42px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(245, 197, 66, 0.04);
+}
+
+.po3-head { background: linear-gradient(90deg, rgba(245, 197, 66, 0.07), transparent 58%); }
+.po3-head .pane-tag { color: #f5c542; border-color: rgba(245, 197, 66, 0.38); background: rgba(245, 197, 66, 0.08); }
+.po3-engine-badge {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  border-radius: 6px;
+  background: rgba(45, 212, 191, 0.06);
+  color: #5eead4;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.po3-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  border-bottom: 1px solid #1b2636;
+  background: rgba(7, 11, 19, 0.72);
+}
+.po3-controls label { display: flex; flex-direction: column; gap: 5px; min-width: 118px; }
+.po3-controls label > span {
+  color: #718198;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.po3-controls select,
+.po3-controls input {
+  width: 100%;
+  height: 34px;
+  padding: 6px 9px;
+  border: 1px solid #283449;
+  border-radius: 7px;
+  outline: none;
+  background: #0d1421;
+  color: #dbe5f1;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.po3-controls select:focus,
+.po3-controls input:focus { border-color: #f5c542; box-shadow: 0 0 0 2px rgba(245, 197, 66, 0.1); }
+.po3-controls .po3-number-label { min-width: 92px; width: 92px; }
+.po3-controls button {
+  height: 34px;
+  margin-left: auto;
+  padding: 7px 15px;
+  border: 1px solid rgba(245, 197, 66, 0.5);
+  border-radius: 7px;
+  background: linear-gradient(135deg, #f5c542, #d99a22);
+  color: #1c1404;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.po3-controls button:hover { filter: brightness(1.08); box-shadow: 0 5px 20px rgba(245, 197, 66, 0.16); }
+.po3-settings-error {
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(251, 113, 133, 0.25);
+  background: rgba(80, 25, 35, 0.28);
+  color: #fda4af;
+  font: 10px/1.5 var(--font-mono);
+}
+
+.po3-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 286px;
+  gap: 12px;
+  padding: 12px;
+}
+.po3-chart-wrap { min-width: 0; }
+.po3-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  flex-wrap: wrap;
+  padding: 8px 5px 0;
+  color: #6f8098;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.po3-chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.po3-chart-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; }
+.po3-chart-legend .legend-o { background: #94a3b8; border-radius: 50%; }
+.po3-chart-legend .legend-a { background: #60a5fa; }
+.po3-chart-legend .legend-m { background: #f59e0b; border-radius: 50%; }
+.po3-chart-legend .legend-entry { width: auto; height: auto; background: none; color: #2dd4bf; font-size: 11px; }
+.po3-chart-legend .legend-d { background: #2dd4bf; border-radius: 50%; }
+
+.po3-side { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.po3-state-card,
+.po3-trade-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #243147;
+  border-radius: 11px;
+  background: rgba(10, 16, 27, 0.92);
+  font-family: var(--font-mono);
+}
+.po3-state-card { border-color: rgba(96, 165, 250, 0.28); }
+.po3-trade-card { border-color: rgba(245, 197, 66, 0.28); }
+.po3-trade-card.bullish { border-color: rgba(45, 212, 191, 0.38); background: linear-gradient(145deg, rgba(8, 35, 32, 0.55), rgba(10, 16, 27, 0.94)); }
+.po3-trade-card.bearish { border-color: rgba(251, 113, 133, 0.38); background: linear-gradient(145deg, rgba(48, 18, 28, 0.5), rgba(10, 16, 27, 0.94)); }
+.po3-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  color: #708298;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+}
+.po3-card-title strong { color: #b7c4d4; font-size: 9px; letter-spacing: 0.04em; }
+.po3-bias-line { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+.po3-bias,
+.po3-status,
+.po3-table-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 6px;
+  border: 1px solid #2a3648;
+  border-radius: 5px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+.po3-bias.bullish { color: #5eead4; border-color: rgba(45, 212, 191, 0.35); background: rgba(45, 212, 191, 0.07); }
+.po3-bias.bearish { color: #fda4af; border-color: rgba(251, 113, 133, 0.35); background: rgba(251, 113, 133, 0.07); }
+.po3-bias.neutral,
+.po3-bias.waiting { color: #cbd5e1; }
+.po3-status,
+.po3-table-status { color: #94a3b8; }
+.status-ready,
+.status-watching { color: #fbbf24 !important; border-color: rgba(245, 158, 11, 0.32) !important; }
+.status-entered,
+.status-distributing { color: #5eead4 !important; border-color: rgba(45, 212, 191, 0.35) !important; }
+.status-invalidated { color: #fda4af !important; border-color: rgba(251, 113, 133, 0.35) !important; }
+.status-no-trade { color: #7d8ba0 !important; }
+.po3-path { margin: 10px 0; font-size: 14px; font-weight: 800; letter-spacing: 0.04em; }
+.po3-path.bullish { color: #5eead4; }
+.po3-path.bearish { color: #fda4af; }
+.po3-path.neutral,
+.po3-path.waiting { color: #94a3b8; font-size: 11px; }
+.po3-phases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.po3-phase {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 3px;
+  border: 1px solid #202c3e;
+  border-radius: 7px;
+  color: #5f6f84;
+  font-size: 7.5px;
+  text-transform: uppercase;
+}
+.po3-phase i {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #334155;
+  border-radius: 50%;
+  color: #74859b;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+}
+.po3-phase.phase-done { color: #5eead4; border-color: rgba(45, 212, 191, 0.22); }
+.po3-phase.phase-done i { color: #07110f; border-color: #2dd4bf; background: #2dd4bf; }
+.po3-phase.phase-active { color: #fbbf24; border-color: rgba(245, 158, 11, 0.28); }
+.po3-phase.phase-active i { color: #fbbf24; border-color: #f59e0b; box-shadow: 0 0 12px rgba(245, 158, 11, 0.16); }
+.po3-reason { margin: 10px 0 0; color: #8292a8; font-size: 9.5px; line-height: 1.55; }
+.po3-facts { margin: 10px 0 0; }
+.po3-facts > div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.07); }
+.po3-facts > div:last-child { border-bottom: 0; }
+.po3-facts dt { color: #64748b; font-size: 8.5px; text-transform: uppercase; }
+.po3-facts dd { margin: 0; color: #c4d0df; font-size: 9px; text-align: right; }
+.po3-trade-direction { display: flex; align-items: center; justify-content: space-between; color: #f5c542; font-size: 17px; font-weight: 800; }
+.bullish .po3-trade-direction { color: #5eead4; }
+.bearish .po3-trade-direction { color: #fda4af; }
+.po3-trade-direction span { color: #8291a6; font-size: 10px; font-weight: 500; }
+.po3-level-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0 0; }
+.po3-level-grid > div { padding: 7px; border: 1px solid rgba(148, 163, 184, 0.1); border-radius: 7px; background: rgba(5, 9, 16, 0.45); }
+.po3-level-grid dt { color: #64748b; font-size: 7.5px; letter-spacing: 0.08em; text-transform: uppercase; }
+.po3-level-grid dd { margin: 3px 0 0; color: #edf3fa; font-size: 12px; font-weight: 700; }
+.po3-signal-note { margin: 9px 0 0; color: #65768c; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
+
+.po3-table-wrap { overflow-x: auto; border-top: 1px solid #1a2534; border-bottom: 1px solid #1a2534; }
+.po3-session-table { width: 100%; min-width: 920px; border-collapse: collapse; font-family: var(--font-mono); }
+.po3-session-table th {
+  padding: 8px 12px;
+  background: rgba(7, 11, 18, 0.8);
+  color: #5f7188;
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  text-align: left;
+  text-transform: uppercase;
+}
+.po3-session-table td { padding: 8px 12px; border-top: 1px solid rgba(148, 163, 184, 0.07); color: #a9b7c9; font-size: 9px; white-space: nowrap; }
+.po3-session-table tbody tr:hover { background: rgba(96, 165, 250, 0.025); }
+.po3-session-table td.bullish { color: #5eead4; }
+.po3-session-table td.bearish { color: #fda4af; }
+.po3-table-empty { padding: 20px !important; color: #64748b !important; text-align: center; }
+.po3-foot { display: flex; flex-direction: column; gap: 5px; font-size: 9px; line-height: 1.55; text-transform: none; }
+.po3-foot strong { color: #d6b65a; }
+.po3-foot span { color: #56677e; }
+
+@media (max-width: 1100px) {
+  .po3-body { grid-template-columns: minmax(0, 1fr) 250px; }
+  .po3-engine-badge { order: 5; }
+}
+
+@media (max-width: 900px) {
+  .po3-body { grid-template-columns: 1fr; }
+  .po3-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .po3-controls button { margin-left: 0; }
+}
+
+@media (max-width: 720px) {
+  .po3-panel { margin-bottom: 12px; }
+  .po3-head { gap: 8px; }
+  .po3-head .pane-hint { display: none; }
+  .po3-engine-badge { margin-left: auto; font-size: 7.5px; }
+  .po3-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px 12px; gap: 9px; }
+  .po3-controls label,
+  .po3-controls .po3-number-label { width: auto; min-width: 0; }
+  .po3-controls button { width: 100%; }
+  .po3-body { padding: 10px; gap: 10px; }
+  .po3-side { grid-template-columns: 1fr; }
+  .po3-chart-legend { gap: 9px 12px; font-size: 7.5px; }
+  .po3-foot { font-size: 8.5px; }
+}
+
+@media (max-width: 480px) {
+  .po3-controls label:first-of-type { grid-column: 1 / -1; }
+  .po3-controls button { grid-column: 1 / -1; }
+  .po3-engine-badge { order: 5; width: 100%; text-align: center; }
+  .po3-card-title { align-items: flex-start; }
+}

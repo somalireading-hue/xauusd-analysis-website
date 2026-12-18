@@ -78,6 +78,16 @@ export interface TrendLineSpec {
   /** 1 = solid-ish, 2 = dashed */
   dashed?: boolean
   width?: number
+  /** Optional canvas label drawn at the start of the line. */
+  label?: string
+}
+
+export interface ChartVerticalLine {
+  time: number
+  color?: string
+  title?: string
+  dashed?: boolean
+  width?: number
 }
 
 export interface ChartEMA {
@@ -119,6 +129,7 @@ interface Props {
   emas?: ChartEMA[]
   ribbon?: RibbonSpec | null
   trendLines?: TrendLineSpec[]
+  verticalLines?: ChartVerticalLine[]
   height?: number
   title?: string
   theme?: ChartTheme
@@ -258,6 +269,52 @@ function drawTrendLinesInto(context: CanvasRenderingContext2D, ctx: ChartCtx, li
       context.moveTo(Math.max(0, Math.min(x1, mediaSize.width)), Math.max(0, Math.min(y1, mediaSize.height)))
       context.lineTo(Math.max(0, Math.min(x2, mediaSize.width)), Math.max(0, Math.min(y2, mediaSize.height)))
       context.stroke()
+      if (l.label) {
+        const labelX = Math.max(3, Math.min(x1, mediaSize.width - 80)) + 4
+        const labelY = Math.max(12, Math.min(y1 - 5, mediaSize.height - 4))
+        context.fillStyle = l.color ?? "rgba(226, 232, 240, 0.8)"
+        context.font = "9px 'JetBrains Mono', monospace"
+        context.textBaseline = "alphabetic"
+        context.fillText(l.label, labelX, labelY)
+      }
+      context.restore()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function drawVerticalLinesInto(
+  context: CanvasRenderingContext2D,
+  ctx: ChartCtx,
+  lines: ChartVerticalLine[],
+  mediaSize: { width: number; height: number },
+) {
+  const scale = ctx.chart.timeScale()
+  for (const line of lines) {
+    try {
+      const rawX = scale.timeToCoordinate(line.time as Time)
+      if (rawX == null) continue
+      const x = Math.max(0, Math.min(rawX, mediaSize.width))
+      context.save()
+      context.strokeStyle = line.color ?? "rgba(148, 163, 184, 0.28)"
+      context.lineWidth = line.width ?? 1
+      if (line.dashed !== false) context.setLineDash([4, 5])
+      context.beginPath()
+      context.moveTo(x, 0)
+      context.lineTo(x, mediaSize.height)
+      context.stroke()
+      if (line.title) {
+        context.setLineDash([])
+        context.font = "9px 'JetBrains Mono', monospace"
+        const width = context.measureText(line.title).width + 8
+        const labelX = Math.max(0, Math.min(x + 3, mediaSize.width - width))
+        context.fillStyle = "rgba(5, 8, 14, 0.82)"
+        context.fillRect(labelX, 3, width, 15)
+        context.fillStyle = line.color ?? "#94a3b8"
+        context.textBaseline = "middle"
+        context.fillText(line.title, labelX + 4, 11)
+      }
       context.restore()
     } catch {
       // ignore
@@ -274,6 +331,7 @@ class ZonePane implements IPrimitivePaneView {
     private zones: ZoneSpec[],
     private contours: ContourSpec[],
     private trendLines: TrendLineSpec[],
+    private verticalLines: ChartVerticalLine[],
     private getCtx: () => ChartCtx | null,
   ) {}
 
@@ -292,6 +350,7 @@ class ZonePane implements IPrimitivePaneView {
             drawZonesInto(context, ctx, this.zones, mediaSize)
             drawContoursInto(context, ctx, this.contours, mediaSize)
             drawTrendLinesInto(context, ctx, this.trendLines, mediaSize)
+            drawVerticalLinesInto(context, ctx, this.verticalLines, mediaSize)
           })
         } catch {
           // ignore
@@ -305,8 +364,13 @@ class ZonePrimitive implements ISeriesPrimitive<Time> {
   private ctx: ChartCtx | null = null
   private pane: ZonePane
 
-  constructor(zones: ZoneSpec[] = [], contours: ContourSpec[] = [], trendLines: TrendLineSpec[] = []) {
-    this.pane = new ZonePane(zones, contours, trendLines, () => this.ctx)
+  constructor(
+    zones: ZoneSpec[] = [],
+    contours: ContourSpec[] = [],
+    trendLines: TrendLineSpec[] = [],
+    verticalLines: ChartVerticalLine[] = [],
+  ) {
+    this.pane = new ZonePane(zones, contours, trendLines, verticalLines, () => this.ctx)
   }
 
   attached(param: { chart: IChartApi; series: any }) {
@@ -418,6 +482,7 @@ export default function CandleChart({
   emas = [],
   ribbon = null,
   trendLines = [],
+  verticalLines = [],
   height = 300,
   title,
   theme,
@@ -520,9 +585,9 @@ export default function CandleChart({
         // ignore
       }
     }
-    if (zones.length || contours.length || trendLines.length) {
+    if (zones.length || contours.length || trendLines.length || verticalLines.length) {
       try {
-        const zp = new ZonePrimitive(zones, contours, trendLines)
+        const zp = new ZonePrimitive(zones, contours, trendLines, verticalLines)
         primitives.push(zp)
         series.attachPrimitive(zp)
       } catch {
@@ -569,7 +634,7 @@ export default function CandleChart({
       chartRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height])
 
   if (data.length === 0) {
     return (
