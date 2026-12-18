@@ -1,4 +1,4 @@
-smartmoneyconcepts>=0.4.0
+smartmoneyconcepts==0.0.27
 pandas>=2.0.0
 numpy>=2.0.0
 yfinance>=0.2.40
