@@ -2,7 +2,7 @@
 name = "xauusd-smc-service"
 version = "1.0.0"
 description = "XAU/USD SMC analysis service"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "smartmoneyconcepts==0.0.27",
     "pandas>=2.0.0",
