@@ -6,8 +6,21 @@ import CandleChart, {
   type ZoneSpec,
   type ChartEMA,
   type RibbonSpec,
+  type ChartTheme,
+  type ContourSpec,
+  type TrendLineSpec,
 } from "@/app/components/CandleChart"
-import { HudTable, StatusBar, WaveStatus, LiqSummary, ConfluenceLights, FeedBadge, ScanMeta } from "@/app/components/panels"
+import {
+  StatusBar,
+  ConfluenceLights,
+  FeedBadge,
+  ScanMeta,
+  ContourStats,
+  ContourLegend,
+  MtfTrend,
+  ConfluenceTable,
+  MicrostructurePanel,
+} from "@/app/components/panels"
 import SpotTicker from "@/app/components/SpotTicker"
 import SignalLog from "@/app/components/SignalLog"
 import RefreshButton from "@/app/components/RefreshButton"
@@ -29,38 +42,53 @@ function latestChartTime(candles: ChartCandle[]): number {
   return candles.length ? candles[candles.length - 1].time : 0
 }
 
-/* ---------------- HMS zones (order blocks + FVGs) ------------------ */
+/* ================================================================== */
+/* Pane 1 — Holographic Microstructure                                  */
+/* ================================================================== */
+
+const HMS_THEME: ChartTheme = {
+  background: { type: "gradient", topColor: "#150b31", bottomColor: "#0a0718" },
+  textColor: "#cfc9ee",
+  gridColor: "rgba(167, 139, 250, 0.07)",
+  borderColor: "#2a1f47",
+  crosshairColor: "rgba(196, 181, 253, 0.35)",
+  upColor: "#f1edff",
+  downColor: "#ff2a6d",
+  upBorder: "#d8cff7",
+  downBorder: "#dc2652",
+  upWick: "#f1edff",
+  downWick: "#ff2a6d",
+  priceLineColor: "#f1edff",
+}
 
 function hmsZones(data: DashboardData, lastTime: number): ZoneSpec[] {
   const zones: ZoneSpec[] = []
-  const fmt = (t: string | null | undefined): number | undefined => {
+  const from = (t: string | null | undefined): number | undefined => {
     if (!t) return undefined
     const s = toSeconds(t)
     return s > 0 && s <= lastTime ? s : undefined
   }
-  // FVG (lighter fill)
   for (const f of data.fvgs.slice(0, 6)) {
     if (f.top == null || f.bottom == null || f.top === f.bottom) continue
-    const from = fmt(f.time)
     const bull = f.direction === "bullish"
     zones.push({
-      from,
+      from: from(f.time),
       top: Math.max(f.top, f.bottom),
       bottom: Math.min(f.top, f.bottom),
-      color: bull ? "rgba(0, 240, 255, 0.10)" : "rgba(255, 42, 109, 0.10)",
+      color: bull ? "rgba(167, 139, 250, 0.38)" : "rgba(255, 42, 109, 0.36)",
+      layers: 3,
     })
   }
-  // Order blocks (stronger fill)
   for (const ob of data.orderBlocks.slice(0, 6)) {
     if (ob.top == null || ob.bottom == null || ob.top === ob.bottom) continue
     if (ob.active === false) continue
-    const from = fmt(ob.time)
     const bull = ob.type === "bullish"
     zones.push({
-      from,
+      from: from(ob.time),
       top: Math.max(ob.top, ob.bottom),
       bottom: Math.min(ob.top, ob.bottom),
-      color: bull ? "rgba(0, 240, 255, 0.16)" : "rgba(255, 42, 109, 0.16)",
+      color: bull ? "rgba(139, 92, 246, 0.44)" : "rgba(255, 42, 109, 0.42)",
+      layers: 3,
     })
   }
   return zones
@@ -69,7 +97,7 @@ function hmsZones(data: DashboardData, lastTime: number): ZoneSpec[] {
 function hmsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
   const seen = new Set<number>()
   const markers: ChartMarker[] = []
-  for (const s of data.swings.slice(0, 16)) {
+  for (const s of data.swings.slice(0, 20)) {
     const t = toSeconds(s.time)
     if (!t || t > lastTime || seen.has(t)) continue
     seen.add(t)
@@ -77,24 +105,36 @@ function hmsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
     markers.push({
       time: t,
       position: up ? "belowBar" : "aboveBar",
-      shape: up ? "arrowUp" : "arrowDown",
-      color: up ? "#2dd4bf" : "#f5c542",
-    })
-  }
-  for (const b of data.bos.slice(0, 10)) {
-    const t = toSeconds(b.time)
-    if (!t || t > lastTime || seen.has(t)) continue
-    seen.add(t)
-    const bull = b.direction === "bullish"
-    markers.push({
-      time: t,
-      position: bull ? "belowBar" : "aboveBar",
-      shape: bull ? "arrowUp" : "arrowDown",
-      color: b.event === "CHOCH" ? "#c792ea" : bull ? "#2dd4bf" : "#fb7185",
-      text: b.event === "CHOCH" ? "CHoCH" : "BOS",
+      shape: "circle",
+      color: up ? "#c4b5fd" : "#ffffff",
+      text: up ? "×" : "×",
+      size: 0.7,
     })
   }
   return markers.sort((a, b) => a.time - b.time)
+}
+
+function hmsTrendLines(data: DashboardData, lastTime: number): TrendLineSpec[] {
+  const lines: TrendLineSpec[] = []
+  const swings = data.swings.slice(0, 2)
+  if (swings.length >= 2 && swings[0].level != null && swings[1].level != null) {
+    const a = swings[1] // older
+    const b = swings[0] // newer
+    const ta = toSeconds(a.time)
+    const tb = toSeconds(b.time)
+    if (ta > 0 && tb > 0 && tb < lastTime) {
+      lines.push({
+        fromTime: ta,
+        fromPrice: a.level,
+        toTime: lastTime,
+        toPrice: b.level + (b.level - a.level) * 1.6,
+        color: "rgba(96, 165, 250, 0.55)",
+        dashed: true,
+        width: 1,
+      })
+    }
+  }
+  return lines
 }
 
 function hmsLines(data: DashboardData, lastTime: number): ChartPriceLine[] {
@@ -109,7 +149,7 @@ function hmsLines(data: DashboardData, lastTime: number): ChartPriceLine[] {
     const bull = b.direction === "bullish"
     lines.push({
       price: b.level,
-      color: b.event === "CHOCH" ? "#c792ea" : bull ? "#2dd4bf" : "#fb7185",
+      color: b.event === "CHOCH" ? "#c792ea" : bull ? "#d9d0ff" : "#ff5f8a",
       lineStyle: LineStyle.Dashed,
       title: b.event === "CHOCH" ? "CHoCH" : "BOS",
     })
@@ -117,56 +157,64 @@ function hmsLines(data: DashboardData, lastTime: number): ChartPriceLine[] {
   return lines
 }
 
-/* ---------------- Liquidity bands ---------------- */
+/* ================================================================== */
+/* Pane 2 — Liquidity Contour Map                                       */
+/* ================================================================== */
 
-function liquidityZones(data: DashboardData): ZoneSpec[] {
-  const zones: ZoneSpec[] = []
-  for (const l of data.liquidity.slice(0, 10)) {
-    if (!isFinite(l.level) || l.level <= 0) continue
-    // tolerance scales with the level — fixed $-wide band around the pool
-    const tol = Math.max(l.level * 0.0011, 5)
-    const high = l.direction === "high"
-    const swept = l.swept
-    zones.push({
-      band: true,
-      top: l.level + tol,
-      bottom: l.level - tol,
-      color: high
-        ? swept
-          ? "rgba(245, 158, 11, 0.08)"
-          : "rgba(245, 158, 11, 0.18)"
-        : swept
-          ? "rgba(59, 130, 246, 0.08)"
-          : "rgba(59, 130, 246, 0.18)",
-    })
-  }
-  return zones
+const LIQ_THEME: ChartTheme = {
+  background: { type: "solid", color: "#070a11" },
+  textColor: "#8fa0b8",
+  gridColor: "rgba(120, 144, 170, 0.07)",
+  borderColor: "#1b2432",
+  crosshairColor: "rgba(148, 163, 184, 0.28)",
+  upColor: "#e8ecf5",
+  downColor: "#5a6478",
+  upBorder: "#cdd6e4",
+  downBorder: "#4a5262",
+  upWick: "#e8ecf5",
+  downWick: "#5a6478",
+  priceLineColor: "#f5c542",
 }
 
-function liquidityLines(data: DashboardData): ChartPriceLine[] {
+function liqContours(data: DashboardData): ContourSpec[] {
+  const contours: ContourSpec[] = []
+  for (const l of data.liquidity.slice(0, 8)) {
+    if (!isFinite(l.level) || l.level <= 0) continue
+    const tol = Math.max(l.level * 0.0011, 5)
+    const high = l.direction === "high"
+    contours.push({
+      top: l.level + tol,
+      bottom: l.level - tol,
+      color: high ? "#eab308" : "#14b8a6",
+      strength: l.swept ? 1 : 2,
+    })
+  }
+  return contours
+}
+
+function liqLines(data: DashboardData): ChartPriceLine[] {
   const lines: ChartPriceLine[] = []
   const seen = new Set<number>()
-  const push = (price: number | null | undefined, color: string, title: string, dashed = true) => {
+  const push = (price: number | null | undefined, color: string, title: string) => {
     if (price == null || !isFinite(price) || price <= 0) return
     const key = Math.round(price * 100)
     if (seen.has(key)) return
     seen.add(key)
-    lines.push({ price, color, lineStyle: dashed ? LineStyle.Dashed : LineStyle.Solid, title })
+    lines.push({ price, color, lineStyle: LineStyle.Dashed, title })
   }
   const prev = data.previousHighLow[0]
   if (prev) {
-    push(prev.previous_high, prev.broken_high ? "#fb7185" : "#f59e0b", "PDH")
-    push(prev.previous_low, prev.broken_low ? "#fb7185" : "#3b82f6", "PDL")
+    push(prev.previous_high, prev.broken_high ? "#ff5f7e" : "#eab308", "PDH")
+    push(prev.previous_low, prev.broken_low ? "#ff5f7e" : "#38bdf8", "PDL")
   }
-  // EQH / EQL — latest clustered swing high / low in the rendered range
   const lastHigh = data.swings.find((s) => s.direction === "high")
   const lastLow = data.swings.find((s) => s.direction === "low")
-  if (lastHigh) push(lastHigh.level, "#ff8a5c", "EQH")
-  if (lastLow) push(lastLow.level, "#5cd4a0", "EQL")
+  if (lastHigh) push(lastHigh.level, "#94a3b8", "EQH")
+  if (lastLow) push(lastLow.level, "#94a3b8", "EQL")
   return lines
 }
 
-function liquidityMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
+function liqMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
   const markers: ChartMarker[] = []
   for (const l of data.liquidity.slice(0, 10)) {
     if (!l.swept) continue
@@ -178,15 +226,46 @@ function liquidityMarkers(data: DashboardData, lastTime: number): ChartMarker[] 
       shape: "circle",
       color: "#ff2a6d",
       text: "SWEPT",
+      size: 0.8,
     })
   }
   return markers.sort((a, b) => a.time - b.time)
 }
 
-/* ---------------- Waves ---------------- */
+/* ================================================================== */
+/* Pane 3 — Market Waves Pro                                           */
+/* ================================================================== */
 
-function emaSeries(candles: ChartCandle[], period: number): Array<{ time: number; value: number }> {
-  return emaOf(candles, period)
+const WAVES_THEME: ChartTheme = {
+  background: { type: "gradient", topColor: "#081226", bottomColor: "#050b18" },
+  textColor: "#8fa0b8",
+  gridColor: "rgba(99, 102, 241, 0.06)",
+  borderColor: "#1c2440",
+  crosshairColor: "rgba(56, 189, 248, 0.35)",
+  upColor: "#2dd4bf",
+  downColor: "#f43f5e",
+  upBorder: "#0f9488",
+  downBorder: "#be1239",
+  upWick: "#2dd4bf",
+  downWick: "#f43f5e",
+  priceLineColor: "#3b82f6",
+}
+
+function waveEmas(candles: ChartCandle[]): { ema20: ChartEMA; ema50: ChartEMA; ribbon: RibbonSpec | null } {
+  const ema20Data = emaOf(candles, 20)
+  const ema50Data = emaOf(candles, 50)
+  const ema20: ChartEMA = { color: "#22d3ee", data: ema20Data, width: 1.6 }
+  const ema50: ChartEMA = { color: "#a78bfa", data: ema50Data, width: 1.6 }
+  const ribbon: RibbonSpec | null =
+    ema20Data.length && ema50Data.length
+      ? {
+          top: ema20Data,
+          bottom: ema50Data,
+          topColor: "rgba(34, 211, 238, 0.34)",
+          bottomColor: "rgba(99, 102, 241, 0.30)",
+        }
+      : null
+  return { ema20, ema50, ribbon }
 }
 
 function waveMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
@@ -197,18 +276,75 @@ function waveMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
     if (!t || t > lastTime || seen.has(t)) continue
     seen.add(t)
     const up = w.direction === "up"
-    markers.push({
-      time: t,
-      position: up ? "belowBar" : "aboveBar",
-      shape: up ? "arrowUp" : "arrowDown",
-      color: w.exhaustion ? "#ff9f43" : up ? "#22d3ee" : "#f472b6",
-      text: w.exhaustion ? "EXH" : up ? "W" : "v",
-    })
+    if (w.exhaustion) {
+      markers.push({
+        time: t,
+        position: up ? "belowBar" : "aboveBar",
+        shape: "circle",
+        color: "#ef4444",
+        text: "R",
+        size: 1,
+      })
+    } else {
+      markers.push({
+        time: t,
+        position: up ? "belowBar" : "aboveBar",
+        shape: up ? "arrowUp" : "arrowDown",
+        color: up ? "#22d3ee" : "#f472b6",
+        text: up ? "Bull" : "Bear",
+        size: 0.8,
+      })
+    }
   }
   return markers.sort((a, b) => a.time - b.time)
 }
 
-/* ---------------- Page ---------------- */
+/* ================================================================== */
+/* Pane 4 — Signal Engine                                              */
+/* ================================================================== */
+
+const SIGNALS_THEME: ChartTheme = {
+  background: { type: "solid", color: "#05070c" },
+  textColor: "#8fa0b8",
+  gridColor: "rgba(148, 163, 184, 0.05)",
+  borderColor: "#161c28",
+  crosshairColor: "rgba(148, 163, 184, 0.25)",
+  upColor: "#e8ecf5",
+  downColor: "#4b5566",
+  upBorder: "#cdd6e4",
+  downBorder: "#3d4451",
+  upWick: "#e8ecf5",
+  downWick: "#4b5566",
+  priceLineColor: "#f472b6",
+}
+
+function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
+  return [
+    { color: "#2dd4bf", data: emaOf(candles, 20), width: 1.6 },
+    { color: "#e8ecf5", data: emaOf(candles, 50), width: 1.4 },
+  ]
+}
+
+function signalsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
+  const markers: ChartMarker[] = []
+  const seen = new Set<number>()
+  // BULL pills on swing lows, BEAR pills on swing highs
+  for (const s of data.swings.slice(0, 8)) {
+    const t = toSeconds(s.time)
+    if (!t || t > lastTime || seen.has(t)) continue
+    seen.add(t)
+    if (s.direction === "low") {
+      markers.push({ time: t, position: "belowBar", shape: "circle", color: "#2dd4bf", text: "BULL", size: 0.7 })
+    } else {
+      markers.push({ time: t, position: "aboveBar", shape: "circle", color: "#f43f5e", text: "BEAR", size: 0.7 })
+    }
+  }
+  return markers.sort((a, b) => a.time - b.time)
+}
+
+/* ================================================================== */
+/* Page                                                                */
+/* ================================================================== */
 
 export default async function Page({
   searchParams,
@@ -223,12 +359,13 @@ export default async function Page({
   const summary = summarize(data)
   const rsi = rsiOfLast(data)
 
-  const valid = data.candles
-    .filter((c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close))
+  const valid = data.candles.filter(
+    (c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close),
+  )
   const chartData = tailBars(valid.map(toChartCandle).filter((c) => c.time > 0), MAX_BARS)
   const lastTime = latestChartTime(chartData)
 
-  // spot ticker inputs
+  // spot ticker
   const lastCandle = valid[valid.length - 1]
   const prevCandle = valid[valid.length - 2]
   const spot = lastCandle ? lastCandle.close : null
@@ -246,30 +383,24 @@ export default async function Page({
     }
   })()
 
-  // EMAs + ribbon — computed on the rendered (tail) candles
-  const ema20 = emaSeries(chartData, 20)
-  const ema50 = emaSeries(chartData, 50)
-  const ribbon: RibbonSpec | null =
-    ema20.length && ema50.length
-      ? {
-          top: ema20,
-          bottom: ema50,
-          topColor: "rgba(34, 211, 238, 0.32)",
-          bottomColor: "rgba(167, 139, 250, 0.30)",
-        }
-      : null
-  const waveEmas: ChartEMA[] = [
-    { color: "#22d3ee", data: ema20, width: 1.5, title: "EMA 20" },
-    { color: "#a78bfa", data: ema50, width: 1.5, title: "EMA 50" },
-  ]
+  // waves EMAs + ribbon
+  const { ema20: wEma20, ema50: wEma50, ribbon: waveRibbon } = waveEmas(chartData)
+  const waveEmasData = [wEma20, wEma50]
+  // signals EMAs
+  const signalsEmasData = signalsEmas(chartData)
 
+  // second-level data
   const hmsZonesData = hmsZones(data, lastTime)
   const hmsMarkersData = hmsMarkers(data, lastTime)
+  const hmsTrendLinesData = hmsTrendLines(data, lastTime)
   const hmsLinesData = hmsLines(data, lastTime)
-  const liquidityZonesData = liquidityZones(data)
-  const liquidityLinesData = liquidityLines(data)
-  const liquidityMarkersData = liquidityMarkers(data, lastTime)
+  const liqContoursData = liqContours(data)
+  const liqLinesData = liqLines(data)
+  const liqMarkersData = liqMarkers(data, lastTime)
   const waveMarkersData = waveMarkers(data, lastTime)
+  const signalsMarkersData = signalsMarkers(data, lastTime)
+
+  const sweptCount = data.liquidity.filter((l) => l.swept).length
 
   return (
     <div className="ops-shell">
@@ -317,7 +448,7 @@ export default async function Page({
           <div className="pane-head">
             <span className="pane-tag">01</span>
             <h2 className="pane-title">Holographic Microstructure</h2>
-            <span className="pane-hint">OB · FVG · BOS/CHoCH</span>
+            <span className="pane-hint">OB · FVG · STRUCTURE</span>
           </div>
           <div className="pane-body">
             <CandleChart
@@ -326,11 +457,13 @@ export default async function Page({
               markers={hmsMarkersData}
               lines={hmsLinesData}
               zones={hmsZonesData}
+              trendLines={hmsTrendLinesData}
+              theme={HMS_THEME}
               height={360}
             />
-            <HudTable summary={summary} rsi={rsi} />
+            <MicrostructurePanel summary={summary} rsi={rsi} />
           </div>
-          <div className="pane-foot">Order blocks · FVGs · swing points · BOS / CHoCH structure lines</div>
+          <div className="pane-foot">Order blocks · FVGs · structure lines · swing markers (×)</div>
         </section>
 
         {/* ---------------- PANE 2 — Liquidity ---------------- */}
@@ -344,14 +477,16 @@ export default async function Page({
             <CandleChart
               title="Liq Contour Map"
               data={chartData}
-              markers={liquidityMarkersData}
-              lines={liquidityLinesData}
-              zones={liquidityZonesData}
+              markers={liqMarkersData}
+              lines={liqLinesData}
+              contours={liqContoursData}
+              theme={LIQ_THEME}
               height={360}
             />
-            <LiqSummary data={data} />
+            <ContourStats data={data} />
+            <ContourLegend sweptCount={sweptCount} />
           </div>
-          <div className="pane-foot">Concentration bands · swept-level markers · previous-day levels</div>
+          <div className="pane-foot">Glowing density bands · swept markers · previous-day levels</div>
         </section>
 
         {/* ---------------- PANE 3 — Waves ---------------- */}
@@ -366,13 +501,14 @@ export default async function Page({
               title="Market Waves Pro"
               data={chartData}
               markers={waveMarkersData}
-              emas={waveEmas}
-              ribbon={ribbon}
+              emas={waveEmasData}
+              ribbon={waveRibbon}
+              theme={WAVES_THEME}
               height={330}
             />
-            <WaveStatus data={data} />
+            <MtfTrend data={data} />
           </div>
-          <div className="pane-foot">Dual-EMA ribbon · momentum swings · exhaustion flags</div>
+          <div className="pane-foot">Dual-EMA ribbon · reversal markers · MTF trend alignment</div>
         </section>
 
         {/* ---------------- PANE 4 — Signal Engine ---------------- */}
@@ -381,6 +517,17 @@ export default async function Page({
             <span className="pane-tag">04</span>
             <h2 className="pane-title">Signal Engine // 3-Way Confluence</h2>
             <ConfluenceLights data={data} />
+          </div>
+          <div className="pane-body">
+            <CandleChart
+              title="Signal Engine — Confluence"
+              data={chartData}
+              markers={signalsMarkersData}
+              emas={signalsEmasData}
+              theme={SIGNALS_THEME}
+              height={218}
+            />
+            <ConfluenceTable data={data} />
           </div>
           <div className="signal-feed-wrap">
             <SignalLog signals={data.signals} />

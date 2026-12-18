@@ -1,4 +1,4 @@
-import type { DashboardData, IndicatorSummary } from "@/lib/types"
+import type { DashboardData, IndicatorSummary, ScanRunRow } from "@/lib/types"
 import { hhmm } from "@/lib/indicators"
 
 function fmtTime(iso: string | null | undefined): string {
@@ -189,6 +189,136 @@ export function ScanMeta({ data }: { data: DashboardData }) {
       <span className="scan-symbol">{data.symbol}</span>
       <span className="scan-interval">{data.interval.toUpperCase()}</span>
       <span className="scan-ts">{run ? `sync ${hhmm(run.finished_at ?? run.created_at)}` : "no sync yet"}</span>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Reference-style overlays                                            */
+/* ------------------------------------------------------------------ */
+
+import { rsiOfLast } from "@/lib/summary"
+
+/** Small stat table — Liquidity Contour Map (top-left overlay). */
+export function ContourStats({ data }: { data: DashboardData }) {
+  const zones = data.liquidity
+  const swept = zones.filter((l) => l.swept).length
+  const unswept = zones.length - swept
+  const highs = zones.filter((l) => l.direction === "high").length
+  const lows = zones.filter((l) => l.direction === "low").length
+  const latest = zones[0]
+  const pct = zones.length ? Math.round((swept / zones.length) * 100) : 0
+
+  return (
+    <div className="contour-stats">
+      <div className="contour-title">LIQUIDITY CONTOUR MAP</div>
+      <div className="contour-row"><span>ZONES</span><span>{zones.length}</span></div>
+      <div className="contour-row"><span>HIGH / LOW</span><span>{highs} / {lows}</span></div>
+      <div className="contour-row"><span>SWEPT</span><span>{swept} ({pct}%)</span></div>
+      <div className="contour-row"><span>UNSWEPT</span><span>{unswept}</span></div>
+      <div className="contour-row"><span>NEWEST</span><span>{latest ? `${latest.direction.toUpperCase()} ${latest.level.toFixed(2)}` : "—"}</span></div>
+    </div>
+  )
+}
+
+/** Vertical gradient legend — Liquidity Contour Map (right edge). */
+export function ContourLegend({ sweptCount }: { sweptCount: number }) {
+  return (
+    <div className="contour-legend" aria-hidden="true">
+      <div className="contour-legend-bar" />
+      <div className="contour-legend-labels">
+        <span>90%</span>
+        <span>65%</span>
+        <span>40%</span>
+        <span>15%</span>
+      </div>
+      <div className="contour-legend-tag">{sweptCount > 0 ? "SWEPT" : "ACTIVE"}</div>
+    </div>
+  )
+}
+
+/** Multi-timeframe trend block — Market Waves Pro (bottom-right overlay). */
+export function MtfTrend({ data }: { data: DashboardData }) {
+  const run: ScanRunRow | null = data.scan
+  const waveDir = (run?.wave_direction ?? "").toUpperCase()
+  const trend = (run?.exhaustion?.trend ?? "").toUpperCase()
+  const labels = ["3M", "1M", "1H"]
+  // derive per-timeframe labels from the cached state (best-effort)
+  const rows = labels.map((label, i) => {
+    let dir = "NEUTRAL"
+    if (waveDir === "BULL" || waveDir === "BULLISH") dir = "BULL"
+    if (waveDir === "BEAR" || waveDir === "BEARISH") dir = "BEAR"
+    // 3M follows trend, 1M/1H follow wave direction
+    if (i === 0 && trend) dir = trend === "bullish" || trend === "up" ? "BULL" : trend === "bearish" || trend === "down" ? "BEAR" : "NEUTRAL"
+    return { label, dir }
+  })
+  return (
+    <div className="mtf-trend">
+      <div className="mtf-title">MTF TREND</div>
+      {rows.map((r) => (
+        <div key={r.label} className="mtf-row">
+          <span className="mtf-label">{r.label}</span>
+          <span className={`mtf-dir ${r.dir === "BULL" ? "bull" : r.dir === "BEAR" ? "bear" : "flat"}`}>
+            {r.dir}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Confluence scorecard table — Signal Engine (top-right overlay). */
+export function ConfluenceTable({ data }: { data: DashboardData }) {
+  const run = data.scan
+  const latestSignal = data.signals.find((s) => s.type === "SIGNAL") ?? null
+  const rsi = rsiOfLast(data)
+  const score = latestSignal?.confluence?.scan && latestSignal?.confluence?.sweep && latestSignal?.confluence?.signal ? 100 : 0
+  const emaAlign = run?.momentum?.ema_spread ?? 0
+  const engaged = run?.momentum?.state ?? "NEUTRAL"
+  const structure = data.bos[0]?.direction ?? "neutral"
+  const signal = latestSignal?.confluence?.scan ? "SCAN ✓" : "NEUTRAL"
+
+  const rows = [
+    { label: "EMA ALIGN", value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −" },
+    { label: "PRICE RSI", value: rsi.toFixed(1) },
+    { label: "MOMENTUM", value: String(engaged).toUpperCase() },
+    { label: "STRUCTURE", value: String(structure).replace(/^./, (c) => c.toUpperCase()) },
+    { label: "CONFLUENCE", value: score === 100 ? "3/3 · 100%" : "0/3" },
+    { label: "SIGNAL", value: signal },
+  ]
+
+  return (
+    <div className="confluence-table">
+      {rows.map((r) => (
+        <div key={r.label} className="confluence-row">
+          <span className="confluence-label">{r.label}</span>
+          <span className="confluence-value">{r.value}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Violet MICROSTRUCTURE side panel — Holographic Microstructure (right-center overlay). */
+export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string; struct: string; wave: string; liquid: string; divergent: string }; rsi: number }) {
+  const rows = [
+    { label: "ANCHOR FLOW", value: summary.flow, cls: summary.flow === "BULLISH" ? "bull" : summary.flow === "BEARISH" ? "bear" : "flat" },
+    { label: "STRUCTURE", value: summary.struct, cls: summary.struct === "TREND UP" ? "bull" : summary.struct === "TREND DOWN" ? "bear" : "flat" },
+    { label: "WAVE", value: summary.wave, cls: summary.wave === "BULL" ? "bull" : summary.wave === "BEAR" ? "bear" : "flat" },
+    { label: "LIQUIDITY", value: summary.liquid, cls: summary.liquid === "HIGH" ? "bull" : summary.liquid === "SWEPT" ? "sweep" : "flat" },
+    { label: "DIVERGENT", value: summary.divergent, cls: summary.divergent === "BULL DIV" ? "bull" : summary.divergent === "BEAR DIV" ? "bear" : "flat" },
+  ]
+  return (
+    <div className="micro-panel">
+      <div className="micro-title">MICROSTRUCTURE</div>
+      {rows.map((r) => (
+        <div key={r.label} className="micro-row">
+          <span className="micro-arrow">▶</span>
+          <span className="micro-label">{r.label}</span>
+          <span className={`micro-value ${r.cls}`}>{r.value}</span>
+        </div>
+      ))}
+      <div className="micro-rsi">RSI <strong style={{ color: rsi >= 70 ? "#ff5f8a" : rsi <= 30 ? "#2dd4bf" : "#f5c542" }}>{rsi.toFixed(1)}</strong></div>
     </div>
   )
 }
