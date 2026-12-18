@@ -81,9 +81,15 @@ async function runInterval(supabase: any, interval: string): Promise<RunResult> 
       return { interval, status: "error", error: "PYTHON_SERVICE_URL is not set" }
     }
 
+    const bypass = process.env.SERVICE_BYPASS_SECRET
     const resp = await fetch(`${PYTHON_SERVICE_URL}/api/analyze`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        // Vercel Deployment Protection bypass for automation (see
+        // Project Settings > Deployment Protection > Protection Bypass for Automation).
+        ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
+      },
       body: JSON.stringify({ symbol: SYMBOL, interval, period: "1mo", source: "futures", swing_length: 5 }),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
