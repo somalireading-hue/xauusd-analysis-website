@@ -1,0 +1,4 @@
+smartmoneyconcepts
+pandas
+yfinance
+requests
