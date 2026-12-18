@@ -405,6 +405,17 @@ export default async function Page({
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
+  // ATR-referenced risk levels drawn as price lines over the Signal Engine chart —
+  // a live "ui over the price": ENTRY (gold, dotted), SL (rose, dashed), TP1-3 (teal, dashed)
+  const signalRiskLines: ChartPriceLine[] = []
+  if (riskPlan) {
+    if (riskPlan.stop) signalRiskLines.push({ price: riskPlan.stop.price, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "SL" })
+    if (riskPlan.tp1) signalRiskLines.push({ price: riskPlan.tp1.price, color: "#2dd4bf", lineStyle: LineStyle.Dashed, title: "TP1" })
+    if (riskPlan.tp2) signalRiskLines.push({ price: riskPlan.tp2.price, color: "#47e8c1", lineStyle: LineStyle.Dashed, title: "TP2" })
+    if (riskPlan.tp3) signalRiskLines.push({ price: riskPlan.tp3.price, color: "#7ee8d0", lineStyle: LineStyle.Dashed, title: "TP3" })
+    if (riskPlan.entry != null) signalRiskLines.push({ price: riskPlan.entry, color: "#f5c542", lineStyle: LineStyle.Dotted, title: "ENTRY" })
+  }
+
   return (
     <div className="ops-shell">
       <header className="ops-header">
@@ -456,17 +467,21 @@ export default async function Page({
             <span className="pane-hint">OB · FVG · STRUCTURE</span>
           </div>
           <div className="pane-body">
-            <CandleChart
-              title="HMS — Holographic Microstructure"
-              data={chartData}
-              markers={hmsMarkersData}
-              lines={hmsLinesData}
-              zones={hmsZonesData}
-              trendLines={hmsTrendLinesData}
-              theme={HMS_THEME}
-              height={360}
-            />
-            <MicrostructurePanel summary={summary} rsi={rsi} />
+            <div className="pane-chart">
+              <CandleChart
+                title="HMS — Holographic Microstructure"
+                data={chartData}
+                markers={hmsMarkersData}
+                lines={hmsLinesData}
+                zones={hmsZonesData}
+                trendLines={hmsTrendLinesData}
+                theme={HMS_THEME}
+                height={300}
+              />
+            </div>
+            <aside className="pane-side">
+              <MicrostructurePanel summary={summary} rsi={rsi} />
+            </aside>
           </div>
           <div className="pane-foot">Order blocks · FVGs · structure lines · swing markers (×)</div>
         </section>
@@ -479,17 +494,21 @@ export default async function Page({
             <span className="pane-hint">PDH/PDL · EQH/EQL</span>
           </div>
           <div className="pane-body">
-            <CandleChart
-              title="Liq Contour Map"
-              data={chartData}
-              markers={liqMarkersData}
-              lines={liqLinesData}
-              contours={liqContoursData}
-              theme={LIQ_THEME}
-              height={360}
-            />
-            <ContourStats data={data} />
-            <ContourLegend sweptCount={sweptCount} />
+            <div className="pane-chart">
+              <CandleChart
+                title="Liq Contour Map"
+                data={chartData}
+                markers={liqMarkersData}
+                lines={liqLinesData}
+                contours={liqContoursData}
+                theme={LIQ_THEME}
+                height={300}
+              />
+            </div>
+            <aside className="pane-side">
+              <ContourStats data={data} />
+              <ContourLegend sweptCount={sweptCount} />
+            </aside>
           </div>
           <div className="pane-foot">Glowing density bands · swept markers · previous-day levels</div>
         </section>
@@ -502,16 +521,20 @@ export default async function Page({
             <span className="pane-hint">EMA20 / EMA50 ribbon</span>
           </div>
           <div className="pane-body">
-            <CandleChart
-              title="Market Waves Pro"
-              data={chartData}
-              markers={waveMarkersData}
-              emas={waveEmasData}
-              ribbon={waveRibbon}
-              theme={WAVES_THEME}
-              height={330}
-            />
-            <MtfTrend data={data} />
+            <div className="pane-chart">
+              <CandleChart
+                title="Market Waves Pro"
+                data={chartData}
+                markers={waveMarkersData}
+                emas={waveEmasData}
+                ribbon={waveRibbon}
+                theme={WAVES_THEME}
+                height={300}
+              />
+            </div>
+            <aside className="pane-side">
+              <MtfTrend data={data} />
+            </aside>
           </div>
           <div className="pane-foot">Dual-EMA ribbon · reversal markers · MTF trend alignment</div>
         </section>
@@ -524,15 +547,21 @@ export default async function Page({
             <ConfluenceLights data={data} />
           </div>
           <div className="pane-body">
-            <CandleChart
-              title="Signal Engine — Confluence"
-              data={chartData}
-              markers={signalsMarkersData}
-              emas={signalsEmasData}
-              theme={SIGNALS_THEME}
-              height={218}
-            />
-            <ConfluenceTable data={data} />
+            <div className="pane-chart">
+              <CandleChart
+                title="Signal Engine — Confluence"
+                data={chartData}
+                markers={signalsMarkersData}
+                emas={signalsEmasData}
+                lines={signalRiskLines}
+                theme={SIGNALS_THEME}
+                height={220}
+                hidePriceLine
+              />
+            </div>
+            <aside className="pane-side">
+              <ConfluenceTable data={data} />
+            </aside>
           </div>
           <div className="signal-feed-wrap">
             <SignalLog signals={data.signals} />

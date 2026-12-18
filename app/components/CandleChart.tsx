@@ -122,6 +122,8 @@ interface Props {
   height?: number
   title?: string
   theme?: ChartTheme
+  /** suppress the default last-close price line (e.g. when the caller draws an ENTRY line over it) */
+  hidePriceLine?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -419,6 +421,7 @@ export default function CandleChart({
   height = 300,
   title,
   theme,
+  hidePriceLine = false,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -470,6 +473,7 @@ export default function CandleChart({
       wickDownColor: t.downWick ?? t.downColor ?? "#fb7185",
       priceLineColor: t.priceLineColor ?? "#f5c542",
       priceLineStyle: LineStyle.Dotted,
+      priceLineVisible: !hidePriceLine,
     })
 
     const cleanData = dedupeBars(

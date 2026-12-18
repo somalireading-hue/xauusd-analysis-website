@@ -418,7 +418,28 @@ body {
   position: relative;
   flex: 1;
   min-height: 0;
-  padding: 10px 10px 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 208px;
+  gap: 12px;
+  align-items: stretch;
+  padding: 12px;
+}
+
+/* chart column */
+.pane-chart {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* side rail — overlays live beside the chart, never on top of it */
+.pane-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-self: stretch;
 }
 
 .pane-foot {
@@ -803,12 +824,7 @@ body {
 
 /* HMS micro-panel (violet) */
 .micro-panel {
-  position: absolute;
-  top: 50%;
-  right: 14px;
-  transform: translateY(-50%);
-  width: 212px;
-  z-index: 6;
+  width: 100%;
   border-radius: 12px;
   background: rgba(19, 9, 40, 0.78);
   backdrop-filter: blur(13px);
@@ -860,11 +876,7 @@ body {
 
 /* Liquidity stats table (top-left) */
 .contour-stats {
-  position: absolute;
-  top: 16px;
-  left: 16px;
-  z-index: 6;
-  width: 176px;
+  width: 100%;
   border-radius: 9px;
   background: rgba(8, 12, 20, 0.82);
   backdrop-filter: blur(10px);
@@ -897,56 +909,52 @@ body {
 
 /* Liquidity legend (right edge) */
 .contour-legend {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
+  width: 100%;
   display: flex;
-  align-items: stretch;
-  gap: 6px;
-  pointer-events: none;
+  flex-direction: column;
+  gap: 7px;
+  border-radius: 10px;
+  background: rgba(8, 12, 20, 0.78);
+  border: 1px solid rgba(20, 184, 166, 0.22);
+  padding: 11px 12px;
+  font-family: var(--font-mono);
 }
 
 .contour-legend-bar {
-  width: 9px;
-  height: 150px;
+  width: 100%;
+  height: 9px;
   border-radius: 5px;
-  background: linear-gradient(180deg, #fde047 0%, #f59e0b 30%, #2dd4bf 65%, #0f766e 100%);
+  background: linear-gradient(90deg, #0f766e 0%, #2dd4bf 35%, #f59e0b 70%, #fde047 100%);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 0 14px rgba(245, 158, 11, 0.35), 0 0 18px rgba(45, 212, 191, 0.3);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.35), 0 0 14px rgba(45, 212, 191, 0.3);
 }
 
 .contour-legend-labels {
   display: flex;
-  flex-direction: column;
   justify-content: space-between;
   font-family: var(--font-mono);
   font-size: 8px;
   color: #6b7a8e;
+  letter-spacing: 0.08em;
 }
 
 .contour-legend-tag {
-  writing-mode: vertical-rl;
+  align-self: stretch;
+  text-align: center;
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.18em;
   color: #fbbf24;
   border: 1px solid rgba(234, 179, 8, 0.4);
-  border-radius: 5px;
-  padding: 8px 2px;
+  border-radius: 6px;
+  padding: 5px 8px;
   background: rgba(18, 14, 5, 0.72);
-  align-self: center;
 }
 
 /* MTF trend block (bottom-right) */
 .mtf-trend {
-  position: absolute;
-  bottom: 16px;
-  right: 16px;
-  z-index: 6;
-  width: 152px;
+  width: 100%;
   border-radius: 10px;
   background: rgba(8, 13, 26, 0.86);
   backdrop-filter: blur(10px);
@@ -982,11 +990,7 @@ body {
 
 /* Confluence table (signals pane, top-right) */
 .confluence-table {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  z-index: 6;
-  width: 190px;
+  width: 100%;
   border-radius: 10px;
   background: rgba(7, 9, 16, 0.88);
   backdrop-filter: blur(10px);
@@ -1011,7 +1015,7 @@ body {
 .confluence-value { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: #e8ecf5; text-align: right; white-space: nowrap; }
 
 /* signals pane body (chart above, log below) */
-.pane-signals .pane-body { padding: 8px 10px 0; }
+.pane-signals .pane-body { padding-bottom: 8px; }
 
 .pane-signals .signal-feed-wrap {
   flex: 1;
@@ -1104,4 +1108,70 @@ body {
 @media (max-width: 900px) {
   .risk-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .risk-atr { font-size: 22px; }
+}
+
+/* ================================================================== */
+/*  Mobile / small-screen usability                                    */
+/* ================================================================== */
+
+@media (max-width: 720px) {
+  .ops-shell { padding: 10px 12px 30px; }
+
+  .ops-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+    border-radius: 12px;
+    top: 6px;
+  }
+  .brand { gap: 8px; }
+  .brand-mark { width: 10px; height: 10px; }
+  .brand h1 { font-size: 13px; letter-spacing: 0.08em; }
+  .brand p { display: none; }
+
+  .header-cluster { gap: 8px 10px; width: 100%; }
+  .spot-ticker {
+    order: 0;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 8px 12px;
+    border-radius: 10px;
+  }
+  .spot-label { order: 0; font-size: 8px; }
+  .spot-price { order: 1; font-size: 18px; }
+  .spot-delta { order: 2; }
+  .spot-sync { order: 3; display: none; }
+  .scan-meta { display: none; }
+  .feed-badge { order: 1; font-size: 10px; }
+  .interval-toggle { order: 2; margin-left: auto; }
+  .run-scan { order: 3; width: 100%; gap: 8px; }
+  .run-scan button { flex: 1; width: 100%; padding: 9px 14px; font-size: 13px; border-radius: 9px; }
+  .run-scan-note { display: none; }
+  .run-scan-ok, .run-scan-error { font-size: 10px; }
+
+  .pane-grid { gap: 12px; }
+  .pane { border-radius: 12px; }
+  .pane-head { padding: 10px 12px; min-height: 40px; gap: 8px; }
+  .pane-tag { font-size: 8.5px; padding: 3px 6px; }
+  .pane-title { font-size: 11.5px; letter-spacing: 0.06em; white-space: normal; }
+  .pane-hint { display: none; }
+  .pane-body { grid-template-columns: 1fr; gap: 10px; padding: 10px; }
+  .pane-side { gap: 8px; }
+  .pane-side > * { width: 100%; }
+  .chart-container { border-radius: 9px; }
+  .pane-foot { padding: 7px 12px; font-size: 9px; }
+
+  .status-bar { font-size: 10px; padding: 8px 12px; gap: 8px; }
+  .confluence-lights .light { font-size: 8.5px; padding: 3px 7px; }
+
+  .signal-feed-wrap { margin-top: 6px; }
+  .pane-signals .signal-log { max-height: 190px; }
+}
+
+@media (max-width: 400px) {
+  .pane-title { font-size: 11px; }
+  .risk-atr { font-size: 20px; }
 }
