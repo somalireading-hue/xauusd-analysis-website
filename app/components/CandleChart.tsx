@@ -474,6 +474,8 @@ export default function CandleChart({
       priceLineColor: t.priceLineColor ?? "#f5c542",
       priceLineStyle: LineStyle.Dotted,
       priceLineVisible: !hidePriceLine,
+      // ENTRY replaces both the default price line and its last-price axis badge.
+      lastValueVisible: !hidePriceLine,
     })
 
     const cleanData = dedupeBars(
@@ -569,7 +571,7 @@ export default function CandleChart({
       chartRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height, hidePriceLine])
 
   if (data.length === 0) {
     return (

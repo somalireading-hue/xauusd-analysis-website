@@ -421,7 +421,8 @@ body {
 
 .pane-body {
   position: relative;
-  flex: 1;
+  /* Size to the chart + rail so a stacked mobile rail cannot spill into the signal log. */
+  flex: none;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 208px;
