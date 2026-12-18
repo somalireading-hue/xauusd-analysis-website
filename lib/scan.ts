@@ -10,9 +10,14 @@
  *
  * The results array reports per-interval status: ok / skipped (rate-guard) /
  * error. Nothing throws out of here — callers get honest per-interval state.
+ *
+ * Spot only: the service response must identify XAU/USD + spot before any
+ * candle or analysis row is persisted. Futures data is never substituted.
  */
 
-export const SYMBOL = "GC=F"
+import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
+
+export const SYMBOL = MARKET_SYMBOL
 export const INTERVALS = ["1h", "4h"] as const
 
 // Per-interval fetch ceiling. Two intervals run in parallel, so the worst case
@@ -24,6 +29,7 @@ const FORCE_COOLDOWN_MS = 20 * 1000 // dashboard button bypasses the 30-min guar
 interface ServicePayload {
   ok: boolean
   error?: string
+  symbol?: string
   source?: string
   meta?: Record<string, unknown>
   candles?: Array<{ time: string; open: number; high: number; low: number; close: number; volume: number }>
@@ -39,6 +45,12 @@ interface ServicePayload {
   exhaustion?: { exhausted: boolean; reason: string; trend?: string }
   wave_direction?: string
   meta_extra?: Record<string, unknown>
+}
+
+/** Fail closed rather than storing futures rows under a spot symbol. */
+export function validateSpotPayload(payload: { symbol?: unknown; source?: unknown }): string | null {
+  if (payload.symbol === MARKET_SYMBOL && payload.source === MARKET_SOURCE) return null
+  return `spot verification failed: expected ${MARKET_SYMBOL}/${MARKET_SOURCE}, received ${String(payload.symbol)}/${String(payload.source)}; no rows written`
 }
 
 export interface RunResult {
@@ -74,11 +86,11 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
 
     if (cache?.last_fetched_at) {
       const ageMs = Date.now() - new Date(cache.last_fetched_at).getTime()
-      if (!force && ageMs < CACHE_GUARD_MS && (cache.rows ?? 0) > 0) {
+      if (!force && ageMs < CACHE_GUARD_MS && (cache.rows ?? 0) > 0 && cache.source === MARKET_SOURCE) {
         const mins = Math.max(1, Math.round(ageMs / 60000))
         return { interval, status: "skipped", rows: cache.rows, source: cache.source, note: `fresh — last scan ${mins} min ago` }
       }
-      if (force && ageMs < FORCE_COOLDOWN_MS && (cache.rows ?? 0) > 0) {
+      if (force && ageMs < FORCE_COOLDOWN_MS && (cache.rows ?? 0) > 0 && cache.source === MARKET_SOURCE) {
         const secs = Math.max(1, Math.round(ageMs / 1000))
         return { interval, status: "skipped", rows: cache.rows, source: cache.source, note: `cooldown — last scan ${secs}s ago` }
       }
@@ -97,7 +109,7 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
         // Project Settings > Deployment Protection > Protection Bypass for Automation).
         ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
       },
-      body: JSON.stringify({ symbol: SYMBOL, interval, period: "1mo", source: "futures", swing_length: 5 }),
+      body: JSON.stringify({ symbol: SYMBOL, interval, period: "1mo", source: MARKET_SOURCE, swing_length: 5 }),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
     if (!resp.ok) {
@@ -109,6 +121,8 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
     if (!payload || !payload.ok) {
       return { interval, status: "error", error: payload?.error || "service returned no data" }
     }
+    const identityError = validateSpotPayload(payload)
+    if (identityError) return { interval, status: "error", error: identityError }
 
     const nowIso = new Date().toISOString()
     const candles = (payload.candles ?? []).filter((c) => c && c.time)
@@ -124,7 +138,7 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
         low: c.low,
         close: c.close,
         volume: c.volume ?? 0,
-        source: payload.source ?? "yfinance",
+        source: MARKET_SOURCE,
         fetched_at: nowIso,
       }))
       const { error } = await supabase
@@ -206,7 +220,7 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
       interval,
       status: "ok",
       data_rows: candles.length,
-      source: payload.source ?? "yfinance",
+      source: MARKET_SOURCE,
       momentum: payload.momentum ?? null,
       wave_direction: payload.wave_direction ?? null,
       exhaustion: payload.exhaustion ?? null,
@@ -221,17 +235,17 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
       interval,
       last_fetched_at: nowIso,
       rows: candles.length,
-      source: payload.source ?? "yfinance",
+      source: MARKET_SOURCE,
     })
 
-    return { interval, status: "ok", rows: candles.length, source: payload.source }
+    return { interval, status: "ok", rows: candles.length, source: MARKET_SOURCE }
   } catch (e: any) {
     await supabase.from("scan_runs").insert({
       symbol: SYMBOL,
       interval,
       status: "error",
       data_rows: 0,
-      source: "yfinance",
+      source: MARKET_SOURCE,
       error: String(e?.message ?? e).slice(0, 500),
       started_at: new Date(started).toISOString(),
       finished_at: new Date().toISOString(),

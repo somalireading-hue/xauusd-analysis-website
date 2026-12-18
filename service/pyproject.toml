@@ -7,7 +7,6 @@ dependencies = [
     "smartmoneyconcepts==0.0.27",
     "pandas>=2.0.0",
     "numpy>=2.0.0",
-    "yfinance>=0.2.40",
     "requests>=2.31.0",
 ]
 

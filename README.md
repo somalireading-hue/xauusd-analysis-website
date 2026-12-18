@@ -57,7 +57,8 @@ and the browser without burning API credits.
   **Signal Engine // 3-way confluence** (bottom-right): `[STRUCT]` `[LIQ]` `[WAVES]`
   status lights + terminal log streaming SCAN/SWEEP/SIGNAL rows with neon ALERT
   rows (glowing border) + browser toast on 3/3 agreement.
-  The header shows a live spot ticker, feed badge (`GC=F Volume` / `TwelveData`),
+  The header shows a spot-gold ticker and a feed badge that displays
+  `XAU/USD · SPOT` only after a successful, identity-verified spot scan;
   timeframe toggle (1H/4H), a manual Run Scan trigger and a full-width
   **Risk · ATR(14)** strip — entry (last close), stop (1.5 × ATR) and
   TP1/TP2/TP3 in risk multiples (1× / 2× / 3×), composited from the latest
@@ -85,7 +86,18 @@ and the browser without burning API credits.
 | `SUPABASE_SERVICE_ROLE_KEY` | dashboard | **sensitive** — cron writer, never exposed to the browser |
 | `CRON_SECRET` | dashboard | **sensitive** — Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` |
 | `PYTHON_SERVICE_URL` | dashboard | base URL of the Python service — **set after the service deploys** |
-| `TWELVE_DATA_API_KEY` | service (optional) | spot XAU/USD candles; without it the service returns futures-only data |
+| `TWELVE_DATA_API_KEY` | service (required) | verified spot XAU/USD candles; without it scans fail rather than substituting futures |
+
+## Market-data identity
+
+The dashboard, PO3 engine input, scanner, and cache all use **XAU/USD spot gold**,
+not COMEX gold futures (`GC=F`). Twelve Data's response symbol and the analyzed
+frame identity are verified by the service. Before persisting anything, the
+Next.js scanner independently requires top-level `symbol: "XAU/USD"` and
+`source: "spot"`; otherwise the interval fails with no candle/analysis writes.
+There is no futures fallback. Dashboard candle and scan queries also filter to
+the canonical symbol and spot source, so historical `GC=F` rows remain untouched
+and are never presented as spot.
 
 ## Deploy runbook
 
@@ -111,7 +123,7 @@ auto-deployments (preview). The production deployment is triggered explicitly
 ```bash
 npm install
 npm run dev        # dashboard (needs SUPABASE_URL + anon key in .env.local)
-npm test           # PO3 engine + synthetic nonempty panel render (8 tests)
+npm test           # PO3 engine, spot-identity guards, and panel rendering
 npm run typecheck
 npm run build      # production build
 pytest service/tests -q   # Python service tests
@@ -127,6 +139,8 @@ order_blocks, fvgs, liquidity_zones, previous_high_low, wave_swings, signals,
 scan_runs, cache_meta (+ indexes, RLS read-only for `anon`, service-role-only
 writes). Migration `20261218000002_scan_runs_indicator_columns.sql` adds the
 momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
+Migration `20261218000003_spot_source_defaults.sql` changes source defaults to
+`spot` without modifying existing rows.
 
 ## 10 AM Power of 3 rules
 
@@ -172,15 +186,15 @@ not live orders, guaranteed setups or a claim of profitability.
 
 ## Honest status / limitations
 
-- **PO3 checks on this branch**: `npm test` (8/8: bullish, bearish mirror,
-  failed reclaim, no-future-leak, New York timezone, partial cache, settings
-  validation and synthetic nonempty panel render), `npm run typecheck`,
-  `npm run build`, and HTTP 200 checks for empty data, timeframe switching and
-  invalid settings. Live Supabase candles and browser canvas rendering still
-  need verification in the configured deployment.
-- **Verified here**: production build (Next.js), the service engine (pytest, 6/6
-  against synthetic OHLCV), dashboard render (HTTP 200, all four panels, graceful
-  no-config state), Vercel projects created (dashboard + Python service, production
+- **Checks on this branch**: `npm test` (11/11: eight PO3/render tests, two
+  scanner identity tests and one feed-badge test), `pytest service/tests -q`
+  (12/12, including six spot-feed/API identity tests), `npm run typecheck`,
+  `npm run build`, and `git diff --check`. Browser canvas rendering and the
+  configured deployment's live feed still need verification.
+- **Verified here**: production build (Next.js), the service engine and spot
+  identity guards (pytest, 12/12 against synthetic OHLCV and mocked provider
+  responses), dashboard render (HTTP 200, graceful no-config state), canonical
+  XAU/USD spot rows in Supabase, Vercel projects created (dashboard + Python service, production
   deployments READY), Supabase schema applied (+ column migration), env vars
   provisioned.
 - **Deployed** (2026-12-18, branch `arena/9da3eca3-xauusd-analysis-website`):
@@ -192,8 +206,8 @@ not live orders, guaranteed setups or a claim of profitability.
     (`POST /api/analyze`, `maxDuration: 60`, `memory: 1024`)
 - **Needs the user / the live cron to fully verify**: the first scheduled scan
   (the cron runs once per day at 00:00 UTC; the route has a 30-minute re-fetch
-  guard, so overlapping runs are cheap no-ops) and the service fetching live yfinance candles (outbound from Vercel —
-  the sandbox has none). Trigger one immediately with:
+  guard, so overlapping runs are cheap no-ops) and the service fetching live
+  Twelve Data XAU/USD spot candles. Trigger one immediately with:
   `curl -X GET https://xauusd-analysis-website-somalireading-2111.vercel.app/api/cron/scan-xauusd -H "Authorization: Bearer $CRON_SECRET"`
   — then confirm rows in Supabase (`scan_runs`, `candles`, `signals`) and that the
   dashboard shows all four panels.

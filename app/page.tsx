@@ -658,7 +658,7 @@ export default async function Page({
           <span>CONTENT ABOVE</span>
         </div>
         <div className="footer-row">
-          <span>XAU/USD · {data.symbol} futures · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
+          <span>Spot gold · {data.symbol} · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
           <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 {po3Result.tradeCount} marked</span>
         </div>
       </footer>

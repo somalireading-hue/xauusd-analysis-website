@@ -15,7 +15,7 @@ create table if not exists public.candles (
     low         double precision not null,
     close       double precision not null,
     volume      double precision default 0,
-    source      text default 'yfinance',
+    source      text default 'spot',
     fetched_at  timestamptz default now(),
     unique (symbol, interval, time)
 );
@@ -131,7 +131,7 @@ create table if not exists public.scan_runs (
     interval      text not null,
     status        text not null check (status in ('ok','error','skipped')),
     data_rows     integer default 0,
-    source        text,
+    source        text default 'spot',
     error         text,
     started_at    timestamptz,
     finished_at   timestamptz,
@@ -144,7 +144,7 @@ create table if not exists public.cache_meta (
     interval    text not null,
     last_fetched_at timestamptz,
     rows        integer default 0,
-    source      text,
+    source      text default 'spot',
     primary key (symbol, interval)
 );
 

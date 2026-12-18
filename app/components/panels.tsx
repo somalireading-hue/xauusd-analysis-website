@@ -1,5 +1,6 @@
 import type { DashboardData, IndicatorSummary, ScanRunRow, SignalRow } from "@/lib/types"
 import { hhmm } from "@/lib/indicators"
+import { MARKET_SOURCE, MARKET_SYMBOL, SPOT_FEED_LABEL } from "@/lib/market"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -61,7 +62,7 @@ export function StatusBar({ data }: { data: DashboardData }) {
         {status === "ok" ? "Scan healthy" : status === "error" ? "Scan error" : status === "skipped" ? "Scan skipped (30-min guard)" : "No scan yet"}
       </span>
       <span className="status-meta">
-        {run ? `last run ${fmtTime(run.finished_at ?? run.created_at)} · ${run.data_rows ?? 0} rows · ${run.source ?? "yfinance"}` : "never ran"}
+        {run ? `last run ${fmtTime(run.finished_at ?? run.created_at)} · ${run.data_rows ?? 0} rows · ${run.source ?? "unknown"}` : "never ran"}
       </span>
       {run?.error ? <span className="status-error" title={run.error}>⚠ {run.error.slice(0, 140)}</span> : null}
     </div>
@@ -176,16 +177,17 @@ export function ConfluenceLights({ data }: { data: DashboardData }) {
   )
 }
 
-/** Feed badge — shows which data feed actually wrote the last scan. */
+/** Feed badge — only a verified XAU/USD spot scan earns the spot label. */
 export function FeedBadge({ data }: { data: DashboardData }) {
-  const source = (data.scan?.source ?? "futures").toLowerCase()
-  const kind = source === "spot" ? "spot" : source === "ctrader" || source === "ctrader_spot" ? "spot" : "futures"
-  const label = kind === "spot" ? "TwelveData Spot" : "GC=F Futures"
-  const ok = data.scan?.status === "ok"
+  const source = data.scan?.source?.toLowerCase()
+  const ok = data.symbol === MARKET_SYMBOL && source === MARKET_SOURCE && data.scan?.status === "ok"
   return (
-    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last scan source: ${data.scan?.source ?? "unknown"}`}>
+    <span
+      className={`feed-badge ${ok ? "is-ok" : "is-dim"}`}
+      title={ok ? "verified Twelve Data XAU/USD spot" : `spot feed unverified: ${data.scan?.source ?? "no successful spot scan"}`}
+    >
       <i />
-      {label}
+      {ok ? SPOT_FEED_LABEL : "SPOT FEED UNVERIFIED"}
     </span>
   )
 }

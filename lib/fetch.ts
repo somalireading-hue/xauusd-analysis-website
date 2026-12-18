@@ -1,4 +1,5 @@
 import { getAnonClient } from "./supabase"
+import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import type {
   DashboardData,
   ScanRunRow,
@@ -13,7 +14,7 @@ import type {
   PreviousHighLowRow,
 } from "./types"
 
-const SYMBOL = "GC=F"
+const SYMBOL = MARKET_SYMBOL
 
 const EMPTY: DashboardData = {
   configured: false,
@@ -37,13 +38,16 @@ async function query<T>(
   table: string,
   interval: string,
   limit: number,
-  select: string
+  select: string,
+  source?: string
 ): Promise<{ rows: T[]; error: string | null }> {
-  const { data, error } = await supabase
+  let request = supabase
     .from(table)
     .select(select)
     .eq("symbol", SYMBOL)
     .eq("interval", interval)
+  if (source) request = request.eq("source", source)
+  const { data, error } = await request
     .order("time", { ascending: false })
     .limit(limit)
   if (error) return { rows: [], error: error.message }
@@ -56,7 +60,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
 
   const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] =
     await Promise.all([
-      query<CandleRow>(supabase, "candles", interval, 200, "*"),
+      query<CandleRow>(supabase, "candles", interval, 200, "*", MARKET_SOURCE),
       query<SwingRow>(supabase, "smc_swings", interval, 30, "*"),
       query<BosRow>(supabase, "bos_choch_events", interval, 12, "*"),
       query<OrderBlockRow>(supabase, "order_blocks", interval, 12, "*"),
@@ -70,6 +74,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
         .select("*")
         .eq("symbol", SYMBOL)
         .eq("interval", interval)
+        .eq("source", MARKET_SOURCE)
         .order("created_at", { ascending: false })
         .limit(1)
         .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),

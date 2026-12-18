@@ -1,17 +1,18 @@
 """XAU/USD SMC analysis service — Vercel Python serverless function.
 
 Contract (POST /api/analyze):
-  body: {"symbol": "GC=F", "interval": "1h", "period": "1mo",
-         "swing_length": 5, "source": "futures" | "spot"}
+  body: {"symbol": "XAU/USD", "interval": "1h", "period": "1mo",
+         "swing_length": 5, "source": "spot"}
   returns 200 JSON: full analysis payload (swings, BOS/CHOCH, order blocks,
                      FVG, liquidity, waves, signals, meta)
-  failure returns 500 with {"error": "..."} — never hangs silently.
+  failures return ok: false with an error (400 for non-spot requests, 200 for
+  unavailable data, 500 for analysis failures) — never hangs silently.
 
 Design notes:
   * Compute-only — never writes to the database. The Next.js cron orchestrates
     persistence (Supabase), keeping the service stateless.
-  * Fails soft: network/data failures return 200 with meta.error so the
-    dashboard can render an honest "degraded" state instead of a crash.
+  * Spot only: XAU/USD from Twelve Data. Futures requests and futures
+    substitution are rejected; unavailable spot data returns ok: false.
 """
 
 import sys
@@ -61,41 +62,47 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "invalid JSON body"})
             return
 
-        symbol = body.get("symbol", "GC=F")
+        symbol = str(body.get("symbol", "XAU/USD")).upper()
         interval = body.get("interval", "1h")
         period = body.get("period", "1mo")
         swing_length = int(body.get("swing_length", 5))
-        source = body.get("source", "futures")
+        source = str(body.get("source", "spot")).lower()
         candle_limit = int(body.get("candle_limit", 200))
         swing_limit = int(body.get("swing_limit", 50))
 
-        try:
-            used = source
-            df = None
-            fallback_note = None
+        if symbol != "XAU/USD" or source != "spot":
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "only XAU/USD spot data is supported; futures substitution is disabled",
+                    "meta": {"symbol": symbol, "interval": interval, "source": source, "data_rows": 0},
+                },
+            )
+            return
 
-            if source == "spot":
-                df = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
-            else:
-                df = feeds.fetch_candles(symbol=symbol, interval=interval, period=period)
-                # Resilient dual-feed: if Yahoo Finance fails or returns too few
-                # rows, fall back to the Twelve Data spot feed (if an API key is
-                # configured). The payload reports which feed actually served the
-                # data.
-                if df is None or len(df) < 30:
-                    spot = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
-                    if spot is not None and len(spot) >= 30:
-                        df = spot
-                        fallback_note = "yfinance unavailable, used twelvedata spot"
-                        used = "spot"
+        try:
+            df = feeds.fetch_spot_candles(symbol=symbol, interval=interval, period=period)
+            if df is not None and (
+                df.attrs.get("symbol") != "XAU/USD" or df.attrs.get("source") != "spot"
+            ):
+                self._send_json(
+                    200,
+                    {
+                        "ok": False,
+                        "error": "spot feed identity verification failed; no analysis returned",
+                        "meta": {"symbol": symbol, "interval": interval, "source": "spot", "data_rows": 0},
+                    },
+                )
+                return
 
             if df is None or len(df) < 30:
                 self._send_json(
                     200,
                     {
                         "ok": False,
-                        "error": "candle data unavailable (yfinance/Twelve Data)",
-                        "meta": {"symbol": symbol, "interval": interval, "source": source, "data_rows": 0},
+                        "error": "spot candle data unavailable (Twelve Data); futures fallback is disabled",
+                        "meta": {"symbol": symbol, "interval": interval, "source": "spot", "data_rows": 0},
                     },
                 )
                 return
@@ -103,16 +110,15 @@ class handler(BaseHTTPRequestHandler):
             analysis = analyze(df, swing_length=swing_length, limit=swing_limit)
             payload = {
                 "ok": True,
-                "symbol": symbol if used != "spot" else "XAU/USD",
+                "symbol": "XAU/USD",
                 "interval": interval,
-                "source": used,
+                "source": "spot",
                 "fetched_at": analysis["meta"].get("fetched_at"),
                 "meta": {
                     **analysis["meta"],
-                    "symbol": symbol if used != "spot" else "XAU/USD",
+                    "symbol": "XAU/USD",
                     "interval": interval,
-                    "source": used,
-                    **({"fallback_note": fallback_note} if fallback_note else {}),
+                    "source": "spot",
                 },
                 "candles": candles_to_json(df, limit=candle_limit),
                 "swings": analysis["swings"],

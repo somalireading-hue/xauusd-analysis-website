@@ -1,113 +1,65 @@
-"""Data feeds for the XAU/USD SMC service.
+"""Verified Twelve Data spot XAU/USD candles for the SMC service.
 
-Default feed: yfinance futures candles (GC=F, futures volume) — keyless, free.
-Optional feed: Twelve Data spot XAU/USD candles (enabled only when
-TWELVE_DATA_API_KEY is set in the environment).
-
-All functions fail soft: they return ``None`` and let the caller decide
-(the analysis still runs on futures data).
+The provider's returned symbol is checked before a frame is accepted. Feed
+failures return ``None``; callers must never substitute futures or another
+instrument and label the result as spot.
 """
 
-import os
-import time
 import datetime
+import os
 
 import pandas as pd
 
-
-def _iso(ts):
-    if hasattr(ts, "isoformat"):
-        return ts.isoformat()
-    return str(ts)
+SPOT_SYMBOL = "XAU/USD"
+SPOT_SOURCE = "spot"
 
 
-def _stamp():
-    return datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
+    """Fetch verified spot XAU/USD candles via Twelve Data.
 
-
-def _frame_from_yf(df):
-    if df is None or len(df) == 0:
-        return None
-    df = df.reset_index()
-    if "Datetime" in df.columns:
-        df = df.rename(columns={"Datetime": "time"})
-    elif "Date" in df.columns:
-        df = df.rename(columns={"Date": "time"})
-    df["time"] = pd.to_datetime(df["time"], utc=True)
-    cols = {c.lower(): c for c in df.columns}
-    rename = {
-        "open": "open",
-        "high": "high",
-        "low": "low",
-        "close": "close",
-        "volume": "volume",
-    }
-    rename = {src: dst for src, dst in rename.items() if src in cols}
-    inv = {v: k for k, v in rename.items()}
-    out = df.rename(columns=inv)
-    keep = [c for c in ["time", "open", "high", "low", "close", "volume"] if c in out.columns]
-    out = out[keep]
-    if "volume" not in out.columns:
-        out["volume"] = 0.0
-    out = out.dropna(subset=["time", "open", "high", "low", "close"])
-    out = out.sort_values("time").reset_index(drop=True)
-    return out
-
-
-def fetch_futures_candles(symbol="GC=F", interval="1h", period="1mo"):
-    """Fetch COMEX Gold futures candles via yfinance. Returns None on failure."""
-    try:
-        import yfinance as yf
-
-        df = yf.download(
-            symbol,
-            interval=interval,
-            period=period,
-            auto_adjust=True,
-            progress=False,
-            timeout=30,
-        )
-        return _frame_from_yf(df)
-    except Exception as e:  # noqa: BLE001 - network boundary; caller degrades gracefully
-        print(f"[feeds] yfinance fetch failed: {e}")
-        return None
-
-
-def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
-    """Fetch spot XAU/USD candles via Twelve Data (optional, env-gated).
-
-    Returns None when TWELVE_DATA_API_KEY is missing or the request fails.
+    Returns None when TWELVE_DATA_API_KEY is missing, the request fails, or the
+    provider response identifies an instrument other than XAU/USD.
     """
+    if symbol.upper() != SPOT_SYMBOL:
+        raise ValueError("the spot feed only supports XAU/USD")
     api_key = os.getenv("TWELVE_DATA_API_KEY")
     if not api_key:
         return None
     try:
         import requests
 
-        # Twelve Data TIME_SERIES endpoint; period in days for 1h/4h granularity.
-        days = max(1, min(int(period.rstrip("mo").replace("y", "") or 1), 30)) if period.isdigit() else 30
-        v = {
+        interval_value = {
             "1h": "1h",
             "4h": "4h",
             "1d": "1day",
             "1wk": "1week",
         }.get(interval, "1h")
-        url = (
-            "https://api.twelvedata.com/time_series"
-            f"?symbol={symbol}&interval={v}&outputsize=5000&apikey={api_key}"
+        resp = requests.get(
+            "https://api.twelvedata.com/time_series",
+            params={
+                "symbol": SPOT_SYMBOL,
+                "interval": interval_value,
+                "outputsize": 5000,
+                "apikey": api_key,
+            },
+            timeout=30,
         )
-        resp = requests.get(url, timeout=30)
         resp.raise_for_status()
         payload = resp.json()
+        meta = payload.get("meta") or {}
+        returned_symbol = str(meta.get("symbol") or payload.get("symbol") or "").upper()
+        if returned_symbol != SPOT_SYMBOL:
+            print(f"[feeds] rejected non-spot Twelve Data response: {returned_symbol or 'missing symbol'}")
+            return None
         values = payload.get("values")
         if not values:
             return None
         rows = []
         for item in values:
-            t = datetime.datetime.fromisoformat(item["datetime"].replace("Z", "+00:00"))
+            timestamp = datetime.datetime.fromisoformat(item["datetime"].replace("Z", "+00:00"))
             rows.append(
                 {
-                    "time": t,
+                    "time": timestamp,
                     "open": float(item["open"]),
                     "high": float(item["high"]),
                     "low": float(item["low"]),
@@ -115,31 +67,16 @@ def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
                     "volume": float(item.get("volume", 0) or 0),
                 }
             )
-        if not rows:
-            return None
         out = pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
+        out.attrs["symbol"] = SPOT_SYMBOL
+        out.attrs["source"] = SPOT_SOURCE
+        out.attrs["provider"] = "twelvedata"
         return out
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - network boundary; caller degrades gracefully
         print(f"[feeds] twelvedata spot fetch failed: {e}")
         return None
 
 
-def fetch_candles(symbol, interval="1h", period="1mo"):
-    """Default fetch: yfinance futures candles. Returns DataFrame or None."""
-    return fetch_futures_candles(symbol=symbol, interval=interval, period=period)
-
-
-def fetch_dual_feed(symbol="GC=F", spot_symbol="XAU/USD", interval="1h", period="1mo"):
-    """Fetch futures + (optional) spot candles. Returns a dict, never raises."""
-    futures = fetch_futures_candles(symbol=symbol, interval=interval, period=period)
-    spot = None
-    try:
-        spot = fetch_spot_candles(symbol=spot_symbol, interval=interval, period=period)
-    except Exception:
-        spot = None
-    return {
-        "futures": futures,
-        "spot": spot,
-        "source": "yfinance+twelvedata" if spot is not None else "yfinance",
-        "fetched_at": _stamp(),
-    }
+def fetch_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
+    """Compatibility alias for the spot-only feed; never selects futures."""
+    return fetch_spot_candles(symbol=symbol, interval=interval, period=period)
