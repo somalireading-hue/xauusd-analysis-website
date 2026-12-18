@@ -116,6 +116,8 @@ interface Props {
   theme?: ChartTheme
   /** suppress the default last-close price line (e.g. when the caller draws an ENTRY line over it) */
   hidePriceLine?: boolean
+  /** pixels reserved after the last bar so latest-bar marker labels are not clipped */
+  rightOffsetPixels?: number
 }
 
 /* ------------------------------------------------------------------ */
@@ -414,6 +416,7 @@ export default function CandleChart({
   title,
   theme,
   hidePriceLine = false,
+  rightOffsetPixels = 0,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -450,6 +453,7 @@ export default function CandleChart({
         borderColor: t.borderColor ?? "#1e293b",
         timeVisible: true,
         secondsVisible: false,
+        rightOffsetPixels,
       },
       handleScroll: true,
       handleScale: true,
@@ -561,7 +565,7 @@ export default function CandleChart({
       chartRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height, rightOffsetPixels])
 
   if (data.length === 0) {
     return (

@@ -542,6 +542,7 @@ export default async function Page({
                 theme={SIGNALS_THEME}
                 height={220}
                 hidePriceLine
+                rightOffsetPixels={48}
               />
             </div>
             <aside className="pane-side">
