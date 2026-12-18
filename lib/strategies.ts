@@ -49,6 +49,18 @@ export function closedCandles(candles: CandleRow[], interval: string, now = Date
     .sort((a, b) => candleSeconds(a.time) - candleSeconds(b.time))
 }
 
+/** Infer the feed phase from its latest stored bar, including off-grid 4h bars. */
+export function hasLatestClosedCandle(candles: CandleRow[], interval: string, now = Date.now()): boolean {
+  const seconds = intervalSeconds(interval)
+  const closed = closedCandles(candles, interval, now)
+  const latest = closed[closed.length - 1]
+  if (seconds <= 0 || !latest) return false
+  const latestSeconds = candleSeconds(latest.time)
+  const elapsed = Math.floor(now / 1000) - seconds - latestSeconds
+  // The latest eligible open on this feed's phase must be the stored latest.
+  return elapsed >= 0 && elapsed < seconds
+}
+
 /** Display metadata mirrors service/lib/strategy_rules.py. */
 export const STRATEGIES: StrategySpec[] = [
   { id: "direction-baseline", account: 1, name: "Direction Baseline", description: "Any directional SCAN / SWEEP / SIGNAL; the old behavior, for comparison only.", min_confluence: 0, momentum: false, ema: false, rsi: false, pullback: false },
@@ -245,6 +257,9 @@ export function currentStrategySetup(
     candle.high < candle.low || candle.high < candle.open || candle.high < candle.close ||
     candle.low > candle.open || candle.low > candle.close
   )) return reject("Invalid OHLC history is present; run a new scan")
+  if (!hasLatestClosedCandle(candles, data.interval, now)) {
+    return reject("Cached history is stale; the newest closed candle is missing; run a new scan")
+  }
 
   const signalSeconds = candleSeconds(stored.signal_time)
   if (signalSeconds <= 0 || signalSeconds > Math.floor(now / 1000)) {
@@ -254,6 +269,9 @@ export function currentStrategySetup(
     return reject("Setup is still forming; wait for the candle to close")
   }
   if (signalSeconds !== candleSeconds(latest.time)) return reject("Setup is stale; run a new scan for the latest closed candle")
+  if (allSetups.some((setup) => candleSeconds(setup?.signal_time) !== candleSeconds(latest.time))) {
+    return reject("Strategy setup timestamps do not match the same latest closed candle; run a new scan")
+  }
   const finished = Date.parse(scan.finished_at ?? "")
   if (!Number.isFinite(finished) || finished < candleClosedAt(stored.signal_time, data.interval) * 1000) {
     return reject("Scan completion predates the signal candle close; run a new scan")

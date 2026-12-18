@@ -179,10 +179,10 @@ export function ConfluenceLights({ data }: { data: DashboardData }) {
 
 /** Feed badge — shows which data feed actually wrote the last scan. */
 export function FeedBadge({ data }: { data: DashboardData }) {
-  const source = (data.scan?.source ?? "futures").toLowerCase()
-  const kind = source === "spot" ? "spot" : source === "ctrader" || source === "ctrader_spot" ? "spot" : "futures"
-  const label = kind === "spot" ? "TwelveData Spot" : "GC=F Futures"
-  const ok = data.scan?.status === "ok"
+  const source = data.scan?.source?.toLowerCase() ?? "unknown"
+  const kind = source === "futures" ? "futures" : ["spot", "ctrader", "ctrader_spot"].includes(source) ? "spot" : "unknown"
+  const label = kind === "spot" ? "TwelveData Spot" : kind === "futures" ? "GC=F Futures" : "Feed unverified"
+  const ok = data.scan?.status === "ok" && kind === "futures"
   return (
     <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last scan source: ${data.scan?.source ?? "unknown"}`}>
       <i />

@@ -1,6 +1,6 @@
 import type { CandleRow, PaperPositionRow, StrategySetup } from "./types"
 import { candleSeconds, RISK_PCT, SLIPPAGE_PCT, STRATEGIES, strategyById } from "./strategies"
-import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
+import { validateCachedCandles } from "./candle-quality"
 
 /** Pure execution helpers shared by tests and paper-P&L display. */
 
@@ -158,7 +158,9 @@ export async function syncPaperPositions(
   setups: StrategySetup[],
   now = Date.now(),
 ): Promise<PaperSyncResult> {
-  const quality = validateCachedCandles(candles, symbol, interval, now)
+  // This is a persistence/RPC boundary, unlike service OHLCV responses:
+  // every journal row must carry an explicit futures identity.
+  const quality = validateCachedCandles(candles, symbol, interval, now, "futures")
   const base: PaperSyncResult = {
     ok: false,
     inserted: 0,
@@ -172,8 +174,8 @@ export async function syncPaperPositions(
     rejectedSetups: 0,
     invalidSetups: 0,
   }
-  if (!hasCompatibleCandleSources(candles, "futures")) {
-    return { ...base, error: "Journal candle validation failed: non-futures source" }
+  if (!Array.isArray(candles) || candles.some((candle) => candle?.source !== "futures")) {
+    return { ...base, error: "Journal candle validation failed: missing or non-futures source" }
   }
   if (quality.invalid || quality.duplicates) {
     return { ...base, error: `Journal candle validation failed: ${quality.invalid} invalid and ${quality.duplicates} duplicate rows` }

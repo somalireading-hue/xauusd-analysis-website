@@ -86,8 +86,16 @@ the other accounts are research comparisons, not alternative live recommendation
   invalid, duplicate, or analysis-error backtest input is rejected before persistence.
 - Dashboard and backtest history share one Supabase reader that queries
   `source=futures` and validates every returned row again. Actionable setups also
-  require a latest `ok`/`futures` scan and futures-labeled candles. Service OHLCV
-  may omit row-level source labels, but an explicit non-futures label is rejected.
+  require a latest `ok`/`futures` scan, futures-labeled candles, and the latest
+  closed candle on the stored feed phase (including off-grid 4H bars). Backtests
+  validate that evidence before claiming, again after claiming, and once more
+  before saving; they require nine matching setup identities and consistent scan,
+  cache-metadata, timestamp, row-count, and close evidence for one snapshot. For
+  an otherwise authorized scanner run, missing or non-futures cache metadata
+  triggers the existing forced futures recovery claim (with cooldown) instead of
+  a false “fresh” skip; this does not authorize a new run by itself. Service OHLCV
+  may omit row-level source labels, but persistence/journal RPC inputs require
+  explicit futures labels and any explicit non-futures service label is rejected.
   Duplicate timestamps are excluded from the validated series and strict consumers
   reject the input rather than letting the last duplicate silently win.
 - Common hypothetical assumptions: $10,000 starting equity per account, 1% equity
@@ -178,29 +186,41 @@ momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 ## Honest status / limitations
 
 - **Local verification at this checkpoint**: Next.js production build, TypeScript
-  typecheck, 25 TypeScript strategy/validator/scanner tests, and 26 Python service tests pass.
+  typecheck, 32 TypeScript strategy/validator/scanner tests, and 26 Python service tests pass.
   Regression coverage includes mixed spot/futures rows, duplicate timestamps,
-  a missing default account, malformed accounts, future rows, analysis errors,
-  failed-scan claim reconciliation, and ambiguous save responses. Earlier no-save
+  a missing default account, mixed setup timestamps, stale or mismatched snapshots,
+  spot cache metadata, missing journal source labels, malformed accounts, future
+  rows, analysis errors, failed-scan claim reconciliation, and ambiguous save
+  responses. Invalid backtest input is rejected before its claim RPC; a snapshot
+  replaced after claiming is released before service I/O, and one replaced during
+  service is released before the save RPC. Earlier no-save
   Chromium checks passed at 393/768/1440px. Mocked HTTP captures are not live-market
   proof.
 - **Authorized Preview scan and database audit**: migrations through
   `20261218000011` are applied (`0011` version `20261218182523`). The single
   authorized manual Preview run completed as scan 63 (1H) and scan 62 (4H), both
   `ok`/`futures`, and atomically removed 12 stale 1H and four stale 4H rows. No
-  manual cache deletion was performed. A read-only post-run audit found 471
-  futures + 54 legacy spot 1H rows and 126 futures + 199 legacy spot 4H rows.
-  The futures rows have distinct timestamps and zero invalid-OHLC or unclosed
-  rows. Each latest scan has nine setups; default `full-momentum` is
+  manual cache deletion was performed. The initial read-only audit found 471
+  futures + 54 legacy spot 1H rows and 126 futures + 199 legacy spot 4H rows,
+  with distinct timestamps and zero invalid-OHLC or unclosed futures rows.
+  Scans 62/63 each contained nine setups; default `full-momentum` was
   `valid=false` with 1/3 confluence on both intervals, while `direction-baseline`
-  is valid. There are 18 virtual accounts, two paper positions, zero backtests,
-  and no active operation claims. These are SQL facts, not authenticated browser
-  proof.
+  was valid. That audit found 18 virtual accounts, two paper positions, zero
+  backtests, and no active operation claims.
+- **Later legacy spot writes (actor unidentified)**: scan rows 64–69 were written
+  at 18:53, 18:58, and 19:00 UTC, before the 19:05 fix push. Latest rows 68/69
+  are `spot` with zero strategy setups, and `cache_meta` is also `spot`. Those
+  writes relabeled part of the 1H futures history and added unclosed spot rows.
+  No cleanup or recovery scan was performed as part of this fix, and backtests
+  remained zero at the last audit. New code and mocked tests reject these cases
+  for plans/backtests and route otherwise authorized scanner runs through futures
+  recovery; authenticated runtime remains unverified. All of these are SQL facts,
+  not authenticated browser proof.
 - **Production baseline**: the previously promoted dashboard deployment is
   `dpl_C6YZAhZ36SQUWSmM5P14dJr6ir7V` at commit `4c4ce6b0d5c855216e560f9781885008e2618b9d`.
-  No production promotion has been performed. The commit `809e7805034616b4fa98d0efa1d46fee4c278fdf`
-  Preview builds were `READY`/`STAGED`; the source-hardening changes described
-  above are not in that build. The production URLs are:
+  No new production promotion has been performed for these changes. Preview
+  builds on this branch are not production and do not prove runtime behavior.
+  The production URLs are:
   - dashboard: https://xauusd-analysis-website-somalireading-2111.vercel.app
   - service: https://xauusd-smc-service-somalireading-2111.vercel.app
 - **Preview runtime verification remains limited**: the one authorized manual

@@ -93,6 +93,25 @@ function claimOf(data: unknown): ClaimResult | null {
   return value && typeof value === "object" ? value as ClaimResult : null
 }
 
+async function readCacheSource(supabase: any, interval: string): Promise<{
+  source: string | null
+  error: string | null
+}> {
+  try {
+    const { data, error } = await supabase
+      .from("cache_meta")
+      .select("source")
+      .eq("symbol", SYMBOL)
+      .eq("interval", interval)
+      .limit(1)
+    if (error) return { source: null, error: error.message }
+    const source = data?.[0]?.source
+    return { source: typeof source === "string" ? source : null, error: null }
+  } catch (cause) {
+    return { source: null, error: cause instanceof Error ? cause.message : String(cause) }
+  }
+}
+
 async function finishOperation(supabase: any, interval: string, runId: string, error: string) {
   try {
     await supabase.rpc("finish_strategy_operation", {
@@ -140,7 +159,8 @@ async function confirmScanSave(supabase: any, runId: string, interval: string): 
     const setups = row.strategy_setups
     const ids = Array.isArray(setups) ? new Set(setups.map((setup: StrategySetup) => setup?.strategy_id)) : new Set()
     if (row.source !== "futures" || !Number.isInteger(row.data_rows) || row.data_rows <= 0 || !row.finished_at ||
-        ids.size !== STRATEGIES.length || STRATEGIES.some((strategy) => !ids.has(strategy.id))) return null
+        !Array.isArray(setups) || setups.length !== STRATEGIES.length || ids.size !== STRATEGIES.length ||
+        STRATEGIES.some((strategy) => !ids.has(strategy.id))) return null
     return { rows: row.data_rows, source: row.source }
   } catch {
     return null
@@ -262,11 +282,14 @@ async function runInterval(
   }
 
   try {
+    const cache = await readCacheSource(supabase, interval)
+    if (cache.error) return fail(`Scan cache metadata check failed: ${cache.error}`)
+    const recoverFutures = cache.source !== "futures"
     const { data, error } = await supabase.rpc("claim_strategy_scan", {
       p_symbol: SYMBOL,
       p_interval: interval,
       p_run_id: runId,
-      p_force: force,
+      p_force: force || recoverFutures,
       p_cache_guard_seconds: 1800,
       p_force_cooldown_seconds: FORCE_COOLDOWN_SECONDS,
       p_lease_seconds: SCAN_LEASE_SECONDS,

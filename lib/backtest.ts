@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { BacktestTrade, CandleRow, StrategyBacktestRow } from "./types"
 import {
   candleSeconds,
+  hasLatestClosedCandle,
   intervalSeconds,
   MIN_RANK_TRADES,
   RISK_PCT,
@@ -12,7 +13,7 @@ import {
   TARGET_R,
   strategyById,
 } from "./strategies"
-import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
+import { hasCompatibleCandleSources, validateCachedCandles, type CandleQualityReport } from "./candle-quality"
 import { FUTURES_SOURCE, readFuturesCandles } from "./candle-store"
 
 const SYMBOL = "GC=F"
@@ -78,6 +79,71 @@ function sameCandleWindow(a: CandleRow[], b: CandleRow[]) {
       ["open", "high", "low", "close", "volume"].every((key) =>
         near(Number(candle[key as keyof CandleRow]), Number(other?.[key as keyof CandleRow]), 0.000001))
   })
+}
+
+async function futuresSnapshotError(
+  supabase: any,
+  interval: string,
+  candles: CandleRow[],
+): Promise<string | null> {
+  try {
+    const [scanResult, metaResult] = await Promise.all([
+      supabase
+        .from("scan_runs")
+        .select("status, source, data_rows, finished_at, latest_close, strategy_setups")
+        .eq("symbol", SYMBOL)
+        .eq("interval", interval)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1),
+      supabase
+        .from("cache_meta")
+        .select("source, rows, last_fetched_at")
+        .eq("symbol", SYMBOL)
+        .eq("interval", interval)
+        .limit(1),
+    ])
+    if (scanResult.error) return `Latest scan query failed: ${scanResult.error.message}`
+    if (metaResult.error) return `Cache metadata query failed: ${metaResult.error.message}`
+    const scan = scanResult.data?.[0]
+    const meta = metaResult.data?.[0]
+    if (!scan) return "No latest scan is available for the futures cache"
+    if (scan.status !== "ok" || scan.source !== "futures") {
+      return `Latest scan is ${String(scan.status)}/${String(scan.source)}, not ok/futures`
+    }
+    if (!meta) return "No cache metadata is available for the futures cache"
+    if (meta.source !== "futures") return `Cache metadata source is ${String(meta.source)}, not futures`
+
+    const setups = scan.strategy_setups
+    const ids = Array.isArray(setups) ? new Set(setups.map((setup: any) => setup?.strategy_id)) : new Set()
+    if (!Array.isArray(setups) || setups.length !== STRATEGIES.length || ids.size !== STRATEGIES.length ||
+        STRATEGIES.some((strategy) => !ids.has(strategy.id))) {
+      return "Latest futures scan does not contain exactly nine distinct strategy setups"
+    }
+    const latest = candles[candles.length - 1]
+    if (!latest) return "No futures candle window is available"
+    const latestSeconds = candleSeconds(latest.time)
+    if (setups.some((setup: any) => candleSeconds(setup?.signal_time) !== latestSeconds)) {
+      return "Latest futures scan setups and candle window do not match"
+    }
+    const finished = Date.parse(scan.finished_at)
+    const closedAt = (latestSeconds + intervalSeconds(interval)) * 1000
+    if (!Number.isFinite(finished) || finished < closedAt) {
+      return "Latest futures scan completion does not cover the candle window"
+    }
+    const metaFetched = Date.parse(meta.last_fetched_at)
+    if (!Number.isFinite(metaFetched) || metaFetched !== finished ||
+        !Number.isInteger(scan.data_rows) || scan.data_rows <= 0 || meta.rows !== scan.data_rows) {
+      return "Cache metadata and latest futures scan belong to different snapshots"
+    }
+    if (!Number.isFinite(Number(scan.latest_close)) ||
+        Math.abs(Number(scan.latest_close) - latest.close) > Math.max(0.001, Math.abs(latest.close) * 1e-8)) {
+      return "Latest futures scan close and cached candle close do not match"
+    }
+    return null
+  } catch (cause) {
+    return `Futures snapshot validation failed: ${cause instanceof Error ? cause.message : String(cause)}`
+  }
 }
 
 async function confirmSavedRun(supabase: any, runId: string, interval: string): Promise<boolean> {
@@ -316,14 +382,65 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   return null
 }
 
+type BacktestSnapshot =
+  | { ok: true; candles: CandleRow[]; quality: CandleQualityReport }
+  | { ok: false; status: number; error: string }
+
+/** Validate the complete input snapshot before any backtest operation RPC. */
+async function readBacktestSnapshot(
+  supabase: any,
+  interval: string,
+  now: number,
+): Promise<BacktestSnapshot> {
+  const cached = await readFuturesCandles(supabase, SYMBOL, interval, now)
+  if (cached.error || !cached.quality) {
+    return { ok: false, status: 500, error: cached.error ?? "Cached history could not be validated" }
+  }
+  const quality = cached.quality
+  if (quality.invalid || quality.duplicates || quality.excludedFuture) {
+    return {
+      ok: false,
+      status: 422,
+      error: `Cached history failed validation (${quality.invalid} invalid/non-futures, ${quality.duplicates} duplicate, ${quality.excludedFuture} future); run an authorized scan to clean the cache. No backtest was saved`,
+    }
+  }
+  const candles = cached.candles
+  if (candles.length < 62) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Need at least 62 closed, valid candles; found ${candles.length} (${quality.excludedIncomplete} forming rows excluded)`,
+    }
+  }
+  if (!hasLatestClosedCandle(candles, interval, now)) {
+    return {
+      ok: false,
+      status: 422,
+      error: "Cached futures history is stale; the newest closed candle is missing. Run an authorized scan. No backtest was saved",
+    }
+  }
+  const snapshotError = await futuresSnapshotError(supabase, interval, candles)
+  if (snapshotError) {
+    return { ok: false, status: 422, error: `${snapshotError}; no backtest was saved` }
+  }
+  return { ok: true, candles, quality }
+}
+
 /** Run all nine accounts on the same closed candles and save atomically. */
 export async function runStrategyBacktest(
   supabase: any,
   interval: string,
   adminKey: string,
+  now?: number,
 ): Promise<BacktestRunResult> {
   if (interval !== "1h" && interval !== "4h") return { ok: false, status: 400, error: "interval must be 1h or 4h" }
   if (!adminKey) return { ok: false, status: 401, error: "admin authorization is required" }
+  // A fixed clock is for deterministic mocked tests; production rechecks time.
+  const clock = () => now ?? Date.now()
+
+  // Do not even acquire a lease for mixed, stale, or non-current input.
+  const preflight = await readBacktestSnapshot(supabase, interval, clock())
+  if (!preflight.ok) return preflight
 
   const runId = randomUUID()
   const { data: claimData, error: claimError } = await supabase.rpc("claim_strategy_backtest", {
@@ -353,26 +470,11 @@ export async function runStrategyBacktest(
   }
 
   try {
-    const cached = await readFuturesCandles(supabase, SYMBOL, interval)
-    if (cached.error || !cached.quality) {
-      return fail({ ok: false, status: 500, error: cached.error ?? "Cached history could not be validated" })
-    }
-    const quality = cached.quality
-    if (quality.invalid || quality.duplicates || quality.excludedFuture) {
-      return fail({
-        ok: false,
-        status: 422,
-        error: `Cached history failed validation (${quality.invalid} invalid/non-futures, ${quality.duplicates} duplicate, ${quality.excludedFuture} future); run an authorized scan to clean the cache. No backtest was saved`,
-      })
-    }
-    const candles = cached.candles
-    if (candles.length < 62) {
-      return fail({
-        ok: false,
-        status: 400,
-        error: `Need at least 62 closed, valid candles; found ${candles.length} (${quality.excludedIncomplete} forming rows excluded)`,
-      })
-    }
+    // Recheck after claiming so a concurrent cache/scan replacement cannot
+    // turn the preflight into authorization for a different snapshot.
+    const snapshot = await readBacktestSnapshot(supabase, interval, clock())
+    if (!snapshot.ok) return fail(snapshot)
+    const { candles, quality } = snapshot
 
     const serviceUrl = process.env.PYTHON_SERVICE_URL
     if (!serviceUrl) return fail({ ok: false, status: 500, error: "PYTHON_SERVICE_URL is not set" })
@@ -415,7 +517,7 @@ export async function runStrategyBacktest(
     if (!Array.isArray(payload.candles) || !hasCompatibleCandleSources(payload.candles, FUTURES_SOURCE)) {
       return fail({ ok: false, status: 502, error: "Backtest service returned missing or non-futures candle rows; no backtest was saved" })
     }
-    const returnedQuality = validateCachedCandles(payload.candles, SYMBOL, interval)
+    const returnedQuality = validateCachedCandles(payload.candles, SYMBOL, interval, clock())
     if (returnedQuality.invalid || returnedQuality.duplicates || returnedQuality.excludedFuture ||
         returnedQuality.excludedIncomplete || !sameCandleWindow(returnedQuality.candles, candles)) {
       return fail({ ok: false, status: 502, error: "Backtest service changed or invalidated the requested candle window; no backtest was saved" })
@@ -443,7 +545,15 @@ export async function runStrategyBacktest(
       return fail({ ok: false, status: 502, error: "Backtest accounts disagree on run identity, prefixes, or data quality; no backtest was saved" })
     }
 
-    const now = new Date().toISOString()
+    // The service may take long enough for a new close or replacement scan.
+    // Never persist results for a window that is no longer the current snapshot.
+    const finalSnapshot = await readBacktestSnapshot(supabase, interval, clock())
+    if (!finalSnapshot.ok) return fail(finalSnapshot)
+    if (!sameCandleWindow(finalSnapshot.candles, candles)) {
+      return fail({ ok: false, status: 422, error: "Futures snapshot changed during backtest; no backtest was saved" })
+    }
+
+    const runAt = new Date().toISOString()
     const rows = backtests.map((row) => {
       const spec = strategyById(row.strategy_id)!
       return {
@@ -468,7 +578,7 @@ export async function runStrategyBacktest(
         },
         excluded_future_candles: quality.excludedFuture,
         excluded_incomplete_candles: quality.excludedIncomplete,
-        run_at: now,
+        run_at: runAt,
         candle_count: candles.length,
         first_candle: candles[0].time,
         last_candle: candles[candles.length - 1].time,
@@ -478,7 +588,7 @@ export async function runStrategyBacktest(
     const success = (): BacktestRunResult => ({
       ok: true,
       status: 200,
-      runAt: now,
+      runAt,
       candles: candles.length,
       accounts: rows.length,
       closedTrades: rows.reduce((sum, row) => sum + row.summary.closed_trades, 0),

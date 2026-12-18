@@ -16,6 +16,7 @@ import { wilderRsiSeries } from "../lib/summary"
 import {
   candleSeconds,
   closedCandles,
+  hasLatestClosedCandle,
   currentStrategySetup,
   invalidBacktestReason,
   DEFAULT_STRATEGY_ID,
@@ -32,6 +33,7 @@ import type {
 } from "../lib/types"
 
 const NOW = Date.parse("2026-01-03T22:00:00.000Z")
+const BACKTEST_NOW = Date.parse("2026-01-03T17:00:00.000Z")
 const fixture = fixtureJson as unknown as DashboardData
 
 function cloneFixture(): DashboardData {
@@ -226,6 +228,18 @@ test("independent valid setup passes only at its closed-candle instant", () => {
   assert.match(early?.reason ?? "", /stale|forming/i)
 })
 
+test("phase-aware freshness rejects stale plans and supports off-grid 4h bars", () => {
+  const data = cloneFixture()
+  const stale = currentStrategySetup(data, DEFAULT_STRATEGY_ID, NOW + 60 * 60 * 1000)
+  assert.equal(stale?.valid, false)
+  assert.match(stale?.reason ?? "", /stale|newest closed candle/i)
+  assert.equal(computeRiskPlan(data, NOW + 60 * 60 * 1000)?.valid, false)
+
+  const offGrid = [candle("2026-01-03T13:00:00.000Z")]
+  assert.equal(hasLatestClosedCandle(offGrid, "4h", Date.parse("2026-01-03T19:00:00.000Z")), true)
+  assert.equal(hasLatestClosedCandle(offGrid, "4h", Date.parse("2026-01-03T21:01:00.000Z")), false)
+})
+
 test("forming, future, stale and legacy setups cannot authorize a plan", () => {
   const formingData = cloneFixture()
   const forming = candle("2026-01-03T22:00:00.000Z", 500, 501, 499, 500.5)
@@ -316,10 +330,17 @@ test("incomplete or mismatched nine-account snapshots cannot authorize a plan", 
   duplicate.scan!.strategy_setups![0] = { ...duplicate.scan!.strategy_setups![1] }
   assert.equal(currentStrategySetup(duplicate)?.valid, false)
 
+  const mixedTimes = cloneFixture()
+  mixedTimes.scan!.strategy_setups![0].signal_time = "2026-01-03T20:00:00.000Z"
+  const mixedTimesResult = currentStrategySetup(mixedTimes, DEFAULT_STRATEGY_ID, NOW)
+  assert.equal(mixedTimesResult?.valid, false)
+  assert.match(mixedTimesResult?.reason ?? "", /same latest closed candle/i)
+  assert.equal(computeRiskPlan(mixedTimes, NOW)?.valid, false)
+
   const wrongAssumption = cloneFixture()
   wrongAssumption.scan!.strategy_setups![0].stop_atrs = 2
-  assert.equal(currentStrategySetup(wrongAssumption)?.valid, false)
-  assert.match(currentStrategySetup(wrongAssumption)?.reason ?? "", /assumptions/i)
+  assert.equal(currentStrategySetup(wrongAssumption, DEFAULT_STRATEGY_ID, NOW)?.valid, false)
+  assert.match(currentStrategySetup(wrongAssumption, DEFAULT_STRATEGY_ID, NOW)?.reason ?? "", /assumptions/i)
 })
 
 test("two-of-three evidence does not satisfy the default three-of-three plan", () => {
@@ -449,6 +470,18 @@ test("journal client rejects incomplete accounts and RPC errors without writing"
   assert.match(mixedSource.error ?? "", /non-futures source/i)
   assert.equal(rpcCalls, 1)
 
+  const missingSource = await syncPaperPositions(
+    supabase,
+    "GC=F",
+    "1h",
+    data.candles.map((row, index) => index === 0 ? { ...row, source: undefined } : row),
+    data.scan!.strategy_setups!,
+    NOW,
+  )
+  assert.equal(missingSource.ok, false)
+  assert.match(missingSource.error ?? "", /missing or non-futures source/i)
+  assert.equal(rpcCalls, 1)
+
   const duplicate = await syncPaperPositions(
     supabase,
     "GC=F",
@@ -470,6 +503,7 @@ test("lost scan saves are confirmed independently for both intervals", async () 
   const errorInserts: any[] = []
   const confirmationCalls: Array<Record<string, unknown>> = []
   const requests: any[] = []
+  const claims: any[] = []
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
     globalThis.fetch = async (_input: any, init: any) => {
@@ -482,6 +516,7 @@ test("lost scan saves are confirmed independently for both intervals", async () 
     }
     const supabase = {
       from(table: string) {
+        if (table === "cache_meta") return candleQuery([{ source: "futures" }])
         assert.equal(table, "scan_runs")
         const filters: Record<string, unknown> = {}
         const api: any = {
@@ -506,7 +541,10 @@ test("lost scan saves are confirmed independently for both intervals", async () 
         return api
       },
       rpc(name: string, args: any) {
-        if (name === "claim_strategy_scan") return Promise.resolve({ data: [{ status: "claimed" }], error: null })
+        if (name === "claim_strategy_scan") {
+          claims.push(args)
+          return Promise.resolve({ data: [{ status: "claimed" }], error: null })
+        }
         if (name === "save_strategy_scan") {
           saves.push(args)
           return Promise.reject(new Error("synthetic lost scan response"))
@@ -523,6 +561,8 @@ test("lost scan saves are confirmed independently for both intervals", async () 
     assert.ok(results.every((result) => result.status === "ok" && result.confirmed === true), JSON.stringify(results))
     assert.equal(saves.length, 2)
     assert.equal(requests.length, 2)
+    assert.equal(claims.length, 2)
+    assert.ok(claims.every((claim) => claim.p_force === false))
     assert.ok(requests.every((request) => request.headers["x-strategy-admin-key"] === "test-admin-key"))
     assert.equal(finishes.length, 0)
     assert.equal(errorInserts.length, 0)
@@ -547,6 +587,7 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
   const saves: any[] = []
   const finishes: any[] = []
   const errorInserts: any[] = []
+  const claims: any[] = []
   let fetches = 0
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
@@ -559,6 +600,7 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
     }
     const supabase = {
       from(table: string) {
+        if (table === "cache_meta") return candleQuery([{ source: "spot" }])
         assert.equal(table, "scan_runs")
         const filters: Record<string, unknown> = {}
         const api: any = {
@@ -586,6 +628,7 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
       },
       rpc(name: string, args: any) {
         if (name === "claim_strategy_scan") {
+          claims.push(args)
           return Promise.resolve({
             data: [{ status: args.p_interval === "4h" ? "skipped" : "claimed", reason: "test skip" }],
             error: null,
@@ -608,6 +651,8 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
     assert.equal(results[1].status, "skipped")
     assert.equal(fetches, 1)
     assert.equal(saves.length, 1)
+    assert.equal(claims.length, 2)
+    assert.ok(claims.every((claim) => claim.p_force === true))
     assert.equal(errorInserts.length, 1)
     assert.equal(errorInserts[0].source, "futures")
     assert.equal(finishes.length, 1)
@@ -641,6 +686,103 @@ function backtestRow(runId: string, runAt: string, index: number): StrategyBackt
     last_candle: "2026-01-03T21:00:00Z",
   }
 }
+
+test("lost scan confirmation rejects extra setup rows", async () => {
+  const previousUrl = process.env.PYTHON_SERVICE_URL
+  const previousFetch = globalThis.fetch
+  const saves: any[] = []
+  const finishes: any[] = []
+  const errorInserts: any[] = []
+  try {
+    process.env.PYTHON_SERVICE_URL = "https://service.example"
+    globalThis.fetch = async () => new Response(JSON.stringify(scanServicePayload("1h")), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+    const payload = scanServicePayload("1h")
+    const supabase = {
+      from(table: string) {
+        if (table === "cache_meta") return candleQuery([{ source: "futures" }])
+        assert.equal(table, "scan_runs")
+        const api: any = {
+          select: () => api,
+          eq: () => api,
+          limit: () => api,
+          insert: (row: any) => {
+            errorInserts.push(row)
+            return Promise.resolve({ data: null, error: null })
+          },
+          then: (resolve: any, reject: any) => Promise.resolve({
+            data: [{
+              data_rows: 70,
+              source: "futures",
+              finished_at: new Date(NOW).toISOString(),
+              strategy_setups: [...payload.strategy_setups, payload.strategy_setups[0]],
+            }],
+            error: null,
+          }).then(resolve, reject),
+        }
+        return api
+      },
+      rpc(name: string, args: any) {
+        if (name === "claim_strategy_scan") {
+          return Promise.resolve({
+            data: [{ status: args.p_interval === "1h" ? "claimed" : "skipped", reason: "test" }],
+            error: null,
+          })
+        }
+        if (name === "save_strategy_scan") {
+          saves.push(args)
+          return Promise.reject(new Error("synthetic lost save"))
+        }
+        if (name === "finish_strategy_operation") {
+          finishes.push(args)
+          return Promise.resolve({ data: null, error: null })
+        }
+        throw new Error(`unexpected RPC ${name}`)
+      },
+    }
+    const results = await runScan(supabase, { adminKey: "test-admin-key" })
+    assert.equal(results[0].status, "error")
+    assert.match(results[0].error ?? "", /not confirmed/i)
+    assert.equal(results[1].status, "skipped")
+    assert.equal(saves.length, 1)
+    assert.equal(errorInserts.length, 1)
+    assert.equal(finishes.length, 1)
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
+    else process.env.PYTHON_SERVICE_URL = previousUrl
+  }
+})
+
+test("missing cache metadata cannot be treated as a fresh futures skip", async () => {
+  const previousFetch = globalThis.fetch
+  const claims: any[] = []
+  let fetches = 0
+  try {
+    globalThis.fetch = async () => { fetches += 1; throw new Error("must not be called") }
+    const supabase = {
+      from(table: string) {
+        assert.equal(table, "cache_meta")
+        return candleQuery([])
+      },
+      rpc(name: string, args: any) {
+        assert.equal(name, "claim_strategy_scan")
+        claims.push(args)
+        return Promise.resolve({ data: [{ status: "skipped", reason: "synthetic skip" }], error: null })
+      },
+    }
+    const results = await runScan(supabase)
+    assert.equal(results.length, 2)
+    assert.ok(results.every((result) => result.status === "skipped"))
+    assert.equal(claims.length, 2)
+    assert.ok(claims.every((claim) => claim.p_force === true))
+    assert.equal(fetches, 0)
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})
 
 test("legacy backtest quality failures cannot be ranked", () => {
   const original = (backtestFixtureJson as unknown as { backtests: StrategyBacktestRow[] }).backtests[0]
@@ -709,6 +851,37 @@ function candleQuery(rows: any[], onEq?: (column: string, value: unknown) => voi
   return api
 }
 
+function mockSnapshotTable(
+  table: string,
+  candles: CandleRow[],
+  backtests: StrategyBacktestRow[],
+  now = BACKTEST_NOW,
+  mutate?: (table: string, row: any) => void,
+) {
+  const latest = candles[candles.length - 1]
+  const finishedAt = new Date(now).toISOString()
+  let row: any
+  if (table === "scan_runs") {
+    row = {
+      status: "ok",
+      source: "futures",
+      data_rows: candles.length,
+      finished_at: finishedAt,
+      latest_close: latest.close,
+      strategy_setups: backtests.map((backtest) => ({
+        strategy_id: backtest.strategy_id,
+        signal_time: latest.time,
+      })),
+    }
+  } else if (table === "cache_meta") {
+    row = { source: "futures", rows: candles.length, last_fetched_at: finishedAt }
+  } else {
+    throw new Error(`unexpected snapshot table ${table}`)
+  }
+  mutate?.(table, row)
+  return candleQuery([row])
+}
+
 function backtestServicePayload(candles: CandleRow[], backtests: StrategyBacktestRow[]) {
   return {
     ok: true,
@@ -740,14 +913,18 @@ async function mockedBacktestRunner(options: {
   save?: (args: any) => Promise<any>
   persisted?: Array<{ strategy_id: string }>
   mutatePayload?: (payload: any) => void
+  mutateSnapshot?: (table: string, row: any, read: number) => void
+  now?: number
 } = {}) {
   const fixture = backtestFixtureJson as unknown as { candles: CandleRow[]; backtests: StrategyBacktestRow[] }
   const previousUrl = process.env.PYTHON_SERVICE_URL
   const previousFetch = globalThis.fetch
   const saves: any[] = []
   const finishes: any[] = []
+  const claims: any[] = []
   const confirmationFilters: Array<[string, unknown]> = []
   const candleFilters: Array<[string, unknown]> = []
+  const snapshotReads: Record<string, number> = {}
   let fetches = 0
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
@@ -765,13 +942,27 @@ async function mockedBacktestRunner(options: {
         if (table === "candles") {
           return candleQuery(options.candles ?? fixture.candles, (column, value) => candleFilters.push([column, value]))
         }
+        if (table === "scan_runs" || table === "cache_meta") {
+          const read = (snapshotReads[table] ?? 0) + 1
+          snapshotReads[table] = read
+          return mockSnapshotTable(
+            table,
+            fixture.candles,
+            fixture.backtests,
+            options.now ?? BACKTEST_NOW,
+            (changedTable, row) => options.mutateSnapshot?.(changedTable, row, read),
+          )
+        }
         if (table === "strategy_backtests") {
           return candleQuery(options.persisted ?? [], (column, value) => confirmationFilters.push([column, value]))
         }
         throw new Error(`unexpected table ${table}`)
       },
       rpc(name: string, args: any) {
-        if (name === "claim_strategy_backtest") return Promise.resolve({ data: [{ status: "claimed" }], error: null })
+        if (name === "claim_strategy_backtest") {
+          claims.push(args)
+          return Promise.resolve({ data: [{ status: "claimed" }], error: null })
+        }
         if (name === "save_strategy_backtest") {
           saves.push(args)
           return options.save ? options.save(args) : Promise.resolve({ data: null, error: null })
@@ -783,8 +974,8 @@ async function mockedBacktestRunner(options: {
         throw new Error(`unexpected RPC ${name}`)
       },
     }
-    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key")
-    return { result, saves, finishes, confirmationFilters, candleFilters, fetches }
+    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key", options.now ?? BACKTEST_NOW)
+    return { result, saves, finishes, claims, confirmationFilters, candleFilters, fetches }
   } finally {
     globalThis.fetch = previousFetch
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
@@ -811,6 +1002,9 @@ test("authorized backtest saves one validated nine-account run with mocked I/O",
     const supabase = {
       from(table: string) {
         if (table === "candles") return candleQuery(fixture.candles)
+        if (table === "scan_runs" || table === "cache_meta") {
+          return mockSnapshotTable(table, fixture.candles, fixture.backtests)
+        }
         if (table === "strategy_backtests") {
           return candleQuery(saved.length ? saved[0].p_rows.map((row: StrategyBacktestRow) => ({ strategy_id: row.strategy_id })) : [])
         }
@@ -829,7 +1023,7 @@ test("authorized backtest saves one validated nine-account run with mocked I/O",
         throw new Error(`unexpected RPC ${name}`)
       },
     }
-    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key")
+    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key", BACKTEST_NOW)
     assert.equal(result.ok, true, result.error)
     assert.equal(result.accounts, 9)
     assert.equal(result.candles, 65)
@@ -871,14 +1065,14 @@ test("non-futures cache rows are filtered and rejected before backtest I/O", asy
         throw new Error(`unexpected RPC ${name}`)
       },
     }
-    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key")
+    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key", BACKTEST_NOW)
     assert.equal(result.ok, false)
     assert.equal(result.status, 422)
     assert.match(result.error ?? "", /non-futures/i)
     assert.ok(filters.some(([column, value]) => column === "source" && value === "futures"))
     assert.equal(fetches, 0)
     assert.equal(saves, 0)
-    assert.equal(finishes.length, 1)
+    assert.equal(finishes.length, 0)
   } finally {
     globalThis.fetch = previousFetch
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
@@ -898,7 +1092,8 @@ test("duplicate futures timestamps prevent backtest service calls and append-onl
   assert.ok(duplicated.candleFilters.some(([column, value]) => column === "source" && value === "futures"))
   assert.equal(duplicated.fetches, 0)
   assert.equal(duplicated.saves.length, 0)
-  assert.equal(duplicated.finishes.length, 1)
+  assert.equal(duplicated.claims.length, 0)
+  assert.equal(duplicated.finishes.length, 0)
 })
 
 test("a non-futures service response row cannot reach the backtest save", async () => {
@@ -911,6 +1106,79 @@ test("a non-futures service response row cannot reach the backtest save", async 
   assert.equal(rejected.fetches, 1)
   assert.equal(rejected.saves.length, 0)
   assert.equal(rejected.finishes.length, 1)
+})
+
+test("spot scan or cache metadata stops backtest before service I/O", async () => {
+  for (const table of ["scan_runs", "cache_meta"]) {
+    const rejected = await mockedBacktestRunner({
+      mutateSnapshot: (changedTable, row) => {
+        if (changedTable === table) row.source = "spot"
+      },
+    })
+    assert.equal(rejected.result.ok, false, table)
+    assert.equal(rejected.result.status, 422, table)
+    assert.match(rejected.result.error ?? "", /futures/i, table)
+    assert.equal(rejected.fetches, 0, table)
+    assert.equal(rejected.saves.length, 0, table)
+    assert.equal(rejected.claims.length, 0, table)
+    assert.equal(rejected.finishes.length, 0, table)
+  }
+})
+
+test("stale or mismatched futures snapshots stop backtest before service I/O", async () => {
+  const stale = await mockedBacktestRunner({ now: BACKTEST_NOW + 60 * 60 * 1000 })
+  assert.equal(stale.result.ok, false)
+  assert.equal(stale.result.status, 422)
+  assert.match(stale.result.error ?? "", /stale|newest closed candle/i)
+  assert.equal(stale.fetches, 0)
+  assert.equal(stale.saves.length, 0)
+  assert.equal(stale.claims.length, 0)
+  assert.equal(stale.finishes.length, 0)
+
+  const mismatched = await mockedBacktestRunner({
+    mutateSnapshot: (table, row) => {
+      if (table === "cache_meta") row.last_fetched_at = new Date(BACKTEST_NOW + 1000).toISOString()
+    },
+  })
+  assert.equal(mismatched.result.ok, false)
+  assert.equal(mismatched.result.status, 422)
+  assert.match(mismatched.result.error ?? "", /different snapshots/i)
+  assert.equal(mismatched.fetches, 0)
+  assert.equal(mismatched.saves.length, 0)
+  assert.equal(mismatched.claims.length, 0)
+  assert.equal(mismatched.finishes.length, 0)
+})
+
+test("a snapshot replaced after claiming is released before service I/O", async () => {
+  const changed = await mockedBacktestRunner({
+    mutateSnapshot: (table, row, read) => {
+      if (table === "cache_meta" && read === 2) row.source = "spot"
+    },
+  })
+  assert.equal(changed.result.ok, false)
+  assert.equal(changed.result.status, 422)
+  assert.match(changed.result.error ?? "", /futures/i)
+  assert.equal(changed.claims.length, 1)
+  assert.equal(changed.fetches, 0)
+  assert.equal(changed.saves.length, 0)
+  assert.equal(changed.finishes.length, 1)
+  assert.equal(changed.finishes[0].p_ok, false)
+})
+
+test("a snapshot replaced during service cannot reach the save RPC", async () => {
+  const changed = await mockedBacktestRunner({
+    mutateSnapshot: (table, row, read) => {
+      if (table === "cache_meta" && read === 3) row.source = "spot"
+    },
+  })
+  assert.equal(changed.result.ok, false)
+  assert.equal(changed.result.status, 422)
+  assert.match(changed.result.error ?? "", /futures/i)
+  assert.equal(changed.claims.length, 1)
+  assert.equal(changed.fetches, 1)
+  assert.equal(changed.saves.length, 0)
+  assert.equal(changed.finishes.length, 1)
+  assert.equal(changed.finishes[0].p_ok, false)
 })
 
 test("future cache rows prevent backtest service calls and append-only saves", async () => {
@@ -932,15 +1200,13 @@ test("future cache rows prevent backtest service calls and append-only saves", a
         throw new Error(`unexpected RPC ${name}`)
       },
     }
-    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key")
+    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key", BACKTEST_NOW)
     assert.equal(result.ok, false)
     assert.equal(result.status, 422)
     assert.match(result.error ?? "", /future/i)
     assert.equal(fetches, 0)
     assert.equal(saves, 0)
-    assert.equal(finishes.length, 1)
-    assert.equal(finishes[0].p_ok, false)
-    assert.match(finishes[0].p_error, /future/i)
+    assert.equal(finishes.length, 0)
   } finally {
     globalThis.fetch = previousFetch
   }
