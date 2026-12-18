@@ -805,8 +805,9 @@ body {
 
 .ops-footer {
   display: flex;
+  flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
   margin-top: 18px;
   padding: 12px 4px 2px;
@@ -816,6 +817,36 @@ body {
   font-size: 10px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+}
+.ops-footer > .footer-cue {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: #2dd4bf;
+  border-bottom: 1px dashed rgba(45, 212, 191, 0.28);
+  padding-bottom: 10px;
+}
+.ops-footer > .footer-cue .footer-cue-arrow {
+  color: #2dd4bf;
+  font-size: 8px;
+  line-height: 1;
+  animation: cue-rise 1.6s ease-in-out infinite;
+}
+@keyframes cue-rise {
+  0%, 100% { transform: translateY(1px); opacity: 0.65; }
+  50% { transform: translateY(-2px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ops-footer > .footer-cue .footer-cue-arrow { animation: none; }
+}
+.footer-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 /* ================================================================== */
@@ -1127,6 +1158,13 @@ body {
 @media (max-width: 720px) {
   .ops-shell { padding: 10px 12px 34px; }
 
+  /* Footer — show that content lives above (scroll cue, sticky to nothing) */
+  .ops-footer { margin-top: 14px; padding-top: 10px; gap: 8px; }
+  .footer-cue { font-size: 9px; padding-bottom: 9px; gap: 8px; }
+  .footer-cue-arrow { font-size: 9px; }
+  .footer-row { flex-direction: column; gap: 6px; align-items: center; text-align: center; }
+  .footer-row span { letter-spacing: 0.08em; font-size: 8.5px; line-height: 1.5; }
+
   /* Risk strip — compact: ENTRY/STOP on row 1, TP1/TP2/TP3 on row 2 */
   .risk-strip { padding: 11px 12px 10px; gap: 9px; }
   .risk-strip-head { gap: 8px; margin-bottom: 8px; }
@@ -1145,13 +1183,6 @@ body {
   .risk-value { font-size: 14.5px; }
   .risk-sub { font-size: 9px; }
   .risk-note { font-size: 9px; line-height: 1.45; margin-top: 8px; }
-}
-
-@media (min-width: 721px) {
-  .ops-shell { padding-bottom: 44px; }
-}
-@media (max-width: 720px) {
-  .ops-shell { padding: 10px 12px 34px; }
 
   .ops-header {
     flex-direction: column;
@@ -1207,6 +1238,9 @@ body {
   .pane-signals .signal-log { max-height: 190px; }
 }
 
+@media (min-width: 721px) {
+  .ops-shell { padding-bottom: 44px; }
+}
 @media (max-width: 400px) {
   .pane-title { font-size: 11px; }
   .risk-atr { font-size: 20px; }

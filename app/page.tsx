@@ -571,8 +571,14 @@ export default async function Page({
       </main>
 
       <footer className="ops-footer">
-        <span>XAU/USD · {data.symbol} futures · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
-        <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow}</span>
+        <div className="footer-cue" aria-hidden="true">
+          <span className="footer-cue-arrow">▲</span>
+          <span>CONTENT ABOVE</span>
+        </div>
+        <div className="footer-row">
+          <span>XAU/USD · {data.symbol} futures · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
+          <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow}</span>
+        </div>
       </footer>
     </div>
   )
