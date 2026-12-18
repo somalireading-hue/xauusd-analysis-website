@@ -1020,3 +1020,88 @@ body {
 }
 
 .pane-signals .signal-log { max-height: 250px; padding: 10px 12px; }
+
+/* ================================================================== */
+/*  Risk / ATR strip                                                   */
+/* ================================================================== */
+
+.risk-strip {
+  margin-bottom: 16px;
+  padding: 14px 16px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(245, 197, 66, 0.22);
+  background: linear-gradient(120deg, rgba(24, 20, 10, 0.85), rgba(16, 20, 31, 0.9));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 10px 34px rgba(0, 0, 0, 0.4);
+  font-family: var(--font-mono);
+}
+
+.risk-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.risk-kicker {
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: #f5c542;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.risk-atr { font-size: 26px; font-weight: 800; color: #fdf3d0; letter-spacing: 0.02em; line-height: 1; }
+.risk-atr-pct { font-size: 11px; color: #a68a4e; letter-spacing: 0.06em; }
+
+.risk-bias {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid #2a3448;
+  color: #8fa0b8;
+  background: rgba(11, 14, 20, 0.55);
+}
+.risk-bias.bear { color: #ff8f9f; border-color: rgba(255, 95, 126, 0.45); background: rgba(46, 23, 32, 0.5); box-shadow: 0 0 16px rgba(255, 95, 126, 0.18); }
+.risk-bias.bull { color: #5eead4; border-color: rgba(45, 212, 191, 0.45); background: rgba(9, 39, 36, 0.55); box-shadow: 0 0 16px rgba(45, 212, 191, 0.18); }
+
+.risk-cells {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.risk-cell {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #232c3f;
+  background: rgba(11, 14, 20, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.risk-cell-stop { border-color: rgba(255, 95, 126, 0.4); background: rgba(37, 20, 26, 0.45); }
+.risk-cell-tp { border-color: rgba(45, 212, 191, 0.32); background: rgba(7, 30, 27, 0.4); }
+
+.risk-label { font-size: 9.5px; letter-spacing: 0.14em; color: #8fa0b8; text-transform: uppercase; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.risk-value { font-size: 17px; font-weight: 700; color: #f3f6fb; letter-spacing: 0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.risk-cell-stop .risk-value { color: #ff8f9f; }
+.risk-cell-tp .risk-value { color: #5eead4; }
+.risk-sub { font-size: 10px; color: #7688a0; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.risk-note {
+  margin: 10px 0 0;
+  font-size: 10px;
+  color: #6b7a90;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  .risk-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .risk-atr { font-size: 22px; }
+}

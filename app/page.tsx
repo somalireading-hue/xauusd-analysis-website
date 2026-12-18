@@ -20,12 +20,14 @@ import {
   MtfTrend,
   ConfluenceTable,
   MicrostructurePanel,
+  RiskMap,
 } from "@/app/components/panels"
 import SpotTicker from "@/app/components/SpotTicker"
 import SignalLog from "@/app/components/SignalLog"
 import RefreshButton from "@/app/components/RefreshButton"
 import { getDashboardData } from "@/lib/fetch"
 import { summarize, rsiOfLast } from "@/lib/summary"
+import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
 import { LineStyle } from "lightweight-charts"
@@ -358,6 +360,7 @@ export default async function Page({
 
   const summary = summarize(data)
   const rsi = rsiOfLast(data)
+  const riskPlan = computeRiskPlan(data)
 
   const valid = data.candles.filter(
     (c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close),
@@ -435,6 +438,8 @@ export default async function Page({
       ) : null}
 
       <StatusBar data={data} />
+
+      <RiskMap plan={riskPlan} />
 
       {data.error ? (
         <div className="error-banner" role="alert">
@@ -538,7 +543,7 @@ export default async function Page({
 
       <footer className="ops-footer">
         <span>XAU/USD · {data.symbol} futures · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
-        <span>RSI(14) {rsi.toFixed(1)} · {summary.struct} · {summary.flow}</span>
+        <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow}</span>
       </footer>
     </div>
   )

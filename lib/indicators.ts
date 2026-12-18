@@ -67,3 +67,59 @@ export function hhmm(iso: string | null | undefined): string {
 }
 
 export type { CandleRow }
+
+/**
+ * Minimal shape ATR needs. CandleRow/OhlcBar both satisfy it.
+ */
+export interface OhlcLike {
+  high: number
+  low: number
+  close: number
+}
+
+/**
+ * Wilder ATR series aligned with the candle indexes.
+ * Returns one value per candle (NaN where undefined). Honest fallbacks:
+ *  - < period+1 candles: simple average of the available TRs is reported on the last candle.
+ * No data manufacturing — NaNs are left as NaNs; callers must handle them.
+ */
+export function wilderAtrSeries(candles: OhlcLike[], period = 14): number[] {
+  const n = candles.length
+  if (n === 0) return []
+  const tr: number[] = new Array(n)
+  for (let i = 0; i < n; i++) {
+    if (i === 0) {
+      tr[0] = candles[0].high - candles[0].low
+      continue
+    }
+    const pc = candles[i - 1].close
+    tr[i] = Math.max(
+      candles[i].high - candles[i].low,
+      Math.abs(candles[i].high - pc),
+      Math.abs(candles[i].low - pc),
+    )
+  }
+  const out = new Array<number>(n).fill(NaN)
+  if (n < period + 1) {
+    const avg = tr.reduce((a, b) => a + b, 0) / n
+    out[n - 1] = avg
+    return out
+  }
+  let atr = 0
+  for (let i = 0; i < period; i++) atr += tr[i]
+  atr /= period
+  out[period - 1] = atr
+  for (let i = period; i < n; i++) {
+    atr = (atr * (period - 1) + tr[i]) / period
+    out[i] = atr
+  }
+  return out
+}
+
+/** Most recent ATR value, or null if unavailable. */
+export function currentAtr(candles: OhlcLike[], period = 14): number | null {
+  if (!candles.length) return null
+  const series = wilderAtrSeries(candles, period)
+  const v = series[series.length - 1]
+  return Number.isFinite(v) && v > 0 ? v : null
+}

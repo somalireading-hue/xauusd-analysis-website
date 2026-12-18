@@ -322,3 +322,58 @@ export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string;
     </div>
   )
 }
+
+/* ------------------------------------------------------------------ */
+/* Risk / ATR strip                                                    */
+/* ------------------------------------------------------------------ */
+
+import type { RiskPlan } from "@/lib/risk"
+
+/** ATR + entry / stop / targets — full-width strip above the panes. */
+export function RiskMap({ plan }: { plan: RiskPlan | null }) {
+  if (!plan) return null
+
+  const biasCls = plan.bias === "BEARISH" ? "bear" : plan.bias === "BULLISH" ? "bull" : "neutral"
+  const fmt = (v: number | null) => (v == null ? "—" : v.toFixed(2))
+
+  return (
+    <section className="risk-strip" role="region" aria-label="Risk and ATR reference">
+      <div className="risk-strip-head">
+        <span className="risk-kicker">Risk · ATR(14)</span>
+        <span className="risk-atr">{plan.atr.toFixed(2)}</span>
+        <span className="risk-atr-pct">{plan.atrPct.toFixed(2)}% of price</span>
+        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.bias}</span>
+      </div>
+      <div className="risk-cells">
+        <div className="risk-cell">
+          <span className="risk-label">Entry</span>
+          <span className="risk-value">{plan.entry.toFixed(2)}</span>
+          <span className="risk-sub">last close</span>
+        </div>
+        <div className="risk-cell risk-cell-stop">
+          <span className="risk-label">Stop · 1.5 ATR</span>
+          <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
+          <span className="risk-sub">
+            {plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}
+          </span>
+        </div>
+        {[
+          { t: "TP1", l: plan.tp1, note: "1× risk" },
+          { t: "TP2", l: plan.tp2, note: "2× risk" },
+          { t: "TP3", l: plan.tp3, note: "3× risk" },
+        ].map(({ t, l, note }) => (
+          <div key={t} className="risk-cell risk-cell-tp">
+            <span className="risk-label">{t}</span>
+            <span className="risk-value">{fmt(l?.price ?? null)}</span>
+            <span className="risk-sub">
+              {l ? `${note} · R:R 1:${l.rr}` : "direction unresolved"}
+            </span>
+          </div>
+        ))}
+      </div>
+      <p className="risk-note">
+        ATR-referenced levels (stop 1.5×ATR, targets in risk multiples) — size the trade yourself. Not an order.
+      </p>
+    </section>
+  )
+}

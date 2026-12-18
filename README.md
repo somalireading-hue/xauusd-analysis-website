@@ -53,7 +53,10 @@ and the browser without burning API credits.
   status lights + terminal log streaming SCAN/SWEEP/SIGNAL rows with neon ALERT
   rows (glowing border) + browser toast on 3/3 agreement.
   The header shows a live spot ticker, feed badge (`GC=F Volume` / `TwelveData`),
-  timeframe toggle (1H/4H) and a manual Run Scan trigger.
+  timeframe toggle (1H/4H), a manual Run Scan trigger and a full-width
+  **Risk · ATR(14)** strip — entry (last close), stop (1.5 × ATR) and
+  TP1/TP2/TP3 in risk multiples (1× / 2× / 3×), composited from the latest
+  confluence verdict and current bias. Reference levels for manual sizing — not an order.
 - **Cron** — `app/api/cron/scan-xauusd/route.ts` (Vercel Cron, hourly) calls the
   Python service over HTTP and persists every interval's snapshot into Supabase.
 - **Python service** — zero-config Vercel Python function (`service/api/analyze.py`,
