@@ -107,6 +107,17 @@ export interface ScanRunRow {
   latest_close: number | null
 }
 
+export interface PreviousHighLowRow {
+  id?: number
+  symbol: string
+  interval: string
+  time: string
+  previous_high: number | null
+  previous_low: number | null
+  broken_high: boolean
+  broken_low: boolean
+}
+
 export interface DashboardData {
   configured: boolean
   symbol: string
@@ -119,6 +130,7 @@ export interface DashboardData {
   liquidity: LiquidityRow[]
   waves: WaveRow[]
   signals: SignalRow[]
+  previousHighLow: PreviousHighLowRow[]
   scan: ScanRunRow | null
   /** latest rows of each table, most recent first (the chart wants asc) */
   error: string | null
@@ -128,6 +140,6 @@ export interface IndicatorSummary {
   flow: "BULLISH" | "BEARISH" | "NEUTRAL"
   struct: "TREND UP" | "TREND DOWN" | "RANGING"
   wave: "BULL" | "BEAR" | "NEUTRAL"
-  liquid: "LOW" | "MODERATE" | "HIGH"
-  divergent: "BULL DIV" | "BEAR DIV" | "NEUTRAL"
+  liquid: "HIGH" | "SWEPT" | "BUILDING"
+  divergent: "BULL DIV" | "BEAR DIV" | "NONE"
 }

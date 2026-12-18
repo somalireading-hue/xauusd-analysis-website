@@ -48,7 +48,7 @@ export function summarize(data: DashboardData): IndicatorSummary {
       ? "BEAR DIV" // price extended while momentum faded
       : !priceTrendUp && rsiChange >= -0.5
         ? "BULL DIV" // price fell while momentum improved
-        : "NEUTRAL"
+        : "NONE"
 
   // Flow: net directional move over the last 10 bars vs. average candle body
   const last10 = candles.slice(-10)
@@ -90,11 +90,10 @@ export function summarize(data: DashboardData): IndicatorSummary {
   }
 
   // Liquid: recent liquidity-zone count + how many were swept
-  const liquidRate = Math.min(data.liquidity.length, 8)
   const swept = data.liquidity.filter((l) => l.swept).length
-  let liquid: IndicatorSummary["liquid"] = "LOW"
-  if (liquidRate >= 5 || swept >= 2) liquid = "HIGH"
-  else if (liquidRate >= 3 || swept >= 1) liquid = "MODERATE"
+  let liquid: IndicatorSummary["liquid"] = "BUILDING"
+  if (swept >= 1) liquid = "SWEPT"
+  else if (data.liquidity.length >= 4) liquid = "HIGH"
 
   return { flow, struct, wave, liquid, divergent }
 }

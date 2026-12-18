@@ -38,9 +38,22 @@ and the browser without burning API credits.
                  └──────────────────────────────────────────────┘
 ```
 
-- **Dashboard** — server-rendered `app/page.tsx` showing four panels:
-  **HMS** (top-left), **Liq Contour Map** (top-right), **Market Waves Pro**
-  (bottom-left) and the **Signal Engine / Confluence Log** (bottom-right).
+- **Dashboard** — server-rendered `app/page.tsx`, institutional dark-mode (`#0b0e14`
+  obsidian, slate `#1e293b` borders, JetBrains Mono / Fira Code), four panels:
+  **HMS** (top-left): candlesticks + translucent order-block/FVG zones + dashed
+  BOS/CHoCH level lines with labels + floating glassmorphic MICROSTRUCTURE HUD
+  (Flow / Struct / Wave / Liquid / Diverg + RSI).
+  **Liquidity Contour Map** (top-right): glowing full-width amber/blue bands over
+  swing-level clusters (stronger when unmitigated), PDH/PDL/EQH/EQL dashed lines,
+  swept-level `SWEPT` markers.
+  **Market Waves Pro** (bottom-left): dual-EMA 20/50 cyan→purple gradient ribbon,
+  momentum-swing markers, exhaustion flags, floating WAVES glass badge
+  (state / momentum / RSI / EMA slope / exhaustion risk).
+  **Signal Engine // 3-way confluence** (bottom-right): `[STRUCT]` `[LIQ]` `[WAVES]`
+  status lights + terminal log streaming SCAN/SWEEP/SIGNAL rows with neon ALERT
+  rows (glowing border) + browser toast on 3/3 agreement.
+  The header shows a live spot ticker, feed badge (`GC=F Volume` / `TwelveData`),
+  timeframe toggle (1H/4H) and a manual Run Scan trigger.
 - **Cron** — `app/api/cron/scan-xauusd/route.ts` (Vercel Cron, hourly) calls the
   Python service over HTTP and persists every interval's snapshot into Supabase.
 - **Python service** — zero-config Vercel Python function (`service/api/analyze.py`,

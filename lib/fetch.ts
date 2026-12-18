@@ -10,6 +10,7 @@ import type {
   LiquidityRow,
   WaveRow,
   SignalRow,
+  PreviousHighLowRow,
 } from "./types"
 
 const SYMBOL = "GC=F"
@@ -26,6 +27,7 @@ const EMPTY: DashboardData = {
   liquidity: [],
   waves: [],
   signals: [],
+  previousHighLow: [],
   scan: null,
   error: null,
 }
@@ -52,7 +54,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
   const supabase = getAnonClient()
   if (!supabase) return { ...EMPTY, interval }
 
-  const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, runsRes] =
+  const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] =
     await Promise.all([
       query<CandleRow>(supabase, "candles", interval, 200, "*"),
       query<SwingRow>(supabase, "smc_swings", interval, 30, "*"),
@@ -62,6 +64,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
       query<LiquidityRow>(supabase, "liquidity_zones", interval, 15, "*"),
       query<WaveRow>(supabase, "wave_swings", interval, 15, "*"),
       query<SignalRow>(supabase, "signals", interval, 30, "*"),
+      query<PreviousHighLowRow>(supabase, "previous_high_low", interval, 5, "*"),
       supabase
         .from("scan_runs")
         .select("*")
@@ -93,6 +96,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
     liqRes.error ||
     waveRes.error ||
     sigRes.error ||
+    pdhRes.error ||
     runError
 
   return {
@@ -107,6 +111,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
     liquidity: liqRes.rows,
     waves: waveRes.rows,
     signals: sigRes.rows,
+    previousHighLow: pdhRes.rows,
     scan,
     error: firstError,
   }

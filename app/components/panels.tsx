@@ -1,35 +1,38 @@
-import type { DashboardData, IndicatorSummary, SignalRow } from "@/lib/types"
+import type { DashboardData, IndicatorSummary } from "@/lib/types"
+import { hhmm } from "@/lib/indicators"
 
 function fmtTime(iso: string | null | undefined): string {
   if (!iso) return "—"
   try {
-    const d = new Date(iso)
-    return d.toUTCString().replace("GMT", "UTC")
+    return new Date(iso).toUTCString().replace("GMT", "UTC")
   } catch {
-    return iso
+    return iso ?? "—"
   }
 }
 
-export function HudTable({ summary }: { summary: IndicatorSummary }) {
+/** MICROSTRUCTURE glassmorphic HUD — 5 color-coded rows. */
+export function HudTable({ summary, rsi }: { summary: IndicatorSummary; rsi: number }) {
   const rows = [
-    { label: "Flow", value: summary.flow, hint: "net directional movement" },
-    { label: "Struct", value: summary.struct, hint: "latest BOS/CHOCH structure" },
+    { label: "Flow", value: summary.flow, hint: "net 10-bar directional move" },
+    { label: "Struct", value: summary.struct, hint: "latest BOS / CHoCH" },
     { label: "Wave", value: summary.wave, hint: "wave direction" },
-    { label: "Liquid", value: summary.liquid, hint: "recent liquidity-zone density" },
-    { label: "Diverg", value: summary.divergent, hint: "price vs RSI divergence" },
+    { label: "Liquid", value: summary.liquid, hint: "recent zones + sweeps" },
+    { label: "Diverg", value: summary.divergent, hint: "price vs RSI" },
   ]
+  const rsiColor = rsi >= 70 ? "#ff2a6d" : rsi <= 30 ? "#3fb68f" : "#f5c542"
 
   return (
-    <div className="hud-table" role="table" aria-label="Holographic Microstructure summary">
-      <div className="hud-title">Microstructure Summary</div>
+    <div className="hud-glass" role="table" aria-label="Microstructure summary">
+      <div className="hud-glass-title">
+        <span className="hud-glass-dot" /> MICROSTRUCTURE
+        <span className="hud-glass-rsi" style={{ color: rsiColor }}>RSI {rsi.toFixed(1)}</span>
+      </div>
       <table>
         <tbody>
           {rows.map((r) => (
             <tr key={r.label}>
               <td className="hud-label">{r.label}</td>
-              <td className="hud-value" data-state={r.value}>
-                {r.value}
-              </td>
+              <td className="hud-value" data-state={r.value}>{r.value}</td>
               <td className="hud-hint">{r.hint}</td>
             </tr>
           ))}
@@ -42,102 +45,150 @@ export function HudTable({ summary }: { summary: IndicatorSummary }) {
 export function StatusBar({ data }: { data: DashboardData }) {
   const run = data.scan
   const status = run?.status ?? "unknown"
-  const statusClass = status === "ok" ? "ok" : status === "error" ? "bad" : "warn"
   return (
     <div className="status-bar">
       <span className="status-dot" data-status={status} />
-      <span className="status-label">{status === "ok" ? "Scan healthy" : status === "error" ? "Scan failed" : "No scan yet"}</span>
-      <span className="status-meta">
-        {run ? `last run ${fmtTime(run.created_at)} · ${run.data_rows ?? 0} rows · ${run.source ?? "yfinance"}` : "never ran"}
+      <span className="status-label">
+        {status === "ok" ? "Scan healthy" : status === "error" ? "Scan error" : status === "skipped" ? "Scan skipped (30-min guard)" : "No scan yet"}
       </span>
-      {run?.error ? <span className="status-error" title={run.error}>⚠ {run.error}</span> : null}
+      <span className="status-meta">
+        {run ? `last run ${fmtTime(run.finished_at ?? run.created_at)} · ${run.data_rows ?? 0} rows · ${run.source ?? "yfinance"}` : "never ran"}
+      </span>
+      {run?.error ? <span className="status-error" title={run.error}>⚠ {run.error.slice(0, 140)}</span> : null}
     </div>
   )
 }
 
-export function SignalFeed({ signals }: { signals: SignalRow[] }) {
-  if (!signals.length) {
-    return <p className="empty-note">No signals recorded yet — the scanner will log SCAN / SWEEP / SIGNAL events here.</p>
-  }
-
-  return (
-    <ul className="signal-feed">
-      {signals.map((s, i) => {
-        const confluence = s.confluence?.scan && s.confluence?.sweep && s.confluence?.signal
-        return (
-          <li
-            key={s.id ?? i}
-            className={`signal-item signal-${s.type.toLowerCase()} ${confluence ? "confluence" : ""}`}
-          >
-            <span className="signal-type">{s.type}</span>
-            {confluence ? <span className="signal-badge">3-way</span> : null}
-            <span className="signal-message">{s.message}</span>
-            <span className="signal-meta">
-              {s.direction ? `${s.direction} · ` : ""}{fmtTime(s.time)}
-            </span>
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
-
+/** Compact glass badge for the Waves pane. */
 export function WaveStatus({ data }: { data: DashboardData }) {
   const scan = data.scan
   const momentum = scan?.momentum
   const exhaustion = scan?.exhaustion
-  const waveDir = scan?.wave_direction
-  const rsi = momentum?.rsi
-  const trend = scan?.exhaustion?.trend
+  const waveDir = (scan?.wave_direction ?? "").toUpperCase()
+  const rsi = momentum?.rsi ?? 50
+  const state = (momentum?.state ?? "NEUTRAL").toUpperCase()
+  const emaSlope = momentum?.ema20_slope ?? "flat"
+  const spread = momentum?.ema_spread ?? 0
 
   return (
-    <div className="wave-status">
-      <div className="wave-row">
-        <span className="wave-label">Wave</span>
-        <span className="wave-value" data-dir={waveDir?.toUpperCase() === "BULL" ? "bull" : waveDir?.toUpperCase() === "BEAR" ? "bear" : "neutral"}>
-          {waveDir ? waveDir.toUpperCase() : "NEUTRAL"}
+    <div className="badge-glass">
+      <div className="badge-glass-title">WAVES</div>
+      <div className="badge-row">
+        <span className="badge-label">Wave State</span>
+        <span className="badge-value" data-dir={waveDir}>{waveDir || "NEUTRAL"}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Momentum</span>
+        <span className="badge-value">{state}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">RSI (14)</span>
+        <span className="badge-value">{rsi.toFixed(1)}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">EMA20 slope</span>
+        <span className="badge-value">{emaSlope}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Ema spread</span>
+        <span className="badge-value">{spread.toFixed(2)}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Exhaustion</span>
+        <span className="badge-value badge-risk" data-risk={exhaustion?.exhausted ? "risk" : "safe"}>
+          {exhaustion?.exhausted ? "⚠ EXHAUSTED" : "intact"}
         </span>
       </div>
-      <div className="wave-row">
-        <span className="wave-label">Momentum</span>
-        <span className="wave-value">{momentum?.state ?? "—"}</span>
-      </div>
-      <div className="wave-row">
-        <span className="wave-label">RSI (14)</span>
-        <span className="wave-value">{rsi == null ? "—" : rsi.toFixed(1)}</span>
-      </div>
-      <div className="wave-row">
-        <span className="wave-label">Exhaustion</span>
-        <span className="wave-value" data-state={exhaustion?.exhausted ? "exhausted" : "intact"}>
-          {exhaustion?.exhausted ? "⚠ exhausted" : "intact"}
-        </span>
-      </div>
-      {exhaustion?.reason ? <p className="wave-reason">{exhaustion.reason}</p> : null}
+      {exhaustion?.reason ? <p className="badge-reason">{exhaustion.reason}</p> : null}
     </div>
   )
 }
 
+/** Compact glass badge for the Liquidity pane. */
 export function LiqSummary({ data }: { data: DashboardData }) {
   const latest = data.liquidity[0]
-  const swept = data.liquidity.filter((l) => l.swept).length
+  const sweptCount = data.liquidity.filter((l) => l.swept).length
+  const latestPdh = data.previousHighLow[0]?.previous_high ?? null
+  const latestPdl = data.previousHighLow[0]?.previous_low ?? null
+  const broken = (data.previousHighLow[0]?.broken_high || data.previousHighLow[0]?.broken_low) as boolean | undefined
+
   return (
-    <div className="liq-summary">
-      <div className="wave-row">
-        <span className="wave-label">Zones</span>
-        <span className="wave-value">{data.liquidity.length}</span>
+    <div className="badge-glass badge-amber">
+      <div className="badge-glass-title">LIQUIDITY</div>
+      <div className="badge-row">
+        <span className="badge-label">Zones</span>
+        <span className="badge-value">{data.liquidity.length}</span>
       </div>
-      <div className="wave-row">
-        <span className="wave-label">Swept</span>
-        <span className="wave-value">{swept}</span>
+      <div className="badge-row">
+        <span className="badge-label">Swept</span>
+        <span className="badge-value">{sweptCount}</span>
       </div>
-      <div className="wave-row">
-        <span className="wave-label">Newest zone</span>
-        <span className="wave-value">{latest ? `${latest.direction} @ ${latest.level.toFixed(2)}` : "—"}</span>
+      <div className="badge-row">
+        <span className="badge-label">Newest zone</span>
+        <span className="badge-value">
+          {latest ? `${latest.direction.toUpperCase()} @ ${latest.level.toFixed(2)}` : "—"}
+        </span>
       </div>
-      <div className="wave-row">
-        <span className="wave-label">PDH</span>
-        <span className="wave-value">{data.orderBlocks.length ? "see chart lines" : "—"}</span>
+      <div className="badge-row">
+        <span className="badge-label">PDH</span>
+        <span className="badge-value">{latestPdh != null ? latestPdh.toFixed(2) : "—"}</span>
       </div>
+      <div className="badge-row">
+        <span className="badge-label">PDL</span>
+        <span className="badge-value">{latestPdl != null ? latestPdl.toFixed(2) : "—"}</span>
+      </div>
+      {broken ? <p className="badge-reason badge-warn">⚠ Previous session level broken</p> : null}
+    </div>
+  )
+}
+
+/** 3-way confluence status lights — [STRUCT]/[LIQ]/[WAVES]. */
+export function ConfluenceLights({ data }: { data: DashboardData }) {
+  const latestSignal = data.signals.find((s) => s.type === "SIGNAL") ?? null
+  const structure = latestSignal?.confluence?.scan ?? data.bos.length > 0
+  const liquidity = latestSignal?.confluence?.sweep ?? data.liquidity.some((l) => l.swept)
+  const waves = latestSignal?.confluence?.signal ?? Boolean(data.scan?.momentum)
+
+  return (
+    <div className="confluence-lights" role="presentation" aria-label="3-way confluence">
+      <span className={`light ${structure ? "is-lit" : "is-dim"}`} data-kind="struct">
+        <i />
+        [STRUCT]
+      </span>
+      <span className={`light ${liquidity ? "is-lit" : "is-dim"}`} data-kind="liq">
+        <i />
+        [LIQ]
+      </span>
+      <span className={`light ${waves ? "is-lit" : "is-dim"}`} data-kind="waves">
+        <i />
+        [WAVES]
+      </span>
+    </div>
+  )
+}
+
+/** Feed badge — shows which data feed actually wrote the last scan. */
+export function FeedBadge({ data }: { data: DashboardData }) {
+  const source = (data.scan?.source ?? "futures").toLowerCase()
+  const kind = source === "spot" ? "spot" : source === "ctrader" || source === "ctrader_spot" ? "spot" : "futures"
+  const label = kind === "spot" ? "TwelveData Spot" : "GC=F Futures"
+  const ok = data.scan?.status === "ok"
+  return (
+    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last scan source: ${data.scan?.source ?? "unknown"}`}>
+      <i />
+      {label}
+    </span>
+  )
+}
+
+/** Header status strip: symbol + interval + last sync timestamp. */
+export function ScanMeta({ data }: { data: DashboardData }) {
+  const run = data.scan
+  return (
+    <div className="scan-meta">
+      <span className="scan-symbol">{data.symbol}</span>
+      <span className="scan-interval">{data.interval.toUpperCase()}</span>
+      <span className="scan-ts">{run ? `sync ${hhmm(run.finished_at ?? run.created_at)}` : "no sync yet"}</span>
     </div>
   )
 }
