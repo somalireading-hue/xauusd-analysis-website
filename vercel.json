@@ -1,0 +1,7 @@
+{
+  "framework": "flask",
+  "function": "main.py",
+  "python": {
+    "runtime": "3.11"
+  }
+}

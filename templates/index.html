@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>XAU/USD Smart Money Analysis</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 800px; margin: 2rem auto; line-height: 1.6; }
+        .container { background: #f8f9fa; padding: 2rem; border-radius: 8px; margin-top: 1rem; }
+        .endpoint { background: #e9ecef; padding: 1rem; border-radius: 4; margin: 1rem 0; font-family: monospace; }
+        button { background: #007bff; color: white; border: none; padding: 0.5rem 1rem; border-radius: 4; cursor: pointer; }
+        button:hover { background: #0056b3; }
+        #result { white-space: pre-wrap; background: #f8f9fa; padding: 1rem; border-radius: 4; margin-top: 1rem; display: none; }
+        .error { color: #dc3545; background: #f8d7da; padding: 1rem; border-radius: 4; margin: 1rem 0; display: none; }
+    </style>
+</head>
+<body>
+    <h1>XAU/USD Smart Money Concepts Analysis</h1>
+    <p>Analyzes Gold Futures (GC=F) using smartmoneyconcepts indicators:</p>
+    <ul>
+        <li>Market Structure (Swing highs/lows, BOS/CHOCH)</li>
+        <li>Liquidity Zones (potential reaction levels)</li>
+        <li>Order Blocks (institutional entry zones)</li>
+    </ul>
+    
+    <div class="endpoint">
+        <strong>API Endpoint:</strong> <code>/analyze</code> (POST)
+    </div>
+    
+    <button onclick="runAnalysis()">Run Analysis</button>
+    
+    <div id="result" class="endpoint"></div>
+    <div id="error" class="error"></div>
+
+    <script>
+        async function runAnalysis() {
+            const resultDiv = document.getElementById('result');
+            const errorDiv = document.getElementById('error');
+            
+            resultDiv.innerHTML = 'Loading...';
+            resultDiv.style.display = 'block';
+            errorDiv.style.display = 'none';
+            
+            try {
+                const response = await fetch('/analyze', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                });
+                
+                if (!response.ok) {
+                    throw new Error('Analysis failed: ' + response.statusText);
+                }
+                
+                const data = await response.json();
+                
+                if (data.error) {
+                    throw new Error(data.error);
+                }
+                
+                // Display key results
+                let output = '';
+                output += `\\nData rows: ${data.data_rows}\\n\\n`;
+                output += '=== Market Structure ===\\n';
+                output += `Swing highs/lows: ${JSON.stringify(data.market_structure.swing_highs_lows.slice(0, 5), null, 2)}\\n\\n`;
+                output += `BOS/CHOCH: ${JSON.stringify(data.market_structure.bos_choch.slice(0, 5), null, 2)}\\n\\n`;
+                output += '=== Liquidity Zones ===\\n';
+                output += `Liquidity: ${JSON.stringify(data.liquidity_zones.slice(0, 5), null, 2)}\\n\\n`;
+                output += '=== Order Blocks ===\\n';
+                output += `Order Blocks: ${JSON.stringify(data.order_blocks.slice(0, 5), null, 2)}\\n\\n`;
+                
+                resultDiv.innerHTML = '<pre>' + output + '</pre>';
+            } catch (error) {
+                errorDiv.style.display = 'block';
+                resultDiv.style.display = 'none';
+                errorDiv.innerHTML = 'Error: ' + error.message;
+            }
+        }
+    </script>
+</body>
+</html>
