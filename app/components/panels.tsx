@@ -1,5 +1,14 @@
-import type { DashboardData, IndicatorSummary, ScanRunRow } from "@/lib/types"
+import type { DashboardData, IndicatorSummary, ScanRunRow, SignalRow } from "@/lib/types"
 import { hhmm } from "@/lib/indicators"
+
+/** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
+ *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
+function latestConfluence(data: DashboardData): { row: SignalRow; c: NonNullable<SignalRow["confluence"]> } | null {
+  const rows = (data.signals ?? []).filter((s) => s.confluence)
+  if (!rows.length) return null
+  const row = rows.reduce((best, r) => (String(r.time ?? "") > String(best.time ?? "") ? r : best), rows[0])
+  return { row, c: row.confluence! }
+}
 
 function fmtTime(iso: string | null | undefined): string {
   if (!iso) return "—"
@@ -144,10 +153,10 @@ export function LiqSummary({ data }: { data: DashboardData }) {
 
 /** 3-way confluence status lights — [STRUCT]/[LIQ]/[WAVES]. */
 export function ConfluenceLights({ data }: { data: DashboardData }) {
-  const latestSignal = data.signals.find((s) => s.type === "SIGNAL") ?? null
-  const structure = latestSignal?.confluence?.scan ?? data.bos.length > 0
-  const liquidity = latestSignal?.confluence?.sweep ?? data.liquidity.some((l) => l.swept)
-  const waves = latestSignal?.confluence?.signal ?? Boolean(data.scan?.momentum)
+  const latest = latestConfluence(data)
+  const structure = latest?.c?.scan ?? data.bos.length > 0
+  const liquidity = latest?.c?.sweep ?? data.liquidity.some((l) => l.swept)
+  const waves = latest?.c?.signal ?? Boolean(data.scan?.momentum)
 
   return (
     <div className="confluence-lights" role="presentation" aria-label="3-way confluence">
@@ -270,20 +279,26 @@ export function MtfTrend({ data }: { data: DashboardData }) {
 /** Confluence scorecard table — Signal Engine (top-right overlay). */
 export function ConfluenceTable({ data }: { data: DashboardData }) {
   const run = data.scan
-  const latestSignal = data.signals.find((s) => s.type === "SIGNAL") ?? null
+  const latest = latestConfluence(data)
   const rsi = rsiOfLast(data)
-  const score = latestSignal?.confluence?.scan && latestSignal?.confluence?.sweep && latestSignal?.confluence?.signal ? 100 : 0
+  const lights = {
+    scan: latest?.c?.scan ?? false,
+    sweep: latest?.c?.sweep ?? false,
+    signal: latest?.c?.signal ?? false,
+  }
+  const score = (lights.scan ? 1 : 0) + (lights.sweep ? 1 : 0) + (lights.signal ? 1 : 0)
   const emaAlign = run?.momentum?.ema_spread ?? 0
   const engaged = run?.momentum?.state ?? "NEUTRAL"
   const structure = data.bos[0]?.direction ?? "neutral"
-  const signal = latestSignal?.confluence?.scan ? "SCAN ✓" : "NEUTRAL"
+  const dir = latest?.row?.direction ? latest.row.direction.toUpperCase() : null
+  const signal = lights.scan ? `SCAN ✓${dir ? ` · ${dir}` : ""}` : "NEUTRAL"
 
   const rows = [
     { label: "EMA ALIGN", value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −" },
     { label: "PRICE RSI", value: rsi.toFixed(1) },
     { label: "MOMENTUM", value: String(engaged).toUpperCase() },
     { label: "STRUCTURE", value: String(structure).replace(/^./, (c) => c.toUpperCase()) },
-    { label: "CONFLUENCE", value: score === 100 ? "3/3 · 100%" : "0/3" },
+    { label: "CONFLUENCE", value: score === 3 ? "3/3 · 100%" : `${score}/3` },
     { label: "SIGNAL", value: signal },
   ]
 
