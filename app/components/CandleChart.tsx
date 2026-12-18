@@ -1,0 +1,617 @@
+"use client"
+
+import { useEffect, useRef } from "react"
+import {
+  createChart,
+  createSeriesMarkers,
+  CandlestickSeries,
+  LineSeries,
+  ColorType,
+  LineStyle,
+  type IChartApi,
+  type ISeriesPrimitive,
+  type IPrimitivePaneView,
+  type SeriesMarker,
+  type UTCTimestamp,
+  type CandlestickData,
+  type LineData,
+  type Time,
+} from "lightweight-charts"
+
+export interface ChartCandle {
+  time: number // unix seconds
+  open: number
+  high: number
+  low: number
+  close: number
+}
+
+export interface ChartMarker {
+  time: number
+  position: "aboveBar" | "belowBar" | "inBar"
+  shape: "circle" | "square" | "arrowUp" | "arrowDown"
+  color: string
+  text?: string
+  size?: number
+}
+
+export interface ChartPriceLine {
+  price: number
+  color?: string
+  title?: string
+  lineStyle?: LineStyle
+}
+
+export interface ZoneSpec {
+  /** origin time (unix seconds); zones extend to `to` (or right edge) */
+  from?: number
+  /** end time (unix seconds); defaults to the chart's right edge */
+  to?: number
+  /** full-width band instead of a bounded zone */
+  band?: boolean
+  top: number
+  bottom: number
+  /** rgba / hex fill */
+  color: string
+  /** multi-layer "heatmap" fill (1 = flat, 3 = core + 2 soft layers) */
+  layers?: number
+}
+
+export interface ContourSpec {
+  /** full-width glowing band */
+  top: number
+  bottom: number
+  /** core color (bright) — drawn in the middle of the band */
+  color: string
+  /** soft outer glow — same hue accepted */
+  glow?: string
+  /** 1 = subtle, 2 = strong (brighter) */
+  strength?: 1 | 2
+}
+
+export interface TrendLineSpec {
+  fromTime: number
+  fromPrice: number
+  toTime: number
+  toPrice: number
+  color?: string
+  /** 1 = solid-ish, 2 = dashed */
+  dashed?: boolean
+  width?: number
+}
+
+export interface ChartEMA {
+  color: string
+  data: Array<{ time: number; value: number }>
+  width?: number
+  title?: string
+}
+
+export interface RibbonSpec {
+  top: Array<{ time: number; value: number }>
+  bottom: Array<{ time: number; value: number }>
+  topColor?: string
+  bottomColor?: string
+}
+
+export interface ChartTheme {
+  /** solid or vertical gradient background */
+  background?: { type: "solid"; color: string } | { type: "gradient"; topColor: string; bottomColor: string }
+  textColor?: string
+  gridColor?: string
+  borderColor?: string
+  crosshairColor?: string
+  upColor?: string
+  downColor?: string
+  upBorder?: string
+  downBorder?: string
+  upWick?: string
+  downWick?: string
+  priceLineColor?: string
+}
+
+interface Props {
+  data: ChartCandle[]
+  markers?: ChartMarker[]
+  lines?: ChartPriceLine[]
+  zones?: ZoneSpec[]
+  contours?: ContourSpec[]
+  emas?: ChartEMA[]
+  ribbon?: RibbonSpec | null
+  trendLines?: TrendLineSpec[]
+  height?: number
+  title?: string
+  theme?: ChartTheme
+  /** suppress the default last-close price line (e.g. when the caller draws an ENTRY line over it) */
+  hidePriceLine?: boolean
+}
+
+/* ------------------------------------------------------------------ */
+/* shared ctx + drawing helpers                                        */
+/* ------------------------------------------------------------------ */
+
+interface ChartCtx {
+  chart: IChartApi
+  series: any
+}
+
+function hexAlpha(hex: string, alpha: number): string {
+  const m = hex.replace('#', '')
+  const r = parseInt(m.slice(0, 2), 16)
+  const g = parseInt(m.slice(2, 4), 16)
+  const b = parseInt(m.slice(4, 6), 16)
+  if (!isFinite(r) || !isFinite(g) || !isFinite(b)) return hex
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+function drawZonesInto(context: CanvasRenderingContext2D, ctx: ChartCtx, zones: ZoneSpec[], mediaSize: { width: number; height: number }) {
+  const { chart, series } = ctx
+  const scale = chart.timeScale()
+  for (const zone of zones) {
+    try {
+      const y1 = series.priceToCoordinate(zone.top)
+      const y2 = series.priceToCoordinate(zone.bottom)
+      if (y1 == null || y2 == null) continue
+      const yTop = Math.max(-2, Math.min(y1, y2))
+      const yBot = Math.min(mediaSize.height + 2, Math.max(y1, y2))
+      const height = yBot - yTop
+      if (height < 2) continue
+      let x1 = 0
+      let x2 = mediaSize.width
+      if (!zone.band) {
+        if (zone.from != null) {
+          const x = scale.timeToCoordinate(zone.from as Time)
+          x1 = x == null ? 0 : Math.max(0, Math.min(x, mediaSize.width))
+        }
+        if (zone.to != null) {
+          const x = scale.timeToCoordinate(zone.to as Time)
+          x2 = x == null ? mediaSize.width : Math.max(x1, Math.min(x, mediaSize.width))
+        }
+      }
+      if (x2 - x1 < 2) continue
+
+      const layers = Math.max(1, Math.min(zone.layers ?? 1, 3))
+      context.save()
+      if (layers === 1) {
+        context.fillStyle = zone.color
+        context.fillRect(x1, yTop, x2 - x1, height)
+      } else {
+        // heatmap: widen + soften on the outer layers, brighten the core
+        const coreHeight = height * 0.45
+        const coreTop = yTop + (height - coreHeight) / 2
+        context.fillStyle = zone.color
+        context.globalAlpha = 0.55
+        context.fillRect(x1, yTop, x2 - x1, height)
+        context.globalAlpha = 0.45
+        const midH = height * 0.75
+        const midTop = yTop + (height - midH) / 2
+        context.fillRect(x1, midTop, x2 - x1, midH)
+        context.globalAlpha = 0.8
+        context.fillRect(x1, coreTop, x2 - x1, coreHeight)
+        context.globalAlpha = 1
+        context.strokeStyle = zone.color
+        context.lineWidth = 1
+        context.globalAlpha = 0.6
+        context.strokeRect(x1 + 0.5, yTop + 0.5, x2 - x1 - 1, height - 1)
+      }
+      context.restore()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function drawContoursInto(context: CanvasRenderingContext2D, ctx: ChartCtx, contours: ContourSpec[], mediaSize: { width: number; height: number }) {
+  const { series } = ctx
+  for (const c of contours) {
+    try {
+      const y1 = series.priceToCoordinate(c.top)
+      const y2 = series.priceToCoordinate(c.bottom)
+      if (y1 == null || y2 == null) continue
+      const yTop = Math.max(-2, Math.min(y1, y2))
+      const yBot = Math.min(mediaSize.height + 2, Math.max(y1, y2))
+      const height = yBot - yTop
+      if (height < 4) continue
+      const midY = (yTop + yBot) / 2
+      const rx = mediaSize.width * 0.62
+
+      const base = c.color ?? "#f5c542"
+      // three nested horizontal glows — outer very dim, core bright
+      const rings: Array<[number, number]> = c.strength === 2 ? [[0.9, 0.10], [0.6, 0.18], [0.34, 0.85]] : [[0.8, 0.07], [0.55, 0.14], [0.3, 0.55]]
+      for (const [ry, alpha] of rings) {
+        context.save()
+        context.globalAlpha = alpha
+        const ryPx = (height / 2) * ry + 6
+        const gradient = context.createRadialGradient(mediaSize.width / 2, midY, 0, mediaSize.width / 2, midY, Math.max(rx, mediaSize.height * 0.9))
+        gradient.addColorStop(0, base)
+        gradient.addColorStop(0.35, base + "cc")
+        gradient.addColorStop(0.75, base + "33")
+        gradient.addColorStop(1, "rgba(0,0,0,0)")
+        context.fillStyle = gradient
+        context.beginPath()
+        context.ellipse(mediaSize.width / 2, midY, rx, ryPx, 0, 0, Math.PI * 2)
+        context.fill()
+        context.restore()
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function drawTrendLinesInto(context: CanvasRenderingContext2D, ctx: ChartCtx, lines: TrendLineSpec[], mediaSize: { width: number; height: number }) {
+  const { chart, series } = ctx
+  const scale = chart.timeScale()
+  for (const l of lines) {
+    try {
+      const x1 = scale.timeToCoordinate(l.fromTime as Time)
+      const x2 = scale.timeToCoordinate(l.toTime as Time)
+      if (x1 == null || x2 == null) continue
+      const y1 = series.priceToCoordinate(l.fromPrice)
+      const y2 = series.priceToCoordinate(l.toPrice)
+      if (y1 == null || y2 == null) continue
+      context.save()
+      context.strokeStyle = l.color ?? "rgba(96, 165, 250, 0.55)"
+      context.lineWidth = l.width ?? 1
+      if (l.dashed !== false) context.setLineDash([7, 6])
+      context.beginPath()
+      context.moveTo(Math.max(0, Math.min(x1, mediaSize.width)), Math.max(0, Math.min(y1, mediaSize.height)))
+      context.lineTo(Math.max(0, Math.min(x2, mediaSize.width)), Math.max(0, Math.min(y2, mediaSize.height)))
+      context.stroke()
+      context.restore()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* primitives                                                         */
+/* ------------------------------------------------------------------ */
+
+class ZonePane implements IPrimitivePaneView {
+  constructor(
+    private zones: ZoneSpec[],
+    private contours: ContourSpec[],
+    private trendLines: TrendLineSpec[],
+    private getCtx: () => ChartCtx | null,
+  ) {}
+
+  zOrder() {
+    return "bottom" as const
+  }
+
+  renderer() {
+    return {
+      draw: () => {},
+      drawBackground: (target: any) => {
+        try {
+          const ctx = this.getCtx()
+          if (!ctx) return
+          target.useMediaCoordinateSpace(({ context, mediaSize }: any) => {
+            drawZonesInto(context, ctx, this.zones, mediaSize)
+            drawContoursInto(context, ctx, this.contours, mediaSize)
+            drawTrendLinesInto(context, ctx, this.trendLines, mediaSize)
+          })
+        } catch {
+          // ignore
+        }
+      },
+    }
+  }
+}
+
+class ZonePrimitive implements ISeriesPrimitive<Time> {
+  private ctx: ChartCtx | null = null
+  private pane: ZonePane
+
+  constructor(zones: ZoneSpec[] = [], contours: ContourSpec[] = [], trendLines: TrendLineSpec[] = []) {
+    this.pane = new ZonePane(zones, contours, trendLines, () => this.ctx)
+  }
+
+  attached(param: { chart: IChartApi; series: any }) {
+    this.ctx = { chart: param.chart, series: param.series }
+  }
+
+  detached() {
+    this.ctx = null
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.pane]
+  }
+}
+
+class RibbonPane implements IPrimitivePaneView {
+  constructor(
+    private ribbon: RibbonSpec,
+    private getCtx: () => ChartCtx | null,
+  ) {}
+
+  zOrder() {
+    return "bottom" as const
+  }
+
+  renderer() {
+    return {
+      draw: () => {},
+      drawBackground: (target: any) => {
+        try {
+          const ctx = this.getCtx()
+          if (!ctx) return
+          target.useMediaCoordinateSpace(({ context, mediaSize }: any) => {
+            const { chart, series } = ctx
+            const scale = chart.timeScale()
+            const top = this.ribbon.top
+            const bottom = this.ribbon.bottom
+            if (!top?.length || !bottom?.length) return
+            const topColor = this.ribbon.topColor ?? "rgba(34, 211, 238, 0.30)"
+            const bottomColor = this.ribbon.bottomColor ?? "rgba(167, 139, 250, 0.28)"
+
+            const xs: number[] = []
+            const topYs: number[] = []
+            const botYs: number[] = []
+            const n = Math.min(top.length, bottom.length)
+            for (let i = 0; i < n; i++) {
+              const x = scale.timeToCoordinate(top[i].time as Time)
+              if (x == null) continue
+              const yT = series.priceToCoordinate(top[i].value)
+              const yB = series.priceToCoordinate(bottom[i].value)
+              if (yT == null || yB == null) continue
+              xs.push(Math.max(0, Math.min(x, mediaSize.width)))
+              topYs.push(Math.max(0, Math.min(yT, mediaSize.height)))
+              botYs.push(Math.max(0, Math.min(yB, mediaSize.height)))
+            }
+            if (xs.length < 2) return
+            const gradient = context.createLinearGradient(0, 0, 0, mediaSize.height)
+            gradient.addColorStop(0, topColor)
+            gradient.addColorStop(1, bottomColor)
+            context.save()
+            context.beginPath()
+            context.moveTo(xs[0], topYs[0])
+            for (let i = 1; i < xs.length; i++) context.lineTo(xs[i], topYs[i])
+            for (let i = xs.length - 1; i >= 0; i--) context.lineTo(xs[i], botYs[i])
+            context.closePath()
+            context.fillStyle = gradient
+            context.fill()
+            context.restore()
+          })
+        } catch {
+          // ignore
+        }
+      },
+    }
+  }
+}
+
+class RibbonPrimitive implements ISeriesPrimitive<Time> {
+  private ctx: ChartCtx | null = null
+  private pane: RibbonPane
+
+  constructor(ribbon: RibbonSpec) {
+    this.pane = new RibbonPane(ribbon, () => this.ctx)
+  }
+
+  attached(param: { chart: IChartApi; series: any }) {
+    this.ctx = { chart: param.chart, series: param.series }
+  }
+
+  detached() {
+    this.ctx = null
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.pane]
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Chart                                                               */
+/* ------------------------------------------------------------------ */
+
+export default function CandleChart({
+  data,
+  markers = [],
+  lines = [],
+  zones = [],
+  contours = [],
+  emas = [],
+  ribbon = null,
+  trendLines = [],
+  height = 300,
+  title,
+  theme,
+  hidePriceLine = false,
+}: Props) {
+  const ref = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<IChartApi | null>(null)
+
+  useEffect(() => {
+    if (!ref.current || data.length === 0) return
+
+    const container = ref.current
+    const t = theme ?? {}
+    const background = t.background ?? { type: "solid" as const, color: "#0d1420" }
+
+    const chart = createChart(container, {
+      width: container.clientWidth,
+      height,
+      layout: {
+        background:
+          background.type === "gradient"
+            ? { type: ColorType.VerticalGradient, topColor: background.topColor, bottomColor: background.bottomColor }
+            : { type: ColorType.Solid, color: background.color },
+        textColor: t.textColor ?? "#93a1b5",
+        fontSize: 11,
+        fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, monospace",
+      },
+      grid: {
+        vertLines: { color: t.gridColor ?? "rgba(120, 144, 170, 0.08)" },
+        horzLines: { color: t.gridColor ?? "rgba(120, 144, 170, 0.08)" },
+      },
+      crosshair: {
+        vertLine: { color: t.crosshairColor ?? "rgba(56, 217, 255, 0.30)", style: LineStyle.Dashed },
+        horzLine: { color: t.crosshairColor ?? "rgba(56, 217, 255, 0.30)", style: LineStyle.Dashed },
+      },
+      rightPriceScale: { borderColor: t.borderColor ?? "#1e293b" },
+      timeScale: {
+        borderColor: t.borderColor ?? "#1e293b",
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      handleScroll: true,
+      handleScale: true,
+    })
+    chartRef.current = chart
+
+    const series = chart.addSeries(CandlestickSeries, {
+      upColor: t.upColor ?? "#2dd4bf",
+      downColor: t.downColor ?? "#fb7185",
+      borderUpColor: t.upBorder ?? "#159e8c",
+      borderDownColor: t.downBorder ?? "#be1239",
+      wickUpColor: t.upWick ?? t.upColor ?? "#2dd4bf",
+      wickDownColor: t.downWick ?? t.downColor ?? "#fb7185",
+      priceLineColor: t.priceLineColor ?? "#f5c542",
+      priceLineStyle: LineStyle.Dotted,
+      priceLineVisible: !hidePriceLine,
+    })
+
+    const cleanData = dedupeBars(
+      data.filter(
+        (d) => d && isFinite(d.open) && isFinite(d.high) && isFinite(d.low) && isFinite(d.close) && d.time > 0,
+      ),
+    )
+    series.setData(
+      cleanData.map((d) => ({
+        time: d.time as UTCTimestamp,
+        open: d.open,
+        high: d.high,
+        low: d.low,
+        close: d.close,
+      })) as CandlestickData<UTCTimestamp>[],
+    )
+
+    // EMA line series (drawn above the candles, below markers)
+    for (const ema of emas) {
+      if (!ema.data.length) continue
+      const ls = chart.addSeries(LineSeries, {
+        color: ema.color,
+        lineWidth: (ema.width ?? 1.5) as any,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        crosshairMarkerVisible: false,
+        lineStyle: LineStyle.Solid,
+      })
+      ls.setData(
+        ema.data
+          .filter((p) => p && isFinite(p.value) && p.time > 0)
+          .map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) as LineData<UTCTimestamp>[],
+      )
+    }
+
+    // Primitive layers (drawn behind candles, above background)
+    const primitives: ISeriesPrimitive<Time>[] = []
+    if (ribbon && ribbon.top?.length) {
+      try {
+        const rp = new RibbonPrimitive(ribbon)
+        primitives.push(rp)
+        series.attachPrimitive(rp)
+      } catch {
+        // ignore
+      }
+    }
+    if (zones.length || contours.length || trendLines.length) {
+      try {
+        const zp = new ZonePrimitive(zones, contours, trendLines)
+        primitives.push(zp)
+        series.attachPrimitive(zp)
+      } catch {
+        // ignore
+      }
+    }
+
+    const cleanMarkers = dedupeMarkers(markers)
+    const markerPlugin = cleanMarkers.length ? createSeriesMarkers(series, cleanMarkers) : null
+
+    const seenLines = new Set<number>()
+    for (const line of lines) {
+      if (!isFinite(line.price) || seenLines.has(line.price)) continue
+      seenLines.add(line.price)
+      series.createPriceLine({
+        price: line.price,
+        color: line.color ?? "#f5c542",
+        lineStyle: line.lineStyle ?? LineStyle.Dashed,
+        lineWidth: 1,
+        axisLabelVisible: true,
+        title: line.title ?? "",
+      })
+    }
+
+    chart.timeScale().fitContent()
+
+    const observer = new ResizeObserver(() => {
+      const w = container.clientWidth
+      if (w > 0) chart.applyOptions({ width: w })
+    })
+    observer.observe(container)
+
+    return () => {
+      observer.disconnect()
+      markerPlugin?.detach()
+      for (const p of primitives) {
+        try {
+          series.detachPrimitive(p)
+        } catch {
+          // ignore
+        }
+      }
+      chart.remove()
+      chartRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height])
+
+  if (data.length === 0) {
+    return (
+      <div className="chart-empty" style={{ height }}>
+        <p>No candles yet — press <strong>Run scan</strong> in the header, or let the daily cron rescan.</p>
+      </div>
+    )
+  }
+
+  return (
+    <figure className="chart-figure">
+      {title ? <figcaption>{title}</figcaption> : null}
+      <div ref={ref} className="chart-container" style={{ height }} />
+    </figure>
+  )
+}
+
+function dedupeBars(bars: ChartCandle[]): ChartCandle[] {
+  const seen = new Set<number>()
+  const out: ChartCandle[] = []
+  for (const b of [...bars].sort((a, b) => a.time - b.time)) {
+    if (seen.has(b.time)) continue
+    seen.add(b.time)
+    out.push(b)
+  }
+  return out
+}
+
+function dedupeMarkers(markers: ChartMarker[]): SeriesMarker<UTCTimestamp>[] {
+  const seen = new Set<number>()
+  const out: SeriesMarker<UTCTimestamp>[] = []
+  for (const m of markers) {
+    if (!isFinite(m.time) || seen.has(m.time)) continue
+    seen.add(m.time)
+    out.push({
+      time: m.time as UTCTimestamp,
+      position: m.position,
+      shape: m.shape,
+      color: m.color,
+      ...(m.text ? { text: m.text } : {}),
+      ...(m.size ? { size: m.size } : {}),
+    } as SeriesMarker<UTCTimestamp>)
+  }
+  return out.sort((a, b) => a.time - b.time)
+}

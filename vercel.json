@@ -1,7 +1,10 @@
 {
-  "framework": "flask",
-  "function": "main.py",
-  "python": {
-    "runtime": "3.11"
-  }
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "crons": [
+    {
+      "path": "/api/cron/scan-xauusd",
+      "schedule": "0 0 * * *"
+    }
+  ]
 }

@@ -1,0 +1,380 @@
+import type { DashboardData, IndicatorSummary, ScanRunRow } from "@/lib/types"
+import { hhmm } from "@/lib/indicators"
+
+function fmtTime(iso: string | null | undefined): string {
+  if (!iso) return "—"
+  try {
+    return new Date(iso).toUTCString().replace("GMT", "UTC")
+  } catch {
+    return iso ?? "—"
+  }
+}
+
+/** MICROSTRUCTURE glassmorphic HUD — 5 color-coded rows. */
+export function HudTable({ summary, rsi }: { summary: IndicatorSummary; rsi: number }) {
+  const rows = [
+    { label: "Flow", value: summary.flow, hint: "net 10-bar directional move" },
+    { label: "Struct", value: summary.struct, hint: "latest BOS / CHoCH" },
+    { label: "Wave", value: summary.wave, hint: "wave direction" },
+    { label: "Liquid", value: summary.liquid, hint: "recent zones + sweeps" },
+    { label: "Diverg", value: summary.divergent, hint: "price vs RSI" },
+  ]
+  const rsiColor = rsi >= 70 ? "#ff2a6d" : rsi <= 30 ? "#3fb68f" : "#f5c542"
+
+  return (
+    <div className="hud-glass" role="table" aria-label="Microstructure summary">
+      <div className="hud-glass-title">
+        <span className="hud-glass-dot" /> MICROSTRUCTURE
+        <span className="hud-glass-rsi" style={{ color: rsiColor }}>RSI {rsi.toFixed(1)}</span>
+      </div>
+      <table>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label}>
+              <td className="hud-label">{r.label}</td>
+              <td className="hud-value" data-state={r.value}>{r.value}</td>
+              <td className="hud-hint">{r.hint}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function StatusBar({ data }: { data: DashboardData }) {
+  const run = data.scan
+  const status = run?.status ?? "unknown"
+  return (
+    <div className="status-bar">
+      <span className="status-dot" data-status={status} />
+      <span className="status-label">
+        {status === "ok" ? "Scan healthy" : status === "error" ? "Scan error" : status === "skipped" ? "Scan skipped (30-min guard)" : "No scan yet"}
+      </span>
+      <span className="status-meta">
+        {run ? `last run ${fmtTime(run.finished_at ?? run.created_at)} · ${run.data_rows ?? 0} rows · ${run.source ?? "yfinance"}` : "never ran"}
+      </span>
+      {run?.error ? <span className="status-error" title={run.error}>⚠ {run.error.slice(0, 140)}</span> : null}
+    </div>
+  )
+}
+
+/** Compact glass badge for the Waves pane. */
+export function WaveStatus({ data }: { data: DashboardData }) {
+  const scan = data.scan
+  const momentum = scan?.momentum
+  const exhaustion = scan?.exhaustion
+  const waveDir = (scan?.wave_direction ?? "").toUpperCase()
+  const rsi = momentum?.rsi ?? 50
+  const state = (momentum?.state ?? "NEUTRAL").toUpperCase()
+  const emaSlope = momentum?.ema20_slope ?? "flat"
+  const spread = momentum?.ema_spread ?? 0
+
+  return (
+    <div className="badge-glass">
+      <div className="badge-glass-title">WAVES</div>
+      <div className="badge-row">
+        <span className="badge-label">Wave State</span>
+        <span className="badge-value" data-dir={waveDir}>{waveDir || "NEUTRAL"}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Momentum</span>
+        <span className="badge-value">{state}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">RSI (14)</span>
+        <span className="badge-value">{rsi.toFixed(1)}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">EMA20 slope</span>
+        <span className="badge-value">{emaSlope}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Ema spread</span>
+        <span className="badge-value">{spread.toFixed(2)}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Exhaustion</span>
+        <span className="badge-value badge-risk" data-risk={exhaustion?.exhausted ? "risk" : "safe"}>
+          {exhaustion?.exhausted ? "⚠ EXHAUSTED" : "intact"}
+        </span>
+      </div>
+      {exhaustion?.reason ? <p className="badge-reason">{exhaustion.reason}</p> : null}
+    </div>
+  )
+}
+
+/** Compact glass badge for the Liquidity pane. */
+export function LiqSummary({ data }: { data: DashboardData }) {
+  const latest = data.liquidity[0]
+  const sweptCount = data.liquidity.filter((l) => l.swept).length
+  const latestPdh = data.previousHighLow[0]?.previous_high ?? null
+  const latestPdl = data.previousHighLow[0]?.previous_low ?? null
+  const broken = (data.previousHighLow[0]?.broken_high || data.previousHighLow[0]?.broken_low) as boolean | undefined
+
+  return (
+    <div className="badge-glass badge-amber">
+      <div className="badge-glass-title">LIQUIDITY</div>
+      <div className="badge-row">
+        <span className="badge-label">Zones</span>
+        <span className="badge-value">{data.liquidity.length}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Swept</span>
+        <span className="badge-value">{sweptCount}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">Newest zone</span>
+        <span className="badge-value">
+          {latest ? `${latest.direction.toUpperCase()} @ ${latest.level.toFixed(2)}` : "—"}
+        </span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">PDH</span>
+        <span className="badge-value">{latestPdh != null ? latestPdh.toFixed(2) : "—"}</span>
+      </div>
+      <div className="badge-row">
+        <span className="badge-label">PDL</span>
+        <span className="badge-value">{latestPdl != null ? latestPdl.toFixed(2) : "—"}</span>
+      </div>
+      {broken ? <p className="badge-reason badge-warn">⚠ Previous session level broken</p> : null}
+    </div>
+  )
+}
+
+/** 3-way confluence status lights — [STRUCT]/[LIQ]/[WAVES]. */
+export function ConfluenceLights({ data }: { data: DashboardData }) {
+  const latestSignal = data.signals.find((s) => s.type === "SIGNAL") ?? null
+  const structure = latestSignal?.confluence?.scan ?? data.bos.length > 0
+  const liquidity = latestSignal?.confluence?.sweep ?? data.liquidity.some((l) => l.swept)
+  const waves = latestSignal?.confluence?.signal ?? Boolean(data.scan?.momentum)
+
+  return (
+    <div className="confluence-lights" role="presentation" aria-label="3-way confluence">
+      <span className={`light ${structure ? "is-lit" : "is-dim"}`} data-kind="struct">
+        <i />
+        [STRUCT]
+      </span>
+      <span className={`light ${liquidity ? "is-lit" : "is-dim"}`} data-kind="liq">
+        <i />
+        [LIQ]
+      </span>
+      <span className={`light ${waves ? "is-lit" : "is-dim"}`} data-kind="waves">
+        <i />
+        [WAVES]
+      </span>
+    </div>
+  )
+}
+
+/** Feed badge — shows which data feed actually wrote the last scan. */
+export function FeedBadge({ data }: { data: DashboardData }) {
+  const source = (data.scan?.source ?? "futures").toLowerCase()
+  const kind = source === "spot" ? "spot" : source === "ctrader" || source === "ctrader_spot" ? "spot" : "futures"
+  const label = kind === "spot" ? "TwelveData Spot" : "GC=F Futures"
+  const ok = data.scan?.status === "ok"
+  return (
+    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last scan source: ${data.scan?.source ?? "unknown"}`}>
+      <i />
+      {label}
+    </span>
+  )
+}
+
+/** Header status strip: symbol + interval + last sync timestamp. */
+export function ScanMeta({ data }: { data: DashboardData }) {
+  const run = data.scan
+  return (
+    <div className="scan-meta">
+      <span className="scan-symbol">{data.symbol}</span>
+      <span className="scan-interval">{data.interval.toUpperCase()}</span>
+      <span className="scan-ts">{run ? `sync ${hhmm(run.finished_at ?? run.created_at)}` : "no sync yet"}</span>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Reference-style overlays                                            */
+/* ------------------------------------------------------------------ */
+
+import { rsiOfLast } from "@/lib/summary"
+
+/** Small stat table — Liquidity Contour Map (top-left overlay). */
+export function ContourStats({ data }: { data: DashboardData }) {
+  const zones = data.liquidity
+  const swept = zones.filter((l) => l.swept).length
+  const unswept = zones.length - swept
+  const highs = zones.filter((l) => l.direction === "high").length
+  const lows = zones.filter((l) => l.direction === "low").length
+  const latest = zones[0]
+  const pct = zones.length ? Math.round((swept / zones.length) * 100) : 0
+
+  return (
+    <div className="contour-stats">
+      <div className="contour-title">LIQUIDITY CONTOUR MAP</div>
+      <div className="contour-row"><span>ZONES</span><span>{zones.length}</span></div>
+      <div className="contour-row"><span>HIGH / LOW</span><span>{highs} / {lows}</span></div>
+      <div className="contour-row"><span>SWEPT</span><span>{swept} ({pct}%)</span></div>
+      <div className="contour-row"><span>UNSWEPT</span><span>{unswept}</span></div>
+      <div className="contour-row"><span>NEWEST</span><span>{latest ? `${latest.direction.toUpperCase()} ${latest.level.toFixed(2)}` : "—"}</span></div>
+    </div>
+  )
+}
+
+/** Vertical gradient legend — Liquidity Contour Map (right edge). */
+export function ContourLegend({ sweptCount }: { sweptCount: number }) {
+  return (
+    <div className="contour-legend" aria-hidden="true">
+      <div className="contour-legend-bar" />
+      <div className="contour-legend-labels">
+        <span>90%</span>
+        <span>65%</span>
+        <span>40%</span>
+        <span>15%</span>
+      </div>
+      <div className="contour-legend-tag">{sweptCount > 0 ? "SWEPT" : "ACTIVE"}</div>
+    </div>
+  )
+}
+
+/** Multi-timeframe trend block — Market Waves Pro (bottom-right overlay). */
+export function MtfTrend({ data }: { data: DashboardData }) {
+  const run: ScanRunRow | null = data.scan
+  const waveDir = (run?.wave_direction ?? "").toUpperCase()
+  const trend = (run?.exhaustion?.trend ?? "").toUpperCase()
+  const labels = ["3M", "1M", "1H"]
+  // derive per-timeframe labels from the cached state (best-effort)
+  const rows = labels.map((label, i) => {
+    let dir = "NEUTRAL"
+    if (waveDir === "BULL" || waveDir === "BULLISH") dir = "BULL"
+    if (waveDir === "BEAR" || waveDir === "BEARISH") dir = "BEAR"
+    // 3M follows trend, 1M/1H follow wave direction
+    if (i === 0 && trend) dir = trend === "bullish" || trend === "up" ? "BULL" : trend === "bearish" || trend === "down" ? "BEAR" : "NEUTRAL"
+    return { label, dir }
+  })
+  return (
+    <div className="mtf-trend">
+      <div className="mtf-title">MTF TREND</div>
+      {rows.map((r) => (
+        <div key={r.label} className="mtf-row">
+          <span className="mtf-label">{r.label}</span>
+          <span className={`mtf-dir ${r.dir === "BULL" ? "bull" : r.dir === "BEAR" ? "bear" : "flat"}`}>
+            {r.dir}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Confluence scorecard table — Signal Engine (top-right overlay). */
+export function ConfluenceTable({ data }: { data: DashboardData }) {
+  const run = data.scan
+  const latestSignal = data.signals.find((s) => s.type === "SIGNAL") ?? null
+  const rsi = rsiOfLast(data)
+  const score = latestSignal?.confluence?.scan && latestSignal?.confluence?.sweep && latestSignal?.confluence?.signal ? 100 : 0
+  const emaAlign = run?.momentum?.ema_spread ?? 0
+  const engaged = run?.momentum?.state ?? "NEUTRAL"
+  const structure = data.bos[0]?.direction ?? "neutral"
+  const signal = latestSignal?.confluence?.scan ? "SCAN ✓" : "NEUTRAL"
+
+  const rows = [
+    { label: "EMA ALIGN", value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −" },
+    { label: "PRICE RSI", value: rsi.toFixed(1) },
+    { label: "MOMENTUM", value: String(engaged).toUpperCase() },
+    { label: "STRUCTURE", value: String(structure).replace(/^./, (c) => c.toUpperCase()) },
+    { label: "CONFLUENCE", value: score === 100 ? "3/3 · 100%" : "0/3" },
+    { label: "SIGNAL", value: signal },
+  ]
+
+  return (
+    <div className="confluence-table">
+      <div className="confluence-title">CONFLUENCE</div>
+      {rows.map((r) => (
+        <div key={r.label} className="confluence-row">
+          <span className="confluence-label">{r.label}</span>
+          <span className="confluence-value">{r.value}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Violet MICROSTRUCTURE side panel — Holographic Microstructure (right-center overlay). */
+export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string; struct: string; wave: string; liquid: string; divergent: string }; rsi: number }) {
+  const rows = [
+    { label: "ANCHOR FLOW", value: summary.flow, cls: summary.flow === "BULLISH" ? "bull" : summary.flow === "BEARISH" ? "bear" : "flat" },
+    { label: "STRUCTURE", value: summary.struct, cls: summary.struct === "TREND UP" ? "bull" : summary.struct === "TREND DOWN" ? "bear" : "flat" },
+    { label: "WAVE", value: summary.wave, cls: summary.wave === "BULL" ? "bull" : summary.wave === "BEAR" ? "bear" : "flat" },
+    { label: "LIQUIDITY", value: summary.liquid, cls: summary.liquid === "HIGH" ? "bull" : summary.liquid === "SWEPT" ? "sweep" : "flat" },
+    { label: "DIVERGENT", value: summary.divergent, cls: summary.divergent === "BULL DIV" ? "bull" : summary.divergent === "BEAR DIV" ? "bear" : "flat" },
+  ]
+  return (
+    <div className="micro-panel">
+      <div className="micro-title">MICROSTRUCTURE</div>
+      {rows.map((r) => (
+        <div key={r.label} className="micro-row">
+          <span className="micro-arrow">▶</span>
+          <span className="micro-label">{r.label}</span>
+          <span className={`micro-value ${r.cls}`}>{r.value}</span>
+        </div>
+      ))}
+      <div className="micro-rsi">RSI <strong style={{ color: rsi >= 70 ? "#ff5f8a" : rsi <= 30 ? "#2dd4bf" : "#f5c542" }}>{rsi.toFixed(1)}</strong></div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* Risk / ATR strip                                                    */
+/* ------------------------------------------------------------------ */
+
+import type { RiskPlan } from "@/lib/risk"
+
+/** ATR + entry / stop / targets — full-width strip above the panes. */
+export function RiskMap({ plan }: { plan: RiskPlan | null }) {
+  if (!plan) return null
+
+  const biasCls = plan.bias === "BEARISH" ? "bear" : plan.bias === "BULLISH" ? "bull" : "neutral"
+  const fmt = (v: number | null) => (v == null ? "—" : v.toFixed(2))
+
+  return (
+    <section className="risk-strip" role="region" aria-label="Risk and ATR reference">
+      <div className="risk-strip-head">
+        <span className="risk-kicker">Risk · ATR(14)</span>
+        <span className="risk-atr">{plan.atr.toFixed(2)}</span>
+        <span className="risk-atr-pct">{plan.atrPct.toFixed(2)}% of price</span>
+        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.bias}</span>
+      </div>
+      <div className="risk-cells">
+        <div className="risk-cell">
+          <span className="risk-label">Entry</span>
+          <span className="risk-value">{plan.entry.toFixed(2)}</span>
+          <span className="risk-sub">last close</span>
+        </div>
+        <div className="risk-cell risk-cell-stop">
+          <span className="risk-label">Stop · 1.5 ATR</span>
+          <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
+          <span className="risk-sub">
+            {plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}
+          </span>
+        </div>
+        {[
+          { t: "TP1", l: plan.tp1, note: "1× risk" },
+          { t: "TP2", l: plan.tp2, note: "2× risk" },
+          { t: "TP3", l: plan.tp3, note: "3× risk" },
+        ].map(({ t, l, note }) => (
+          <div key={t} className="risk-cell risk-cell-tp">
+            <span className="risk-label">{t}</span>
+            <span className="risk-value">{fmt(l?.price ?? null)}</span>
+            <span className="risk-sub">
+              {l ? `${note} · R:R 1:${l.rr}` : "direction unresolved"}
+            </span>
+          </div>
+        ))}
+      </div>
+      <p className="risk-note">
+        ATR-referenced levels (stop 1.5×ATR, targets in risk multiples) — size the trade yourself. Not an order.
+      </p>
+    </section>
+  )
+}
