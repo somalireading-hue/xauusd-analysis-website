@@ -85,7 +85,8 @@ def swing_wave_records(df: pd.DataFrame, swing_df: pd.DataFrame):
     for idx, row in swings.iterrows():
         # idx is the row index of the swing's candle in the full ohlc frame.
         try:
-            time_val = str(df.index[int(idx)])
+            t = df["time"].iloc[int(idx)] if "time" in df.columns else df.index[int(idx)]
+            time_val = t.isoformat() if hasattr(t, "isoformat") else str(t)
         except Exception:
             time_val = None
         try:

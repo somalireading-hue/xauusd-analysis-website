@@ -46,6 +46,26 @@ def _safe_float(v):
         return None
 
 
+def _time_at(df, idx):
+    """ISO timestamp for positional index ``idx`` in ``df``.
+
+    The feeds return frames with a RangeIndex, so ``df.index[idx]`` is a bare
+    int. Prefer the explicit ``time`` column (falling back to the index) and
+    return None rather than a non-timestamp value.
+    """
+    try:
+        i = int(idx)
+        if i < 0 or i >= len(df):
+            return None
+        if "time" in df.columns:
+            t = df["time"].iloc[i]
+            if t is not None:
+                return _iso(t)
+        return _iso(df.index[i])
+    except Exception:
+        return None
+
+
 def _latest_close(df):
     try:
         return float(df["close"].iloc[-1])
@@ -57,10 +77,10 @@ def _candle_payload(df: pd.DataFrame, limit: int):
     n = min(limit, len(df))
     slice_ = df.tail(n)
     records = []
-    for time, row in slice_.iterrows():
+    for _, row in slice_.iterrows():
         records.append(
             {
-                "time": _iso(time),
+                "time": _iso(row.get("time")),
                 "open": _safe_float(row.get("open")),
                 "high": _safe_float(row.get("high")),
                 "low": _safe_float(row.get("low")),
@@ -79,7 +99,7 @@ def _swing_payload(swings: pd.DataFrame, df: pd.DataFrame, limit: int):
     for idx, row in vals.iterrows():
         records.append(
             {
-                "time": _iso(df.index[int(idx)]) if idx < len(df) else None,
+                "time": _time_at(df, idx),
                 "direction": "high" if float(row["HighLow"]) == 1 else "low",
                 "level": _safe_float(row["Level"]),
             }
@@ -99,7 +119,7 @@ def _bos_payload(bos: pd.DataFrame, df: pd.DataFrame, limit: int):
         direction = bos_val if bos_val is not None else choch_val
         records.append(
             {
-                "time": _iso(df.index[int(idx)]) if idx < len(df) else None,
+                "time": _time_at(df, idx),
                 "event": event,
                 "direction": "bullish" if direction > 0 else "bearish",
                 "level": _safe_float(row.get("Level")),
@@ -121,7 +141,7 @@ def _ob_payload(ob: pd.DataFrame, df: pd.DataFrame, limit: int):
         bottom = _safe_float(row.get("Bottom"))
         records.append(
             {
-                "time": _iso(df.index[int(idx)]) if idx < len(df) else None,
+                "time": _time_at(df, idx),
                 "type": "bullish" if ob_val > 0 else "bearish",
                 "top": top,
                 "bottom": bottom,
@@ -144,7 +164,7 @@ def _fvg_payload(fvg: pd.DataFrame, df: pd.DataFrame, limit: int):
             continue
         records.append(
             {
-                "time": _iso(df.index[int(idx)]) if idx < len(df) else None,
+                "time": _time_at(df, idx),
                 "direction": "bullish" if fvg_val > 0 else "bearish",
                 "top": _safe_float(row.get("Top")),
                 "bottom": _safe_float(row.get("Bottom")),
@@ -165,7 +185,7 @@ def _liquidity_payload(liquidity: pd.DataFrame, df: pd.DataFrame, limit: int):
             continue
         records.append(
             {
-                "time": _iso(df.index[int(idx)]) if idx < len(df) else None,
+                "time": _time_at(df, idx),
                 "direction": "high" if float(row.get("Liquidity", 0)) > 0 else "low",
                 "level": lvl,
                 "end": _safe_float(row.get("End")),
@@ -183,7 +203,7 @@ def _prev_hl_payload(prev: pd.DataFrame, df: pd.DataFrame, limit: int):
     for idx, row in vals.iterrows():
         records.append(
             {
-                "time": _iso(df.index[int(idx)]) if idx < len(df) else None,
+                "time": _time_at(df, idx),
                 "previous_high": _safe_float(row.get("PreviousHigh")),
                 "previous_low": _safe_float(row.get("PreviousLow")),
                 "broken_high": bool(_safe_float(row.get("BrokenHigh"))) if _safe_float(row.get("BrokenHigh")) is not None else None,
@@ -256,7 +276,7 @@ def analyze(df: pd.DataFrame, swing_length: int = 5, limit: int = 50):
             liquidity=liquidity,
             waves=out["waves"],
             exhaustion=out["exhaustion"],
-            last_time=_iso(df.index[-1]),
+            last_time=_time_at(df, len(df) - 1),
             lookback=20,
         )
     except Exception as e:  # noqa: BLE001

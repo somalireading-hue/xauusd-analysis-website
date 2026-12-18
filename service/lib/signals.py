@@ -17,7 +17,12 @@ import pandas as pd
 
 def _event_time(row_index, df):
     try:
-        return str(df.index[int(row_index)])
+        i = int(row_index)
+        if "time" in df.columns:
+            t = df["time"].iloc[i]
+            if t is not None:
+                return t.isoformat() if hasattr(t, "isoformat") else str(t)
+        return df.index[i].isoformat() if hasattr(df.index[i], "isoformat") else str(df.index[i])
     except Exception:
         return None
 
