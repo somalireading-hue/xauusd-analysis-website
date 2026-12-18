@@ -4,29 +4,24 @@
 import type { DashboardData, IndicatorSummary } from "./types"
 
 export function wilderRsiSeries(closes: number[], period = 14): number[] {
-  if (closes.length < period + 1) return closes.map(() => 50)
-  const deltas: number[] = []
-  for (let i = 1; i < closes.length; i++) deltas.push(closes[i] - closes[i - 1])
   const rsi: number[] = new Array(closes.length).fill(50)
+  if (closes.length < 2 || period < 1) return rsi
   let avgGain = 0
   let avgLoss = 0
-  for (let i = 0; i < deltas.length; i++) {
-    const d = deltas[i]
-    const g = Math.max(d, 0)
-    const l = Math.max(-d, 0)
-    if (i < period) {
-      avgGain += g
-      avgLoss += l
-      if (i === period - 1) {
-        avgGain /= period
-        avgLoss /= period
-        rsi[i + 1] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss)
-      }
-      continue
+  for (let i = 1; i < closes.length; i++) {
+    const delta = closes[i] - closes[i - 1]
+    const gain = Math.max(delta, 0)
+    const loss = Math.max(-delta, 0)
+    if (i === 1) {
+      // pandas ewm(alpha=1/period, adjust=False) ignores the initial NaN delta.
+      avgGain = gain
+      avgLoss = loss
+    } else {
+      avgGain = (avgGain * (period - 1) + gain) / period
+      avgLoss = (avgLoss * (period - 1) + loss) / period
     }
-    avgGain = (avgGain * (period - 1) + g) / period
-    avgLoss = (avgLoss * (period - 1) + l) / period
-    rsi[i + 1] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss)
+    if (avgLoss === 0) rsi[i] = avgGain === 0 ? 50 : 100
+    else rsi[i] = 100 - 100 / (1 + avgGain / avgLoss)
   }
   return rsi
 }

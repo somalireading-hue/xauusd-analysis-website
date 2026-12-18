@@ -8,8 +8,8 @@ import type { CandleRow } from "./types"
 /** Parse an ISO timestamp (assumes UTC when no tz suffix) into unix seconds. */
 export function toSeconds(iso: string): number {
   if (!iso) return 0
-  const s = iso.endsWith("Z") || iso.includes("+") || iso.includes("-") ? iso : iso + "Z"
-  const t = new Date(s).getTime()
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)
+  const t = new Date(hasTimezone ? iso : `${iso}Z`).getTime()
   return Number.isFinite(t) ? Math.floor(t / 1000) : 0
 }
 
@@ -29,22 +29,12 @@ export function emaOf(candles: OhlcBar[], period: number): Array<{ time: number;
   if (!candles.length || period < 1) return []
   const closes = candles.map((c) => c.close)
   const out: Array<{ time: number; value: number }> = []
-  if (closes.length < period) {
-    for (let i = 0; i < closes.length; i++) out.push({ time: candles[i].time, value: closes[i] })
-    return out
-  }
   const alpha = 2 / (period + 1)
-  let ema = 0
+  // Match pandas ewm(span=period, adjust=False), used by the service:
+  // seed with the first close, then recurse from the second candle.
+  let ema = closes[0]
   for (let i = 0; i < candles.length; i++) {
-    if (i < period) {
-      ema += closes[i]
-      if (i === period - 1) {
-        ema = ema / period
-        out.push({ time: candles[i].time, value: ema })
-      }
-      continue
-    }
-    ema = alpha * closes[i] + (1 - alpha) * ema
+    if (i > 0) ema = alpha * closes[i] + (1 - alpha) * ema
     out.push({ time: candles[i].time, value: ema })
   }
   return out

@@ -24,12 +24,14 @@ import {
 } from "@/app/components/panels"
 import SpotTicker from "@/app/components/SpotTicker"
 import SignalLog from "@/app/components/SignalLog"
+import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
 import { getDashboardData } from "@/lib/fetch"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
+import { closedCandles } from "@/lib/strategies"
 import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
@@ -361,8 +363,9 @@ export default async function Page({
   const summary = summarize(data)
   const rsi = rsiOfLast(data)
   const riskPlan = computeRiskPlan(data)
+  const strategyAdminConfigured = Boolean(process.env.STRATEGY_ADMIN_KEY)
 
-  const valid = data.candles.filter(
+  const valid = closedCandles(data.candles, interval).filter(
     (c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close),
   )
   const chartData = tailBars(valid.map(toChartCandle).filter((c) => c.time > 0), MAX_BARS)
@@ -408,7 +411,7 @@ export default async function Page({
   // ATR-referenced risk levels drawn as price lines over the Signal Engine chart —
   // a live "ui over the price": ENTRY (gold, dotted), SL (rose, dashed), TP1-3 (teal, dashed)
   const signalRiskLines: ChartPriceLine[] = []
-  if (riskPlan) {
+  if (riskPlan?.valid && riskPlan.entry != null) {
     if (riskPlan.stop) signalRiskLines.push({ price: riskPlan.stop.price, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "SL" })
     if (riskPlan.tp1) signalRiskLines.push({ price: riskPlan.tp1.price, color: "#2dd4bf", lineStyle: LineStyle.Dashed, title: "TP1" })
     if (riskPlan.tp2) signalRiskLines.push({ price: riskPlan.tp2.price, color: "#47e8c1", lineStyle: LineStyle.Dashed, title: "TP2" })
@@ -434,7 +437,7 @@ export default async function Page({
             <a href="/?interval=1h" className={interval === "1h" ? "active" : ""}>1H</a>
             <a href="/?interval=4h" className={interval === "4h" ? "active" : ""}>4H</a>
           </nav>
-          <RefreshButton interval={interval} />
+          <RefreshButton interval={interval} adminConfigured={strategyAdminConfigured} />
         </div>
       </header>
 
@@ -564,11 +567,23 @@ export default async function Page({
             </aside>
           </div>
           <div className="signal-feed-wrap">
-            <SignalLog signals={data.signals} />
+            <SignalLog
+              signals={data.signals}
+              validSetup={riskPlan?.valid ? { key: riskPlan.setupKey, time: riskPlan.signalTime, direction: riskPlan.bias } : null}
+            />
           </div>
           <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
         </section>
       </main>
+
+      <StrategyLab
+        interval={interval}
+        backtests={data.backtests}
+        positions={data.paperPositions}
+        paperAccounts={data.paperAccounts}
+        configured={isConfigured()}
+        adminConfigured={strategyAdminConfigured}
+      />
 
       <footer className="ops-footer">
         <div className="footer-cue" aria-hidden="true">

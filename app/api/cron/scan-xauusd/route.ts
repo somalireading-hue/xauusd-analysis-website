@@ -4,12 +4,15 @@ import { runScan, scanSummary } from "@/lib/scan"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
+export const dynamic = "force-dynamic"
 
 /**
- * Vercel cron → XAU/USD SMC scanner.
+ * Vercel Schedule → XAU/USD SMC scanner.
  *
- * Auth: Vercel cron sends `Authorization: Bearer $CRON_SECRET`. Fail-closed —
- * a missing secret or service URL is reported, never silently swallowed.
+ * Auth: the Schedule sends `Authorization: Bearer $CRON_SECRET` when that
+ * environment variable is configured. Fail-closed — a missing secret or
+ * service URL is reported, never silently swallowed. The static Schedule uses
+ * GET explicitly; the candle-aware database claim skips unchanged intervals.
  */
 export async function GET(req: Request) {
   const CRON_SECRET = process.env.CRON_SECRET
@@ -35,6 +38,6 @@ export async function GET(req: Request) {
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },
-    { status: summary.ok ? 200 : 500 }
+    { status: summary.ok ? 200 : 500, headers: { "Cache-Control": "no-store" } }
   )
 }
