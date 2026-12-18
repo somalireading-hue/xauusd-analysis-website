@@ -36,13 +36,29 @@ Returns a full analysis payload: candles, swings, BOS/CHOCH, order blocks, FVG,
 liquidity zones, previous high/low, wave records, confluence signals, momentum,
 exhaustion, and metadata. `GET /api/analyze` returns a health check.
 
-Fails soft — network/data failures return HTTP 200 with a top-level `error` and
-`ok: false` (plus metadata when available), never a silent hang. This validity/fail-soft boundary does not make
+### Current-only quotes
+
+`GET /api/quotes` returns exactly two independent current-price records:
+`XAU/USD` spot from Twelve Data `/price` and `GC=F` gold futures from Yahoo
+Finance. The futures request uses a one-second `period1`/`period2` window and
+reads only Yahoo's current contract metadata (`regularMarketPrice`, identity,
+and `regularMarketTime`); it does not request a historical range or use candle
+arrays, `Ticker.info`, or `fast_info` fallbacks. The browser receives no candles,
+previous closes, deltas, or chart series. Each record distinguishes `checkedAt`
+(our retrieval time) from `quotedAt` (provider time when supplied), and an
+unavailable provider is reported as unavailable rather than substituted with
+another instrument. “Latest available” is not a claim of a real-time tick.
+This endpoint performs no analysis and no Supabase persistence. Twelve Data
+`/price` requests consume provider API credits.
+
+Analysis fails soft — network/data failures return HTTP 200 with a top-level `error`
+and `ok: false` (plus metadata when available), never a silent hang. Quote failures
+are isolated to the affected current-price record. This validity/fail-soft boundary does not make
 the legacy full-frame analysis causal or backtest-validated.
 
 ## Environment
 
-- `TWELVE_DATA_API_KEY` (optional) — enables the spot `XAU/USD` feed (source: "spot")
+- `TWELVE_DATA_API_KEY` (optional) — enables spot `XAU/USD` candles and the current `/price` quote; without it those spot requests report unavailable
 - `SMC_CREDIT` — printed credit banner (default: hidden)
 
 ## Not wired to persistence

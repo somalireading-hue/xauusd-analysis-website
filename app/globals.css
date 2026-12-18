@@ -102,7 +102,7 @@ body {
 
 .ops-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 18px;
   flex-wrap: wrap;
@@ -151,10 +151,26 @@ body {
 
 .header-cluster {
   display: flex;
-  align-items: center;
+  flex: 1;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
+
+.header-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 1 470px;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: 470px;
+}
+
+.header-controls .run-scan { flex-basis: 100%; justify-content: flex-end; }
+.header-controls .run-scan-note { display: none; }
 
 /* live spot ticker */
 .spot-ticker {
@@ -185,6 +201,7 @@ body {
   letter-spacing: 0.22em;
   color: #64748b;
   font-family: var(--font-mono);
+  white-space: nowrap;
 }
 
 .spot-price {
@@ -204,6 +221,107 @@ body {
 .spot-ticker[data-flash="down"] .spot-price { animation: flashDown 1.2s ease-out; }
 
 .spot-sync { font-size: 9.5px; color: #5b6b82; font-family: var(--font-mono); letter-spacing: 0.08em; }
+
+/* Current-only spot/futures quotes, directly below the existing XAU/USD ticker. */
+.price-cluster {
+  display: flex;
+  flex: 0 1 390px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.current-quotes { width: 390px; max-width: 100%; min-width: 0; }
+
+.current-quotes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: #64748b;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  line-height: 1.3;
+}
+
+.current-quotes-head span:last-child { color: #475569; font-size: 7px; text-align: right; }
+.current-quotes-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+
+.current-quote {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #1e293b;
+  border-radius: 9px;
+  background: rgba(9, 13, 22, 0.9);
+}
+
+.current-quote-futures { border-color: rgba(245, 197, 66, 0.28); }
+
+.current-quote-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: #64748b;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.current-quote-top span:last-child { color: #94a3b8; }
+.current-quote-futures .current-quote-top span:first-child { color: #f5c542; }
+
+.current-quote-value {
+  margin-top: 3px;
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.current-quote.is-unavailable .current-quote-value { color: #64748b; font-size: 11px; letter-spacing: 0.04em; }
+
+.current-quote-provider {
+  overflow: hidden;
+  color: #8fa0b8;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.current-quote-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  margin-top: 3px;
+  color: #7ef0c0;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+}
+
+.current-quote-futures .current-quote-status { color: #f5c542; }
+.current-quote.is-unavailable .current-quote-status { color: #ff8fa3; }
+
+.current-quote-time {
+  margin-top: 3px;
+  color: #5b6b82;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 
 /* feed badge */
 .feed-badge {
@@ -1185,6 +1303,12 @@ body {
   line-height: 1.5;
 }
 
+@media (max-width: 1100px) and (min-width: 721px) {
+  .header-cluster { flex-wrap: wrap; justify-content: flex-start; }
+  .header-controls { flex-basis: 100%; max-width: 100%; justify-content: flex-start; }
+  .header-controls .run-scan { justify-content: flex-start; }
+}
+
 @media (max-width: 900px) {
   .risk-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .risk-atr { font-size: 22px; }
@@ -1238,7 +1362,19 @@ body {
   .brand h1 { font-size: 12.5px; letter-spacing: 0.08em; }
   .brand p { display: none; }
 
-  .header-cluster { gap: 7px 10px; width: 100%; }
+  .header-cluster { flex: initial; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 7px 10px; width: 100%; }
+  .header-controls { display: contents; }
+  .price-cluster { flex: none; order: 0; align-items: stretch; width: 100%; }
+  .current-quotes { width: 100%; }
+  .current-quotes-head { font-size: 7.5px; }
+  .current-quotes-head span:last-child { display: none; }
+  .current-quote { padding: 7px 8px; }
+  .current-quote-top { font-size: 7px; letter-spacing: 0.06em; }
+  .current-quote-value { font-size: 16px; }
+  .current-quote.is-unavailable .current-quote-value { font-size: 10px; }
+  .current-quote-provider { font-size: 8px; }
+  .current-quote-status { font-size: 7px; }
+  .current-quote-time { font-size: 6.8px; }
   .feed-badge { padding: 6px 11px; }
   .interval-toggle a { padding: 7px 12px; font-size: 11px; }
   .spot-ticker {
@@ -1250,7 +1386,7 @@ body {
     padding: 8px 12px;
     border-radius: 10px;
   }
-  .spot-label { order: 0; font-size: 8px; }
+  .spot-label { order: 0; font-size: 7px; }
   .spot-price { order: 1; font-size: 18px; }
   .spot-delta { order: 2; }
   .spot-sync { order: 3; display: none; }

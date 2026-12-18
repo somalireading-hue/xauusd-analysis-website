@@ -24,9 +24,11 @@ import {
   RiskMap,
 } from "@/app/components/panels"
 import SpotTicker from "@/app/components/SpotTicker"
+import CurrentQuotes from "@/app/components/CurrentQuotes"
 import SignalLog from "@/app/components/SignalLog"
 import RefreshButton from "@/app/components/RefreshButton"
 import { getDashboardData } from "@/lib/fetch"
+import { getCurrentQuotes } from "@/lib/quotes"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
@@ -341,7 +343,10 @@ export default async function Page({
   const { interval: rawInterval } = await searchParams
   const interval = rawInterval === "4h" ? "4h" : "1h"
 
-  const data = await getDashboardData(interval)
+  const [data, currentQuotes] = await Promise.all([
+    getDashboardData(interval),
+    getCurrentQuotes(),
+  ])
 
   const summary = summarize(data)
   const rsi = rsiOfLast(data)
@@ -353,7 +358,7 @@ export default async function Page({
   const chartData = tailBars(valid.map(toChartCandle).filter((c) => c.time > 0), MAX_BARS)
   const lastTime = latestChartTime(chartData)
 
-  // spot ticker
+  // Existing chart ticker: cached candle values, distinct from current quotes below.
   const lastCandle = valid[valid.length - 1]
   const prevCandle = valid[valid.length - 2]
   const spot = lastCandle ? lastCandle.close : null
@@ -412,14 +417,19 @@ export default async function Page({
           </div>
         </div>
         <div className="header-cluster">
-          <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
-          <FeedBadge data={data} />
-          <ScanMeta data={data} />
-          <nav className="interval-toggle" aria-label="Timeframe">
-            <a href="/?interval=1h" className={interval === "1h" ? "active" : ""}>1H</a>
-            <a href="/?interval=4h" className={interval === "4h" ? "active" : ""}>4H</a>
-          </nav>
-          <RefreshButton interval={interval} />
+          <div className="price-cluster">
+            <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
+            <CurrentQuotes initialData={currentQuotes} />
+          </div>
+          <div className="header-controls">
+            <FeedBadge data={data} />
+            <ScanMeta data={data} />
+            <nav className="interval-toggle" aria-label="Timeframe">
+              <a href="/?interval=1h" className={interval === "1h" ? "active" : ""}>1H</a>
+              <a href="/?interval=4h" className={interval === "4h" ? "active" : ""}>4H</a>
+            </nav>
+            <RefreshButton interval={interval} />
+          </div>
         </div>
       </header>
 

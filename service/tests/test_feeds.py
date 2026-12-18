@@ -144,6 +144,131 @@ def test_twelvedata_allows_current_bar_within_clock_skew(monkeypatch):
     assert result["time"].iloc[0].isoformat() == "2026-12-18T17:53:00+00:00"
 
 
+def test_spot_current_price_uses_price_endpoint_without_history(monkeypatch):
+    monkeypatch.setenv("TWELVE_DATA_API_KEY", "test-key")
+    captured = {}
+
+    def fake_get(url, params, timeout):
+        captured.update(url=url, params=params, timeout=timeout)
+        return _Response({"symbol": "XAU/USD", "price": "3658.12"})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    result = feeds.fetch_spot_price()
+
+    assert result["price"] == 3658.12
+    assert result["kind"] == "spot" and result["symbol"] == "XAU/USD"
+    assert result["quotedAt"] is None  # /price does not supply a tick timestamp.
+    assert captured["url"] == "https://api.twelvedata.com/price"
+    assert captured["params"] == {"symbol": "XAU/USD", "apikey": "test-key"}
+    assert captured["timeout"] == 12
+    assert "candles" not in result and "previousClose" not in result
+
+
+def test_spot_current_price_is_env_gated_and_never_uses_candles(monkeypatch):
+    monkeypatch.delenv("TWELVE_DATA_API_KEY", raising=False)
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("network called")))
+    missing = feeds.fetch_spot_price()
+    assert missing["price"] is None
+    assert "API key" in missing["error"]
+
+    monkeypatch.setenv("TWELVE_DATA_API_KEY", "test-key")
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: _Response({"values": [_value("2026-01-01", 100)]}))
+    unavailable = feeds.fetch_spot_price()
+    assert unavailable["price"] is None
+    assert unavailable["symbol"] == "XAU/USD"
+
+
+def test_futures_current_price_uses_one_second_metadata_window_and_ignores_history(monkeypatch):
+    market_time = int(pd.Timestamp("2026-12-18T18:00:00Z").timestamp())
+    now = market_time + 60
+    captured = {}
+    meta = {
+        "symbol": "GC=F",
+        "instrumentType": "FUTURE",
+        "isCMEFuture": True,
+        "exchangeName": "CMX",
+        "fullExchangeName": "COMEX",
+        "shortName": "Gold Feb 27",
+        "currency": "USD",
+        "regularMarketPrice": 3660.5,
+        "regularMarketTime": market_time,
+        "chartPreviousClose": 1.0,
+        "previousClose": 1.0,
+    }
+
+    def fake_get(url, params, headers, timeout):
+        captured.update(url=url, params=params, headers=headers, timeout=timeout)
+        return _Response({"chart": {"result": [{
+            "meta": meta,
+            # Even if a provider includes arrays, none may become the quote.
+            "timestamp": [market_time - 86400],
+            "indicators": {"quote": [{"close": [1.0]}]},
+        }], "error": None}})
+
+    monkeypatch.setattr(feeds, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(requests, "get", fake_get)
+    result = feeds.fetch_futures_price()
+
+    assert captured["url"] == "https://query1.finance.yahoo.com/v8/finance/chart/GC=F"
+    assert captured["params"] == {
+        "period1": now, "period2": now + 1, "interval": "1m", "includePrePost": "false",
+    }
+    assert "range" not in captured["params"]
+    assert captured["timeout"] == 12
+    assert result["price"] == 3660.5
+    assert result["kind"] == "futures" and result["symbol"] == "GC=F"
+    assert result["contract"] == "Gold Feb 27"
+    assert result["quotedAt"] == "2026-12-18T18:00:00Z"
+    assert result["marketState"] is None and result["delayMinutes"] is None
+    assert "previousClose" not in result and "candles" not in result
+
+
+def test_futures_current_price_rejects_wrong_identity_and_missing_quote(monkeypatch):
+    base = {
+        "symbol": "GC=F", "instrumentType": "FUTURE", "isCMEFuture": True,
+        "exchangeName": "CMX", "fullExchangeName": "COMEX", "shortName": "Gold Feb 27",
+        "currency": "USD", "regularMarketPrice": 3660.5,
+        "regularMarketTime": int(pd.Timestamp("2026-12-18T18:00:00Z").timestamp()),
+    }
+    missing_price = {key: value for key, value in base.items() if key != "regularMarketPrice"}
+    infos = [
+        {**base, "instrumentType": "ETF"},
+        {**base, "symbol": "XAU/USD"},
+        {**base, "isCMEFuture": False},
+        {**base, "shortName": "Silver"},
+        {**base, "regularMarketTime": None},
+        missing_price,
+    ]
+    for info in infos:
+        monkeypatch.setattr(
+            requests, "get",
+            lambda *args, **kwargs: _Response({"chart": {"result": [{"meta": info}], "error": None}}),
+        )
+        result = feeds.fetch_futures_price()
+        assert result["price"] is None
+        assert result["symbol"] == "GC=F"
+        assert result["provider"] == "Yahoo Finance"
+
+
+def test_current_quotes_isolates_one_provider_failure(monkeypatch):
+    monkeypatch.setattr(feeds, "fetch_spot_price", lambda symbol: {
+        "kind": "spot", "symbol": symbol, "price": 3658.12, "provider": "Twelve Data",
+    })
+    monkeypatch.setattr(feeds, "fetch_futures_price", lambda symbol: {
+        "kind": "futures", "symbol": symbol, "price": None, "provider": "Yahoo Finance",
+        "error": "unavailable",
+    })
+
+    result = feeds.fetch_current_quotes()
+
+    assert result["ok"] is False
+    assert [(quote["kind"], quote["symbol"]) for quote in result["quotes"]] == [
+        ("spot", "XAU/USD"), ("futures", "GC=F"),
+    ]
+    assert result["quotes"][0]["price"] == 3658.12
+    assert result["quotes"][1]["price"] is None
+
+
 def test_yfinance_also_rejects_future_bar_open(monkeypatch):
     future = pd.Timestamp("2026-12-19T04:00:00Z")
     frame = pd.DataFrame(

@@ -15,6 +15,7 @@
 import { FUTURES_SYMBOL, SPOT_SYMBOL, isSpotSource } from "./feed.ts"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation.ts"
 import { parseTimestamp } from "./indicators.ts"
+import { getPythonServiceHeaders, getPythonServiceUrl } from "./service.ts"
 
 export const SYMBOL = FUTURES_SYMBOL
 export const INTERVALS = ["1h", "4h"] as const
@@ -68,9 +69,7 @@ async function insertRows(supabase: any, table: string, rows: any[]) {
 
 export async function runInterval(supabase: any, interval: string, force = false): Promise<RunResult> {
   const started = Date.now()
-  const PYTHON_SERVICE_URL = process.env.VERCEL_ENV === "preview"
-    ? process.env.PYTHON_SERVICE_URL_PREVIEW ?? process.env.PYTHON_SERVICE_URL
-    : process.env.PYTHON_SERVICE_URL
+  const PYTHON_SERVICE_URL = getPythonServiceUrl()
   try {
     // Rate-limit only cache rows whose storage identity agrees with their
     // source. Legacy GC=F + spot rows are deliberately not considered fresh.
@@ -111,14 +110,11 @@ export async function runInterval(supabase: any, interval: string, force = false
       return { interval, status: "error", error: "PYTHON_SERVICE_URL is not set" }
     }
 
-    const bypass = process.env.SERVICE_BYPASS_SECRET
     const resp = await fetch(`${PYTHON_SERVICE_URL}/api/analyze`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        // Vercel Deployment Protection bypass for automation (see
-        // Project Settings > Deployment Protection > Protection Bypass for Automation).
-        ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
+        ...getPythonServiceHeaders(),
       },
       body: JSON.stringify({ symbol: SYMBOL, interval, period: "1mo", source: "futures", swing_length: 5 }),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
