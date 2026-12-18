@@ -10,11 +10,20 @@ export const maxDuration = 60
  * from the dashboard button.
  *
  * Not authenticated by design (the button uses the same fail-soft machinery;
- * the 30-minute cache guard makes over-triggering a cheap no-op and the scan
- * only reads from the public service + writes market data to the cache).
- * The full scanner's only secret-bearing route remains the cron.
+ * the explicit user press bypasses the 30-min cron guard, subject to a short
+ * cooldown, and the scan only reads from the public service + writes market
+ * data to the cache). The full scanner's only secret-bearing route remains
+ * the cron.
  */
-export async function POST() {
+export async function POST(req: Request) {
+  let force = false
+  try {
+    const body = await req.json().catch(() => null)
+    force = Boolean(body?.force)
+  } catch {
+    force = false
+  }
+
   const supabase = getServiceClient()
   if (!supabase) {
     return NextResponse.json(
@@ -23,7 +32,7 @@ export async function POST() {
     )
   }
 
-  const results = await runScan(supabase)
+  const results = await runScan(supabase, { force })
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },

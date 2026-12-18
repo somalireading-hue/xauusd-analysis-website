@@ -294,6 +294,7 @@ body {
 .run-scan button:disabled { opacity: 0.55; cursor: wait; }
 
 .run-scan-ok { font-family: var(--font-mono); font-size: 11px; color: #34f5c5; letter-spacing: 0.06em; }
+.run-scan-skip { font-family: var(--font-mono); font-size: 11px; color: #f5c542; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
 .run-scan-error { font-family: var(--font-mono); font-size: 11px; color: #ff5f7e; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-scan-note { font-size: 9.5px; color: #5b6b82; font-family: var(--font-mono); letter-spacing: 0.05em; }
 
@@ -1187,17 +1188,21 @@ body {
   .ops-header {
     flex-direction: column;
     align-items: stretch;
-    gap: 10px;
-    padding: 12px;
+    gap: 9px;
+    padding: 11px;
     border-radius: 12px;
-    top: 6px;
+    /* static — never floats over the panes on mobile */
+    position: static;
+    top: auto;
   }
   .brand { gap: 8px; }
   .brand-mark { width: 10px; height: 10px; }
-  .brand h1 { font-size: 13px; letter-spacing: 0.08em; }
+  .brand h1 { font-size: 12.5px; letter-spacing: 0.08em; }
   .brand p { display: none; }
 
-  .header-cluster { gap: 8px 10px; width: 100%; }
+  .header-cluster { gap: 7px 10px; width: 100%; }
+  .feed-badge { padding: 6px 11px; }
+  .interval-toggle a { padding: 7px 12px; font-size: 11px; }
   .spot-ticker {
     order: 0;
     flex-direction: row;
@@ -1215,12 +1220,18 @@ body {
   .feed-badge { order: 1; font-size: 10px; }
   .interval-toggle { order: 2; margin-left: auto; }
   .run-scan { order: 3; width: 100%; gap: 8px; }
-  .run-scan button { flex: 1; width: 100%; padding: 9px 14px; font-size: 13px; border-radius: 9px; }
+  .run-scan button { flex: 1; width: 100%; padding: 10px 14px; font-size: 13px; border-radius: 9px; }
   .run-scan-note { display: none; }
-  .run-scan-ok, .run-scan-error { font-size: 10px; }
+  .run-scan-ok, .run-scan-skip, .run-scan-error { font-size: 10px; white-space: normal; }
 
   .pane-grid { gap: 12px; }
   .pane { border-radius: 12px; }
+  .micro-panel, .contour-stats, .mtf-trend, .confluence-table {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: #070a11;
+  }
+  .micro-panel { background: #120a26; }
   .pane-head { padding: 10px 12px; min-height: 40px; gap: 8px; }
   .pane-tag { font-size: 8.5px; padding: 3px 6px; }
   .pane-title { font-size: 11.5px; letter-spacing: 0.06em; white-space: normal; }

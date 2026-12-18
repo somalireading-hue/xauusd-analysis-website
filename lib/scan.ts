@@ -19,6 +19,7 @@ export const INTERVALS = ["1h", "4h"] as const
 // is one timeout plus writes — comfortably inside the 60s function cap.
 const FETCH_TIMEOUT_MS = 45_000
 const CACHE_GUARD_MS = 30 * 60 * 1000 // don't re-fetch if a fetch happened in last 30 min
+const FORCE_COOLDOWN_MS = 20 * 1000 // dashboard button bypasses the 30-min guard but still honors a short cooldown
 
 interface ServicePayload {
   ok: boolean
@@ -46,6 +47,7 @@ export interface RunResult {
   rows?: number
   source?: string
   error?: string
+  note?: string
 }
 
 async function deleteInterval(supabase: any, table: string, interval: string) {
@@ -58,7 +60,7 @@ async function insertRows(supabase: any, table: string, rows: any[]) {
   return { inserted: error ? 0 : rows.length, error: error?.message ?? null }
 }
 
-async function runInterval(supabase: any, interval: string): Promise<RunResult> {
+async function runInterval(supabase: any, interval: string, force = false): Promise<RunResult> {
   const started = Date.now()
   const PYTHON_SERVICE_URL = process.env.PYTHON_SERVICE_URL
   try {
@@ -72,8 +74,13 @@ async function runInterval(supabase: any, interval: string): Promise<RunResult> 
 
     if (cache?.last_fetched_at) {
       const ageMs = Date.now() - new Date(cache.last_fetched_at).getTime()
-      if (ageMs < CACHE_GUARD_MS && (cache.rows ?? 0) > 0) {
-        return { interval, status: "skipped", rows: cache.rows, source: cache.source }
+      if (!force && ageMs < CACHE_GUARD_MS && (cache.rows ?? 0) > 0) {
+        const mins = Math.max(1, Math.round(ageMs / 60000))
+        return { interval, status: "skipped", rows: cache.rows, source: cache.source, note: `fresh — last scan ${mins} min ago` }
+      }
+      if (force && ageMs < FORCE_COOLDOWN_MS && (cache.rows ?? 0) > 0) {
+        const secs = Math.max(1, Math.round(ageMs / 1000))
+        return { interval, status: "skipped", rows: cache.rows, source: cache.source, note: `cooldown — last scan ${secs}s ago` }
       }
     }
 
@@ -233,10 +240,16 @@ async function runInterval(supabase: any, interval: string): Promise<RunResult> 
   }
 }
 
-export async function runScan(supabase: any): Promise<RunResult[]> {
+export interface RunOptions {
+  /** Explicit user-triggered refresh (dashboard "Run scan" button).
+   *  Bypasses the 30-min cron guard, but still honor a short cooldown. */
+  force?: boolean
+}
+
+export async function runScan(supabase: any, options: RunOptions = {}): Promise<RunResult[]> {
   // Run the two intervals in parallel — one failed/slow interval no longer
   // pushes the other past the function timeout.
-  return Promise.all(INTERVALS.map((interval) => runInterval(supabase, interval)))
+  return Promise.all(INTERVALS.map((interval) => runInterval(supabase, interval, options.force ?? false)))
 }
 
 export function scanSummary(results: RunResult[]) {
