@@ -39,7 +39,12 @@ and the browser without burning API credits.
 ```
 
 - **Dashboard** — server-rendered `app/page.tsx`, institutional dark-mode (`#0b0e14`
-  obsidian, slate `#1e293b` borders, JetBrains Mono / Fira Code), four panels:
+  obsidian, slate `#1e293b` borders, JetBrains Mono / Fira Code), a dedicated
+  10 AM Power of 3 trade map plus four SMC panels:
+  **PO3 Trade Map** (full width): configurable timezone/session open/entry hour,
+  bias and accumulation candle counts, 1H candles, O/A/M/D markers, accumulation
+  boxes, open-low-high / open-high-low paths, marked LONG/SHORT entries, stops,
+  range targets, latest-session state and a historical session table.
   **HMS** (top-left): candlesticks + translucent order-block/FVG zones + dashed
   BOS/CHoCH level lines with labels + floating glassmorphic MICROSTRUCTURE HUD
   (Flow / Struct / Wave / Liquid / Diverg + RSI).
@@ -106,6 +111,8 @@ auto-deployments (preview). The production deployment is triggered explicitly
 ```bash
 npm install
 npm run dev        # dashboard (needs SUPABASE_URL + anon key in .env.local)
+npm test           # PO3 engine + synthetic nonempty panel render (8 tests)
+npm run typecheck
 npm run build      # production build
 pytest service/tests -q   # Python service tests
 ```
@@ -121,10 +128,43 @@ scan_runs, cache_meta (+ indexes, RLS read-only for `anon`, service-role-only
 writes). Migration `20261218000002_scan_runs_indicator_columns.sql` adds the
 momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 
-## What the dashboard shows (the 4 indicators)
+## 10 AM Power of 3 rules
+
+The PO3 panel is computed from cached **1H candles** (`lib/powerOf3.ts`), even
+when the original SMC panels are set to 4H. It needs no additional database
+table or service payload. Defaults are **00:00 → 10:00 UTC**; the form also
+supports New York, Nairobi and London time, a different same-day open/entry
+hour, 1–8 bias candles and 3–10 accumulation candles.
+
+1. **Bias / expected path** — the close of the last completed opening-drive
+   candle is compared with the session open. Above = bullish (`Open → Low →
+   High`); below = bearish (`Open → High → Low`); exactly equal = no trade.
+2. **Accumulation (A)** — a rolling range proxy: the configured number of
+   preceding candles must have overlapping bodies, limited net directional
+   travel, and a total range no greater than **2.5 × ATR(14)**. This is a
+   transparent consolidation heuristic, not proof of institutional activity.
+3. **Manipulation (M)** — bullish price must sweep below both the accumulation
+   low and session open, then close back above the accumulation low with a
+   bullish rejection candle. Bearish is the exact reverse above the range/open.
+   A sweep without reclaim is **not** a trade.
+4. **Entry** — after the reclaim candle closes, entry is marked at the next
+   available candle open, never before the configured entry hour. If the setup
+   is already known before 10:00, the marker is the 10:00 candle open. If price
+   trades through the sweep-based stop before entry, the setup is invalidated.
+5. **Distribution (D)** — separately confirmed by a completed candle closing
+   beyond the opposite accumulation boundary. It never retroactively changes an
+   entry. Stop = manipulation extreme ± **0.10 × ATR**; the displayed target is
+   the opposite accumulation boundary when it is still in the trade direction.
+
+The engine excludes forming candles from bias/A/M/D confirmation and uses only
+information available at each signal. Chart markers are historical rule output,
+not live orders, guaranteed setups or a claim of profitability.
+
+## What the dashboard shows
 
 | Panel | Source | What it renders |
 |---|---|---|
+| **10 AM Power of 3** | cached 1H candles + configurable pure-TS engine | O/A/M/D markers, accumulation zones, OLHC/OHLC paths, entry/stop/target levels and session audit table |
 | **HMS** Holographic Microstructure | swings + BOS/CHOCH + OB + FVG | candles with structure markers, order-block/FVG price lines, floating summary (Flow / Struct / Wave / Liquid / Diverg) |
 | **Liq Contour Map** | liquidity zones + swing-high/low clusters | PDH/PDL/EQH-EQL price lines, liquidity-zone lines (swept vs unswept), sweep markers |
 | **Market Waves Pro** | wave_swings + RSI + momentum | wave-swing markers (exhaustion flagged), Wave / Momentum / RSI / Exhaustion status card |
@@ -132,6 +172,12 @@ momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 
 ## Honest status / limitations
 
+- **PO3 checks on this branch**: `npm test` (8/8: bullish, bearish mirror,
+  failed reclaim, no-future-leak, New York timezone, partial cache, settings
+  validation and synthetic nonempty panel render), `npm run typecheck`,
+  `npm run build`, and HTTP 200 checks for empty data, timeframe switching and
+  invalid settings. Live Supabase candles and browser canvas rendering still
+  need verification in the configured deployment.
 - **Verified here**: production build (Next.js), the service engine (pytest, 6/6
   against synthetic OHLCV), dashboard render (HTTP 200, all four panels, graceful
   no-config state), Vercel projects created (dashboard + Python service, production
