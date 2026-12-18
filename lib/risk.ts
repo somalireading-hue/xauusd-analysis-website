@@ -43,10 +43,12 @@ export interface RiskPlan {
 
 const STOP_ATRS = 1.5
 
-/** Most recent actionable verdict from the signal table, else structure, else neutral. */
+/** Most recent actionable verdict from the signal table, else structure, else neutral.
+ *  Accepts SCAN / SWEEP / SIGNAL rows — the scanner stores the same verdict
+ *  (with direction) on each row, and full 3/3 confluence rows may not exist. */
 function biasOf(data: DashboardData): RiskBias {
   const latestSignal = data.signals.find(
-    (s) => s.type === "SIGNAL" && (s.direction === "bullish" || s.direction === "bearish"),
+    (s) => (s.direction === "bullish" || s.direction === "bearish"),
   )
   if (latestSignal) return latestSignal.direction === "bearish" ? "BEARISH" : "BULLISH"
   const lastBos = data.bos[0]
