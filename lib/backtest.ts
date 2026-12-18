@@ -12,7 +12,8 @@ import {
   TARGET_R,
   strategyById,
 } from "./strategies"
-import { validateCachedCandles } from "./candle-quality"
+import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
+import { FUTURES_SOURCE, readFuturesCandles } from "./candle-store"
 
 const SYMBOL = "GC=F"
 const BACKTEST_COOLDOWN_SECONDS = 60
@@ -352,24 +353,19 @@ export async function runStrategyBacktest(
   }
 
   try {
-    const { data, error } = await supabase
-      .from("candles")
-      .select("time, open, high, low, close, volume")
-      .eq("symbol", SYMBOL)
-      .eq("interval", interval)
-      .order("time", { ascending: false })
-      .limit(500)
-    if (error) return fail({ ok: false, status: 500, error: error.message })
-
-    const quality = validateCachedCandles((data as CandleRow[]) ?? [], SYMBOL, interval)
+    const cached = await readFuturesCandles(supabase, SYMBOL, interval)
+    if (cached.error || !cached.quality) {
+      return fail({ ok: false, status: 500, error: cached.error ?? "Cached history could not be validated" })
+    }
+    const quality = cached.quality
     if (quality.invalid || quality.duplicates || quality.excludedFuture) {
       return fail({
         ok: false,
         status: 422,
-        error: `Cached history failed validation (${quality.invalid} invalid, ${quality.duplicates} duplicate, ${quality.excludedFuture} future); run an authorized scan to clean the cache. No backtest was saved`,
+        error: `Cached history failed validation (${quality.invalid} invalid/non-futures, ${quality.duplicates} duplicate, ${quality.excludedFuture} future); run an authorized scan to clean the cache. No backtest was saved`,
       })
     }
-    const candles = quality.candles
+    const candles = cached.candles
     if (candles.length < 62) {
       return fail({
         ok: false,
@@ -416,7 +412,10 @@ export async function runStrategyBacktest(
     }
     const responseError = responseQualityError(payload, interval)
     if (responseError) return fail({ ok: false, status: 502, error: `${responseError}; no backtest was saved` })
-    const returnedQuality = validateCachedCandles(payload.candles ?? [], SYMBOL, interval)
+    if (!Array.isArray(payload.candles) || !hasCompatibleCandleSources(payload.candles, FUTURES_SOURCE)) {
+      return fail({ ok: false, status: 502, error: "Backtest service returned missing or non-futures candle rows; no backtest was saved" })
+    }
+    const returnedQuality = validateCachedCandles(payload.candles, SYMBOL, interval)
     if (returnedQuality.invalid || returnedQuality.duplicates || returnedQuality.excludedFuture ||
         returnedQuality.excludedIncomplete || !sameCandleWindow(returnedQuality.candles, candles)) {
       return fail({ ok: false, status: 502, error: "Backtest service changed or invalidated the requested candle window; no backtest was saved" })

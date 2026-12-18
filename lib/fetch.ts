@@ -1,10 +1,9 @@
 import { getAnonClient } from "./supabase"
-import { validateCachedCandles } from "./candle-quality"
+import { readFuturesCandles } from "./candle-store"
 import { STRATEGIES } from "./strategies"
 import type {
   DashboardData,
   ScanRunRow,
-  CandleRow,
   SwingRow,
   BosRow,
   OrderBlockRow,
@@ -103,7 +102,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
     paperRes,
     paperAccountsRes,
   ] = await Promise.all([
-    query<CandleRow>(supabase, "candles", interval, 500, "*"),
+    readFuturesCandles(supabase, SYMBOL, interval),
     query<SwingRow>(supabase, "smc_swings", interval, 50, "*"),
     query<BosRow>(supabase, "bos_choch_events", interval, 20, "*"),
     query<OrderBlockRow>(supabase, "order_blocks", interval, 20, "*"),
@@ -149,13 +148,13 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
       .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),
   ])
 
-  const quality = validateCachedCandles(candlesRes.rows, SYMBOL, interval)
+  const quality = candlesRes.quality
   const qualityErrors: string[] = []
-  if (quality.invalid) qualityErrors.push(`${quality.invalid} invalid candle rows`)
-  if (quality.duplicates) qualityErrors.push(`${quality.duplicates} duplicate candle timestamps`)
-  if (quality.excludedFuture) qualityErrors.push(`${quality.excludedFuture} future-opening candles`)
-  // quality.candles is already ascending and contains only fully elapsed bars.
-  const candles = quality.candles
+  if (quality?.invalid) qualityErrors.push(`${quality.invalid} invalid/non-futures candle rows`)
+  if (quality?.duplicates) qualityErrors.push(`${quality.duplicates} duplicate candle timestamps`)
+  if (quality?.excludedFuture) qualityErrors.push(`${quality.excludedFuture} future-opening candles`)
+  // The shared reader returns ascending, fully elapsed, futures-only bars.
+  const candles = candlesRes.candles
 
   let scan: ScanRunRow | null = null
   let runError: string | null = null
@@ -163,6 +162,9 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
   else {
     const rows = (runsRes.data as ScanRunRow[]) ?? []
     scan = rows.length ? rows[0] : null
+    if (scan && scan.source !== "futures") {
+      runError = `Latest scan source ${String(scan.source)} is not futures; its setups cannot authorize a plan`
+    }
   }
   const latestBacktests = selectLatestBacktestRun((backtestsRes.data as StrategyBacktestRow[]) ?? [])
 

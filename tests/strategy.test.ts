@@ -6,6 +6,7 @@ import backtestFixtureJson from "./fixtures/backtest-accounts.json"
 import { authorizeStrategyAdmin } from "../lib/admin-auth"
 import { accountError, runStrategyBacktest } from "../lib/backtest"
 import { validateCachedCandles } from "../lib/candle-quality"
+import { readFuturesCandles } from "../lib/candle-store"
 import { selectLatestBacktestRun } from "../lib/fetch"
 import { currentAtr, emaOf, toSeconds } from "../lib/indicators"
 import { activatePaperPosition, evaluatePaperBar, syncPaperPositions } from "../lib/paper"
@@ -98,7 +99,7 @@ function defaultSetup(data: DashboardData): StrategySetup {
 }
 
 function candle(time: string, open = 100, high = 101, low = 99, close = 100.5): CandleRow {
-  return { symbol: "GC=F", interval: "1h", time, open, high, low, close, volume: 1000 }
+  return { symbol: "GC=F", interval: "1h", time, open, high, low, close, volume: 1000, source: "futures" }
 }
 
 function pendingPosition(overrides: Partial<PaperPositionRow> = {}): PaperPositionRow {
@@ -145,14 +146,58 @@ test("candle validation separates forming, future, invalid and duplicate rows", 
   const forming = candle("2026-01-01T02:00:00.000Z")
   const future = candle("2026-01-01T04:00:00.000Z")
   const invalid = candle("2026-01-01T01:30:00.000Z", 100, 99, 101, 100)
-  const report = validateCachedCandles([second, forming, future, first, invalid, second], "GC=F", "1h", now)
+  const report = validateCachedCandles(
+    [second, forming, future, first, invalid, { ...second, close: 101.75 }],
+    "GC=F",
+    "1h",
+    now,
+  )
   assert.equal(report.excludedIncomplete, 1)
   assert.equal(report.excludedFuture, 1)
   assert.equal(report.invalid, 1)
   assert.equal(report.duplicates, 1)
-  assert.deepEqual(report.candles.map((row) => row.time), [first.time, second.time])
+  assert.deepEqual(report.candles.map((row) => row.time), [first.time])
   assert.equal(toSeconds("2026-01-01T00:00:00"), Date.parse("2026-01-01T00:00:00Z") / 1000)
   assert.equal(toSeconds("2026-01-01T05:30:00+05:30"), Date.parse("2026-01-01T00:00:00Z") / 1000)
+  const sourceReport = validateCachedCandles([
+    { ...first, source: "spot" },
+    { ...second, source: "futures" },
+    { ...candle("2026-01-01T00:30:00.000Z"), source: undefined },
+  ], "GC=F", "1h", now, "futures")
+  assert.equal(sourceReport.invalid, 2)
+  assert.deepEqual(sourceReport.candles.map((row) => row.source), ["futures"])
+  const spotFirst = { ...first, source: "spot", close: 100.75 }
+  for (const rows of [[spotFirst, first], [first, spotFirst]]) {
+    const mixed = validateCachedCandles(rows, "GC=F", "1h", now, "futures")
+    assert.equal(mixed.invalid, 1)
+    assert.equal(mixed.duplicates, 0)
+    assert.deepEqual(mixed.candles.map((row) => row.close), [first.close])
+  }
+})
+
+test("the persistence reader filters futures and revalidates mixed sources and duplicates", async () => {
+  const now = Date.parse("2026-01-01T02:30:00.000Z")
+  const first = candle("2026-01-01T00:00:00.000Z")
+  const second = candle("2026-01-01T01:00:00.000Z", 101, 102, 100, 101.5)
+  const rows = [
+    { ...first, source: "spot", close: 100.75 },
+    first,
+    second,
+    { ...second, close: 101.75 },
+  ]
+  const filters: Array<[string, unknown]> = []
+  const supabase = {
+    from(table: string) {
+      assert.equal(table, "candles")
+      return candleQuery(rows, (column, value) => filters.push([column, value]))
+    },
+  }
+  const result = await readFuturesCandles(supabase, "GC=F", "1h", now)
+  assert.equal(result.error, null)
+  assert.ok(filters.some(([column, value]) => column === "source" && value === "futures"))
+  assert.equal(result.quality?.invalid, 1)
+  assert.equal(result.quality?.duplicates, 1)
+  assert.deepEqual(result.candles.map((row) => row.time), [first.time])
 })
 
 test("browser EMA, RSI and ATR match the independent Python fixture", () => {
@@ -236,6 +281,18 @@ test("tampering, missing identity, conflicts and data errors fail closed", () =>
   const qualityError = cloneFixture()
   qualityError.error = "Candle quality: future-opening candles"
   assert.equal(currentStrategySetup(qualityError, DEFAULT_STRATEGY_ID, NOW)?.valid, false)
+
+  const spotScan = cloneFixture()
+  spotScan.scan!.source = "spot"
+  assert.equal(currentStrategySetup(spotScan, DEFAULT_STRATEGY_ID, NOW)?.valid, false)
+  assert.match(currentStrategySetup(spotScan, DEFAULT_STRATEGY_ID, NOW)?.reason ?? "", /futures snapshot/i)
+  assert.equal(computeRiskPlan(spotScan, NOW)?.valid, false)
+
+  const spotCandle = cloneFixture()
+  spotCandle.candles[0].source = "spot"
+  assert.equal(currentStrategySetup(spotCandle, DEFAULT_STRATEGY_ID, NOW)?.valid, false)
+  assert.match(currentStrategySetup(spotCandle, DEFAULT_STRATEGY_ID, NOW)?.reason ?? "", /non-futures source/i)
+  assert.equal(computeRiskPlan(spotCandle, NOW)?.valid, false)
 })
 
 test("incomplete or mismatched nine-account snapshots cannot authorize a plan", () => {
@@ -244,6 +301,16 @@ test("incomplete or mismatched nine-account snapshots cannot authorize a plan", 
   assert.equal(currentStrategySetup(incomplete)?.valid, false)
   assert.match(currentStrategySetup(incomplete)?.reason ?? "", /nine distinct/i)
   assert.equal(computeRiskPlan(incomplete)?.valid, false)
+
+  const missingDefault = cloneFixture()
+  missingDefault.scan!.strategy_setups = missingDefault.scan!.strategy_setups!
+    .filter((setup) => setup.strategy_id !== DEFAULT_STRATEGY_ID)
+  const missingDefaultResult = currentStrategySetup(missingDefault, DEFAULT_STRATEGY_ID, NOW)
+  assert.equal(missingDefaultResult?.valid, false)
+  assert.match(missingDefaultResult?.reason ?? "", /default strategy setup is missing/i)
+  const missingDefaultPlan = computeRiskPlan(missingDefault, NOW)
+  assert.equal(missingDefaultPlan?.valid, false)
+  assert.equal(missingDefaultPlan?.entry, null)
 
   const duplicate = cloneFixture()
   duplicate.scan!.strategy_setups![0] = { ...duplicate.scan!.strategy_setups![1] }
@@ -283,6 +350,9 @@ test("scanner enforces feed, interval, setup identity, and event time", () => {
   const wrongFeed = scanServicePayload("1h")
   wrongFeed.source = "spot"
   assert.throws(() => validateServicePayload(wrongFeed, "1h", Date.now()), /futures feed/i)
+  const mixedCandleFeed = scanServicePayload("1h")
+  mixedCandleFeed.candles[0].source = "spot"
+  assert.throws(() => validateServicePayload(mixedCandleFeed, "1h", Date.now()), /non-futures source/i)
   const badSetup = scanServicePayload("1h")
   badSetup.strategy_setups[0].account = 99
   assert.throws(() => validateServicePayload(badSetup, "1h", Date.now()), /identity\/assumptions/i)
@@ -366,6 +436,30 @@ test("journal client rejects incomplete accounts and RPC errors without writing"
   assert.equal(failed.ok, false)
   assert.match(failed.error ?? "", /synthetic RPC failure/)
   assert.equal(rpcCalls, 1)
+
+  const mixedSource = await syncPaperPositions(
+    supabase,
+    "GC=F",
+    "1h",
+    data.candles.map((row, index) => index === 0 ? { ...row, source: "spot" } : row),
+    data.scan!.strategy_setups!,
+    NOW,
+  )
+  assert.equal(mixedSource.ok, false)
+  assert.match(mixedSource.error ?? "", /non-futures source/i)
+  assert.equal(rpcCalls, 1)
+
+  const duplicate = await syncPaperPositions(
+    supabase,
+    "GC=F",
+    "1h",
+    [...data.candles, { ...data.candles[0] }],
+    data.scan!.strategy_setups!,
+    NOW,
+  )
+  assert.equal(duplicate.ok, false)
+  assert.match(duplicate.error ?? "", /duplicate/i)
+  assert.equal(rpcCalls, 1)
 })
 
 test("lost scan saves are confirmed independently for both intervals", async () => {
@@ -440,6 +534,86 @@ test("lost scan saves are confirmed independently for both intervals", async () 
       assert.equal(call.symbol, "GC=F")
       assert.equal(call.status, "ok")
     }
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
+    else process.env.PYTHON_SERVICE_URL = previousUrl
+  }
+})
+
+test("failed scan reconciliation releases its claim and rejects non-futures confirmation", async () => {
+  const previousUrl = process.env.PYTHON_SERVICE_URL
+  const previousFetch = globalThis.fetch
+  const saves: any[] = []
+  const finishes: any[] = []
+  const errorInserts: any[] = []
+  let fetches = 0
+  try {
+    process.env.PYTHON_SERVICE_URL = "https://service.example"
+    globalThis.fetch = async () => {
+      fetches += 1
+      return new Response(JSON.stringify(scanServicePayload("1h")), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    }
+    const supabase = {
+      from(table: string) {
+        assert.equal(table, "scan_runs")
+        const filters: Record<string, unknown> = {}
+        const api: any = {
+          select: () => api,
+          eq: (column: string, value: unknown) => { filters[column] = value; return api },
+          limit: () => api,
+          insert: (row: any) => {
+            errorInserts.push(row)
+            return Promise.reject(new Error("synthetic error-row insert failure"))
+          },
+          then: (resolve: any, reject: any) => {
+            const payload = scanServicePayload(filters.interval as "1h" | "4h")
+            return Promise.resolve({
+              data: [{
+                data_rows: 70,
+                source: "spot",
+                strategy_setups: payload.strategy_setups,
+                finished_at: new Date().toISOString(),
+              }],
+              error: null,
+            }).then(resolve, reject)
+          },
+        }
+        return api
+      },
+      rpc(name: string, args: any) {
+        if (name === "claim_strategy_scan") {
+          return Promise.resolve({
+            data: [{ status: args.p_interval === "4h" ? "skipped" : "claimed", reason: "test skip" }],
+            error: null,
+          })
+        }
+        if (name === "save_strategy_scan") {
+          saves.push(args)
+          return Promise.reject(new Error("synthetic lost scan response"))
+        }
+        if (name === "finish_strategy_operation") {
+          finishes.push(args)
+          return Promise.resolve({ data: null, error: null })
+        }
+        throw new Error(`unexpected RPC ${name}`)
+      },
+    }
+    const results = await runScan(supabase, { adminKey: "test-admin-key" })
+    assert.equal(results[0].status, "error")
+    assert.match(results[0].error ?? "", /not confirmed/i)
+    assert.equal(results[1].status, "skipped")
+    assert.equal(fetches, 1)
+    assert.equal(saves.length, 1)
+    assert.equal(errorInserts.length, 1)
+    assert.equal(errorInserts[0].source, "futures")
+    assert.equal(finishes.length, 1)
+    assert.equal(finishes[0].p_ok, false)
+    assert.equal(finishes[0].p_run_id, saves[0].p_run_id)
+    assert.equal(errorInserts[0].operation_run_id, saves[0].p_run_id)
   } finally {
     globalThis.fetch = previousFetch
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
@@ -562,8 +736,10 @@ function backtestServicePayload(candles: CandleRow[], backtests: StrategyBacktes
 
 async function mockedBacktestRunner(options: {
   backtests?: StrategyBacktestRow[]
+  candles?: CandleRow[]
   save?: (args: any) => Promise<any>
   persisted?: Array<{ strategy_id: string }>
+  mutatePayload?: (payload: any) => void
 } = {}) {
   const fixture = backtestFixtureJson as unknown as { candles: CandleRow[]; backtests: StrategyBacktestRow[] }
   const previousUrl = process.env.PYTHON_SERVICE_URL
@@ -571,19 +747,24 @@ async function mockedBacktestRunner(options: {
   const saves: any[] = []
   const finishes: any[] = []
   const confirmationFilters: Array<[string, unknown]> = []
+  const candleFilters: Array<[string, unknown]> = []
   let fetches = 0
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
     globalThis.fetch = async () => {
       fetches += 1
-      return new Response(JSON.stringify(backtestServicePayload(
+      const payload = backtestServicePayload(
         fixture.candles,
         options.backtests ?? fixture.backtests,
-      )), { status: 200, headers: { "Content-Type": "application/json" } })
+      )
+      options.mutatePayload?.(payload)
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } })
     }
     const supabase = {
       from(table: string) {
-        if (table === "candles") return candleQuery(fixture.candles)
+        if (table === "candles") {
+          return candleQuery(options.candles ?? fixture.candles, (column, value) => candleFilters.push([column, value]))
+        }
         if (table === "strategy_backtests") {
           return candleQuery(options.persisted ?? [], (column, value) => confirmationFilters.push([column, value]))
         }
@@ -603,7 +784,7 @@ async function mockedBacktestRunner(options: {
       },
     }
     const result = await runStrategyBacktest(supabase, "1h", "test-admin-key")
-    return { result, saves, finishes, confirmationFilters, fetches }
+    return { result, saves, finishes, confirmationFilters, candleFilters, fetches }
   } finally {
     globalThis.fetch = previousFetch
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
@@ -666,6 +847,70 @@ test("authorized backtest saves one validated nine-account run with mocked I/O",
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
     else process.env.PYTHON_SERVICE_URL = previousUrl
   }
+})
+
+test("non-futures cache rows are filtered and rejected before backtest I/O", async () => {
+  const previousFetch = globalThis.fetch
+  const previousUrl = process.env.PYTHON_SERVICE_URL
+  const filters: Array<[string, unknown]> = []
+  const finishes: any[] = []
+  let fetches = 0
+  let saves = 0
+  try {
+    process.env.PYTHON_SERVICE_URL = "https://service.example"
+    globalThis.fetch = async () => { fetches += 1; throw new Error("must not be called") }
+    const supabase = {
+      from(table: string) {
+        assert.equal(table, "candles")
+        return candleQuery([{ ...candle("2020-01-01T00:00:00.000Z"), source: "spot" }], (column, value) => filters.push([column, value]))
+      },
+      rpc(name: string, args: any) {
+        if (name === "claim_strategy_backtest") return Promise.resolve({ data: [{ status: "claimed" }], error: null })
+        if (name === "save_strategy_backtest") { saves += 1; return Promise.resolve({ data: null, error: null }) }
+        if (name === "finish_strategy_operation") { finishes.push(args); return Promise.resolve({ data: null, error: null }) }
+        throw new Error(`unexpected RPC ${name}`)
+      },
+    }
+    const result = await runStrategyBacktest(supabase, "1h", "test-admin-key")
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 422)
+    assert.match(result.error ?? "", /non-futures/i)
+    assert.ok(filters.some(([column, value]) => column === "source" && value === "futures"))
+    assert.equal(fetches, 0)
+    assert.equal(saves, 0)
+    assert.equal(finishes.length, 1)
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
+    else process.env.PYTHON_SERVICE_URL = previousUrl
+  }
+})
+
+test("duplicate futures timestamps prevent backtest service calls and append-only saves", async () => {
+  const fixture = backtestFixtureJson as unknown as { candles: CandleRow[] }
+  const original = fixture.candles[20]
+  const duplicated = await mockedBacktestRunner({
+    candles: [...fixture.candles, { ...original, close: original.high }],
+  })
+  assert.equal(duplicated.result.ok, false)
+  assert.equal(duplicated.result.status, 422)
+  assert.match(duplicated.result.error ?? "", /duplicate/i)
+  assert.ok(duplicated.candleFilters.some(([column, value]) => column === "source" && value === "futures"))
+  assert.equal(duplicated.fetches, 0)
+  assert.equal(duplicated.saves.length, 0)
+  assert.equal(duplicated.finishes.length, 1)
+})
+
+test("a non-futures service response row cannot reach the backtest save", async () => {
+  const rejected = await mockedBacktestRunner({
+    mutatePayload: (payload) => { payload.candles[0].source = "spot" },
+  })
+  assert.equal(rejected.result.ok, false)
+  assert.equal(rejected.result.status, 502)
+  assert.match(rejected.result.error ?? "", /non-futures/i)
+  assert.equal(rejected.fetches, 1)
+  assert.equal(rejected.saves.length, 0)
+  assert.equal(rejected.finishes.length, 1)
 })
 
 test("future cache rows prevent backtest service calls and append-only saves", async () => {

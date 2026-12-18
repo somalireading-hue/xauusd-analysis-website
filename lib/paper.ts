@@ -1,6 +1,6 @@
 import type { CandleRow, PaperPositionRow, StrategySetup } from "./types"
 import { candleSeconds, RISK_PCT, SLIPPAGE_PCT, STRATEGIES, strategyById } from "./strategies"
-import { validateCachedCandles } from "./candle-quality"
+import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
 
 /** Pure execution helpers shared by tests and paper-P&L display. */
 
@@ -171,6 +171,9 @@ export async function syncPaperPositions(
     excludedIncomplete: quality.excludedIncomplete,
     rejectedSetups: 0,
     invalidSetups: 0,
+  }
+  if (!hasCompatibleCandleSources(candles, "futures")) {
+    return { ...base, error: "Journal candle validation failed: non-futures source" }
   }
   if (quality.invalid || quality.duplicates) {
     return { ...base, error: `Journal candle validation failed: ${quality.invalid} invalid and ${quality.duplicates} duplicate rows` }

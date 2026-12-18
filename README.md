@@ -84,6 +84,12 @@ the other accounts are research comparisons, not alternative live recommendation
 - Walk-forward setups use only the prefix available at each signal close and enter
   at the next candle’s open. Forming rows are excluded and disclosed; future-opening,
   invalid, duplicate, or analysis-error backtest input is rejected before persistence.
+- Dashboard and backtest history share one Supabase reader that queries
+  `source=futures` and validates every returned row again. Actionable setups also
+  require a latest `ok`/`futures` scan and futures-labeled candles. Service OHLCV
+  may omit row-level source labels, but an explicit non-futures label is rejected.
+  Duplicate timestamps are excluded from the validated series and strict consumers
+  reject the input rather than letting the last duplicate silently win.
 - Common hypothetical assumptions: $10,000 starting equity per account, 1% equity
   risk, 1.5 ATR stop, 2R target, 0.02% adverse slippage per fill, and stop-first
   handling when one OHLC bar touches both exits.
@@ -116,7 +122,7 @@ Python environment).
 | `STRATEGY_ADMIN_KEY` | dashboard + service | **sensitive** — dedicated same-origin manual scan/backtest credential; never stored by the browser |
 | `PYTHON_SERVICE_URL` | dashboard | base URL of the Python service — **set after the service deploys** |
 | `SERVICE_BYPASS_SECRET` | dashboard (optional) | server-only Vercel protection bypass for service-to-service calls |
-| `TWELVE_DATA_API_KEY` | service (optional) | spot XAU/USD candles; without it the service returns futures-only data |
+| `TWELVE_DATA_API_KEY` | service (optional) | legacy spot XAU/USD fallback; strategy-scan validation accepts only GC=F futures and rejects spot fallback |
 
 ## Deploy runbook
 
@@ -172,34 +178,40 @@ momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
 ## Honest status / limitations
 
 - **Local verification at this checkpoint**: Next.js production build, TypeScript
-  typecheck, 20 browser/validator/scanner tests, and 26 Python service tests pass.
-  Real local HTTP handler captures for 1H/4H scanner and backtest envelopes also
-  passed the TypeScript runners with mocked persistence (201/200 candles, nine
-  accounts each, zero analysis errors); no external feed or database was used.
-  Malformed accounts, future rows, analysis errors, and ambiguous save responses
-  have regression coverage. No-save Chromium checks passed at 393/768/1440px.
-- **Database verification**: migrations through `20261218000011` are applied to
-  the connected Supabase project (`0011` version `20261218182523`). Synthetic
-  `TEST_` lifecycle, expiry, identity, cadence, and atomic-rollback checks ran in
-  rolled-back transactions; no test rows remain. The legacy GC=F cache still contains 12 forming/future 1H rows and
-  4 forming/future 4H rows; migration `0011` lets a successful claimed scan clean
-  only those stale/invalid rows atomically. These checks are not a substitute for
-  an authenticated live scan.
+  typecheck, 25 TypeScript strategy/validator/scanner tests, and 26 Python service tests pass.
+  Regression coverage includes mixed spot/futures rows, duplicate timestamps,
+  a missing default account, malformed accounts, future rows, analysis errors,
+  failed-scan claim reconciliation, and ambiguous save responses. Earlier no-save
+  Chromium checks passed at 393/768/1440px. Mocked HTTP captures are not live-market
+  proof.
+- **Authorized Preview scan and database audit**: migrations through
+  `20261218000011` are applied (`0011` version `20261218182523`). The single
+  authorized manual Preview run completed as scan 63 (1H) and scan 62 (4H), both
+  `ok`/`futures`, and atomically removed 12 stale 1H and four stale 4H rows. No
+  manual cache deletion was performed. A read-only post-run audit found 471
+  futures + 54 legacy spot 1H rows and 126 futures + 199 legacy spot 4H rows.
+  The futures rows have distinct timestamps and zero invalid-OHLC or unclosed
+  rows. Each latest scan has nine setups; default `full-momentum` is
+  `valid=false` with 1/3 confluence on both intervals, while `direction-baseline`
+  is valid. There are 18 virtual accounts, two paper positions, zero backtests,
+  and no active operation claims. These are SQL facts, not authenticated browser
+  proof.
 - **Production baseline**: the previously promoted dashboard deployment is
   `dpl_C6YZAhZ36SQUWSmM5P14dJr6ir7V` at commit `4c4ce6b0d5c855216e560f9781885008e2618b9d`.
-  The strategy-lab and Schedule changes in this working tree are not production
-  until a new deployment is promoted. The production URLs are:
+  No production promotion has been performed. The commit `809e7805034616b4fa98d0efa1d46fee4c278fdf`
+  Preview builds were `READY`/`STAGED`; the source-hardening changes described
+  above are not in that build. The production URLs are:
   - dashboard: https://xauusd-analysis-website-somalireading-2111.vercel.app
   - service: https://xauusd-smc-service-somalireading-2111.vercel.app
-- **Live verification still required**: inspect the Preview-branch Schedule and
-  use Vercel's **Run Schedule** action once for an authenticated 1H/4H scan.
-  Preview schedules start inactive, so this does not enable recurrence. Confirm
-  the service fetches the intended GC=F futures feed and inspect `scan_runs`,
-  `candles`, `signals`, and the virtual journal afterward. Manual admin writes
-  remain disabled until `STRATEGY_ADMIN_KEY` is configured on both projects; no
-  backtests have been run. A 15-minute Schedule with jitter is not a guarantee
-  of execution at every candle close, and missed closes are not reconstructed
-  as tick-continuous fills.
+- **Preview runtime verification remains limited**: the one authorized manual
+  run is complete and the Preview Schedule remains Disabled with no next run.
+  Anonymous HTTP requests hit Vercel SSO, so `READY` builds and SQL audits do not
+  prove authenticated dashboard behavior. Do not rerun a scan/backtest, enable
+  recurrence, clean cache rows, apply another migration, or promote production
+  without separate authorization. Manual admin writes remain disabled until
+  `STRATEGY_ADMIN_KEY` is configured on both projects. A 15-minute Schedule with
+  jitter is not a guarantee of execution at every candle close, and missed closes
+  are not reconstructed as tick-continuous fills.
 - **Not deployable from the sandbox**: pushing the service to the standalone
   repo `somalireading-hue/xauusd-analysis-service` is blocked by the integration
   (403, see the repo-layout note above). Service currently lives in this repo's

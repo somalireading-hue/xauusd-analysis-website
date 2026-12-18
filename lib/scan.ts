@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto"
 import type { CandleRow, StrategySetup } from "./types"
-import { validateCachedCandles } from "./candle-quality"
+import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
 import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
 
 export const SYMBOL = "GC=F"
@@ -115,7 +115,7 @@ function insertScanError(supabase: any, interval: string, runId: string, started
     operation_run_id: runId,
     status: "error",
     data_rows: 0,
-    source: "yfinance",
+    source: "futures",
     error: error.slice(0, 500),
     started_at: new Date(started).toISOString(),
     finished_at: new Date().toISOString(),
@@ -139,9 +139,9 @@ async function confirmScanSave(supabase: any, runId: string, interval: string): 
     const row = data[0]
     const setups = row.strategy_setups
     const ids = Array.isArray(setups) ? new Set(setups.map((setup: StrategySetup) => setup?.strategy_id)) : new Set()
-    if (!Number.isInteger(row.data_rows) || row.data_rows <= 0 || !row.finished_at ||
+    if (row.source !== "futures" || !Number.isInteger(row.data_rows) || row.data_rows <= 0 || !row.finished_at ||
         ids.size !== STRATEGIES.length || STRATEGIES.some((strategy) => !ids.has(strategy.id))) return null
-    return { rows: row.data_rows, source: typeof row.source === "string" ? row.source : "futures" }
+    return { rows: row.data_rows, source: row.source }
   } catch {
     return null
   }
@@ -174,7 +174,10 @@ export function validateServicePayload(payload: ServicePayload, interval: string
     }
   }
 
-  const quality = validateCachedCandles(payload.candles ?? [], SYMBOL, interval, now)
+  if (!Array.isArray(payload.candles) || !hasCompatibleCandleSources(payload.candles, "futures")) {
+    throw new Error("Service candles are missing or contain a non-futures source; scan was not saved")
+  }
+  const quality = validateCachedCandles(payload.candles, SYMBOL, interval, now)
   if (quality.invalid || quality.duplicates || quality.excludedFuture || quality.excludedIncomplete) {
     throw new Error(
       `Service returned unclosed/invalid payload rows (${quality.invalid} invalid, ${quality.duplicates} duplicate, ` +

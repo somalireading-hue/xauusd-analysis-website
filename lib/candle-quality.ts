@@ -10,14 +10,21 @@ export interface CandleQualityReport {
   validatedAt: string
 }
 
+/** Service OHLCV may omit identity columns, but must never relabel another feed. */
+export function hasCompatibleCandleSources(rows: CandleRow[], requiredSource: string): boolean {
+  return rows.every((candle) => candle?.source == null || candle.source === requiredSource)
+}
+
 /** Validate cached OHLCV history and admit only fully elapsed candles. */
 export function validateCachedCandles(
   rows: CandleRow[],
   symbol: string,
   interval: string,
   now = Date.now(),
+  requiredSource?: string,
 ): CandleQualityReport {
   const byTime = new Map<number, CandleRow>()
+  const duplicateTimes = new Set<number>()
   const nowSeconds = Math.floor(now / 1000)
   const secondsPerCandle = intervalSeconds(interval)
   let excludedFuture = 0
@@ -33,7 +40,8 @@ export function validateCachedCandles(
     // Supabase rows include them. Never relabel a explicitly different market
     // or timeframe as the requested one.
     if ((candle.symbol != null && candle.symbol !== symbol) ||
-        (candle.interval != null && candle.interval !== interval)) {
+        (candle.interval != null && candle.interval !== interval) ||
+        (requiredSource != null && candle.source !== requiredSource)) {
       invalid += 1
       continue
     }
@@ -59,7 +67,11 @@ export function validateCachedCandles(
       invalid += 1
       continue
     }
-    if (byTime.has(time)) duplicates += 1
+    if (byTime.has(time)) {
+      duplicates += 1
+      duplicateTimes.add(time)
+      continue
+    }
     byTime.set(time, {
       symbol,
       interval,
@@ -69,10 +81,14 @@ export function validateCachedCandles(
       low: candle.low,
       close: candle.close,
       volume: Number.isFinite(candle.volume) && candle.volume >= 0 ? candle.volume : 0,
+      ...(candle.source != null ? { source: candle.source } : {}),
     })
   }
   return {
-    candles: [...byTime.values()].sort((a, b) => candleSeconds(a.time) - candleSeconds(b.time)),
+    candles: [...byTime.entries()]
+      .filter(([time]) => !duplicateTimes.has(time))
+      .map(([, candle]) => candle)
+      .sort((a, b) => candleSeconds(a.time) - candleSeconds(b.time)),
     excludedFuture,
     excludedIncomplete,
     invalid,

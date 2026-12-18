@@ -10,6 +10,7 @@
       "low": 99.4,
       "close": 100.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -20,6 +21,7 @@
       "low": 98.7,
       "close": 99.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -30,6 +32,7 @@
       "low": 99.80000000000001,
       "close": 100.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -40,6 +43,7 @@
       "low": 99.1,
       "close": 100.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -50,6 +54,7 @@
       "low": 100.2,
       "close": 101.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -60,6 +65,7 @@
       "low": 99.5,
       "close": 100.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -70,6 +76,7 @@
       "low": 100.60000000000001,
       "close": 101.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -80,6 +87,7 @@
       "low": 99.9,
       "close": 100.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -90,6 +98,7 @@
       "low": 101.0,
       "close": 102.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -100,6 +109,7 @@
       "low": 100.3,
       "close": 101.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -110,6 +120,7 @@
       "low": 101.4,
       "close": 102.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -120,6 +131,7 @@
       "low": 100.7,
       "close": 101.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -130,6 +142,7 @@
       "low": 101.80000000000001,
       "close": 102.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -140,6 +153,7 @@
       "low": 101.1,
       "close": 102.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -150,6 +164,7 @@
       "low": 102.2,
       "close": 103.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -160,6 +175,7 @@
       "low": 101.5,
       "close": 102.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -170,6 +186,7 @@
       "low": 102.60000000000001,
       "close": 103.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -180,6 +197,7 @@
       "low": 101.9,
       "close": 102.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -190,6 +208,7 @@
       "low": 103.0,
       "close": 104.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -200,6 +219,7 @@
       "low": 102.3,
       "close": 103.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -210,6 +230,7 @@
       "low": 103.4,
       "close": 104.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -220,6 +241,7 @@
       "low": 102.7,
       "close": 103.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -230,6 +252,7 @@
       "low": 103.80000000000001,
       "close": 104.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -240,6 +263,7 @@
       "low": 103.1,
       "close": 104.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -250,6 +274,7 @@
       "low": 104.2,
       "close": 105.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -260,6 +285,7 @@
       "low": 103.5,
       "close": 104.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -270,6 +296,7 @@
       "low": 104.60000000000001,
       "close": 105.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -280,6 +307,7 @@
       "low": 103.9,
       "close": 104.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -290,6 +318,7 @@
       "low": 105.0,
       "close": 106.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -300,6 +329,7 @@
       "low": 104.3,
       "close": 105.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -310,6 +340,7 @@
       "low": 105.4,
       "close": 106.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -320,6 +351,7 @@
       "low": 104.7,
       "close": 105.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -330,6 +362,7 @@
       "low": 105.80000000000001,
       "close": 106.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -340,6 +373,7 @@
       "low": 105.1,
       "close": 106.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -350,6 +384,7 @@
       "low": 106.2,
       "close": 107.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -360,6 +395,7 @@
       "low": 105.5,
       "close": 106.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -370,6 +406,7 @@
       "low": 106.60000000000001,
       "close": 107.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -380,6 +417,7 @@
       "low": 105.9,
       "close": 106.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -390,6 +428,7 @@
       "low": 107.0,
       "close": 108.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -400,6 +439,7 @@
       "low": 106.3,
       "close": 107.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -410,6 +450,7 @@
       "low": 107.4,
       "close": 108.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -420,6 +461,7 @@
       "low": 106.7,
       "close": 107.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -430,6 +472,7 @@
       "low": 107.80000000000001,
       "close": 108.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -440,6 +483,7 @@
       "low": 107.1,
       "close": 108.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -450,6 +494,7 @@
       "low": 108.2,
       "close": 109.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -460,6 +505,7 @@
       "low": 107.5,
       "close": 108.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -470,6 +516,7 @@
       "low": 108.60000000000001,
       "close": 109.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -480,6 +527,7 @@
       "low": 107.9,
       "close": 108.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -490,6 +538,7 @@
       "low": 109.0,
       "close": 110.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -500,6 +549,7 @@
       "low": 108.3,
       "close": 109.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -510,6 +560,7 @@
       "low": 109.4,
       "close": 110.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -520,6 +571,7 @@
       "low": 108.7,
       "close": 109.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -530,6 +582,7 @@
       "low": 109.80000000000001,
       "close": 110.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -540,6 +593,7 @@
       "low": 109.1,
       "close": 110.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -550,6 +604,7 @@
       "low": 110.2,
       "close": 111.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -560,6 +615,7 @@
       "low": 109.5,
       "close": 110.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -570,6 +626,7 @@
       "low": 110.60000000000001,
       "close": 111.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -580,6 +637,7 @@
       "low": 109.9,
       "close": 110.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -590,6 +648,7 @@
       "low": 111.0,
       "close": 112.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -600,6 +659,7 @@
       "low": 110.3,
       "close": 111.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -610,6 +670,7 @@
       "low": 111.4,
       "close": 112.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -620,6 +681,7 @@
       "low": 110.7,
       "close": 111.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -630,6 +692,7 @@
       "low": 111.80000000000001,
       "close": 112.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -640,6 +703,7 @@
       "low": 111.1,
       "close": 112.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -650,6 +714,7 @@
       "low": 112.2,
       "close": 113.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -660,6 +725,7 @@
       "low": 111.5,
       "close": 112.5,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -670,6 +736,7 @@
       "low": 112.60000000000001,
       "close": 113.7,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -680,6 +747,7 @@
       "low": 111.9,
       "close": 112.9,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -690,6 +758,7 @@
       "low": 113.0,
       "close": 114.1,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     },
@@ -700,6 +769,7 @@
       "low": 112.3,
       "close": 113.3,
       "volume": 1000.0,
+      "source": "futures",
       "symbol": "GC=F",
       "interval": "1h"
     }

@@ -211,7 +211,16 @@ export function currentStrategySetup(
 
   if (!stored) {
     if (strategyId !== DEFAULT_STRATEGY_ID) return null
-    return fallbackDefaultSetup({ ...data, candles })
+    const fallback = fallbackDefaultSetup({ ...data, candles })
+    if (Array.isArray(scan?.strategy_setups)) {
+      return {
+        ...fallback,
+        valid: false,
+        direction: null,
+        reason: "Default strategy setup is missing from the nine-account snapshot; run a new scan",
+      }
+    }
+    return fallback
   }
   if (matching.length !== 1) return reject("Duplicate strategy setups are present; run a new scan")
   const allSetups = scan?.strategy_setups
@@ -221,8 +230,12 @@ export function currentStrategySetup(
     return reject("The snapshot does not contain exactly nine distinct strategy accounts; run a new scan")
   }
   if (!latest) return reject("No fully closed candle is available; run a new scan")
-  if (!scan || scan.status !== "ok" || scan.symbol !== data.symbol || scan.interval !== data.interval) {
-    return reject("The latest scan is not a successful snapshot for this symbol and interval")
+  if (!scan || scan.status !== "ok" || scan.symbol !== data.symbol || scan.interval !== data.interval ||
+      scan.source !== "futures") {
+    return reject("The latest scan is not a successful GC=F futures snapshot for this symbol and interval")
+  }
+  if (candles.some((candle) => candle.source !== "futures")) {
+    return reject("Candle history contains a missing or non-futures source; run a new scan")
   }
   if (new Set(candles.map((candle) => candleSeconds(candle.time))).size !== candles.length) {
     return reject("Duplicate closed-candle timestamps are present; run a new scan")
