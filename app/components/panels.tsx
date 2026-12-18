@@ -1,5 +1,6 @@
 import type { DashboardData, IndicatorSummary, ScanRunRow, SignalRow } from "@/lib/types"
 import { hhmm } from "@/lib/indicators"
+import { feedLabel, feedSymbol } from "@/lib/feed"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -178,14 +179,15 @@ export function ConfluenceLights({ data }: { data: DashboardData }) {
 
 /** Feed badge — shows which data feed actually wrote the last scan. */
 export function FeedBadge({ data }: { data: DashboardData }) {
-  const source = (data.scan?.source ?? "futures").toLowerCase()
-  const kind = source === "spot" ? "spot" : source === "ctrader" || source === "ctrader_spot" ? "spot" : "futures"
-  const label = kind === "spot" ? "TwelveData Spot" : "GC=F Futures"
+  const source = data.scan?.source
   const ok = data.scan?.status === "ok"
   return (
-    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last scan source: ${data.scan?.source ?? "unknown"}`}>
+    <span
+      className={`feed-badge ${ok ? "is-ok" : "is-dim"}`}
+      title={`Last scan source: ${source ?? "unknown"}. Provider labels do not imply futures/spot alignment.`}
+    >
       <i />
-      {label}
+      {feedLabel(source)}
     </span>
   )
 }
@@ -195,7 +197,7 @@ export function ScanMeta({ data }: { data: DashboardData }) {
   const run = data.scan
   return (
     <div className="scan-meta">
-      <span className="scan-symbol">{data.symbol}</span>
+      <span className="scan-symbol">{feedSymbol(data.symbol, data.scan?.source)}</span>
       <span className="scan-interval">{data.interval.toUpperCase()}</span>
       <span className="scan-ts">{run ? `sync ${hhmm(run.finished_at ?? run.created_at)}` : "no sync yet"}</span>
     </div>

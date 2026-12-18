@@ -1,0 +1,124 @@
+{
+  "decision": "NO_STRATEGY_PROMOTION",
+  "audit_date": "2026-12-18",
+  "branch": "arena/d62cbb3f-xauusd-analysis-website",
+  "base_commit": "cfd80bf73b42c4321d48820ff2550c916258be7a",
+  "validation": {
+    "python_tests_passed": 47,
+    "python_version": "3.11.2",
+    "project_python_requirement": ">=3.12,<3.13",
+    "npm_typecheck_passed": true,
+    "next_build_passed": true,
+    "npm_vulnerabilities": {
+      "moderate": 1,
+      "high": 1
+    }
+  },
+  "development_provenance": {
+    "format": "basemax-15m",
+    "path_name": "XAU_15m_data.csv",
+    "sha256": "9a924d80f620059d704238e2feb541454436a90595a521ce0fd30cef6a788c8c",
+    "source_url": "https://github.com/BaseMax/XAUUSD-LSTM/blob/main/XAU_15m_data.csv",
+    "upstream": "Kaggle novandraanugrah XAU/USD MetaTrader export; upstream license and broker timezone unverified",
+    "repository_license": "MIT; this does not establish underlying data rights",
+    "fixed_offset_hours_subtracted": 2.0,
+    "timezone_status": "inferred from weekly reopens; not broker-confirmed",
+    "development_end_exclusive": "2024-01-01",
+    "quality": {
+      "rows": 47211,
+      "start_utc": "2022-01-02T23:00:00+00:00",
+      "end_utc": "2023-12-29T21:30:00+00:00",
+      "duplicate_timestamps": 0,
+      "null_cells": 0,
+      "invalid_ohlc_envelopes": 0,
+      "zero_volume_rows": 0,
+      "weekend_rows": 428,
+      "gaps_over_1_5_intervals": 516,
+      "max_gap_hours": 73.25,
+      "gap_hours_p95": 0.25
+    }
+  },
+  "external_provenance": {
+    "format": "getdata-1h",
+    "path_name": "XAUUSD_1h.csv",
+    "sha256": "c07f77d725a925a26246653f7fd050ff87c88d3ebc47d9de4f10784b4a6c42f0",
+    "source_url": "https://github.com/getdata-finance/xauusd-1h-ohlcv-metals-historical-data/blob/main/XAUUSD_1h.csv",
+    "license": "MIT (repository LICENSE); underlying tick-volume provenance still requires broker cross-validation",
+    "timezone_status": "explicit ISO UTC timestamps in source",
+    "quality": {
+      "rows": 3006,
+      "start_utc": "2026-03-26T03:00:00+00:00",
+      "end_utc": "2026-09-25T20:00:00+00:00",
+      "duplicate_timestamps": 0,
+      "null_cells": 0,
+      "invalid_ohlc_envelopes": 0,
+      "zero_volume_rows": 0,
+      "weekend_rows": 52,
+      "gaps_over_1_5_intervals": 132,
+      "max_gap_hours": 55.0,
+      "gap_hours_p95": 1.0
+    }
+  },
+  "external_sample_status": "TOUCHED; do not retune or claim fresh OOS",
+  "gates": {
+    "1h": {
+      "development_passed": false,
+      "development_gate": {
+        "min_oos_trades": 60,
+        "min_each_fold_trades": 5,
+        "min_positive_folds": 2,
+        "require_positive_expectancy_and_pf": true,
+        "require_bootstrap_expectancy_ci95_low_above_zero": true,
+        "external_gate": {
+          "min_trades": 30,
+          "required": true
+        }
+      },
+      "external_passed": false,
+      "external_gate": {
+        "min_trades": 30,
+        "require_positive_expectancy_pf_and_bootstrap": true
+      },
+      "recorded_freeze_hash_matches_canonical": true
+    },
+    "4h": {
+      "development_passed": false,
+      "development_gate": {
+        "min_oos_trades": 60,
+        "min_each_fold_trades": 5,
+        "min_positive_folds": 2,
+        "require_positive_expectancy_and_pf": true,
+        "require_bootstrap_expectancy_ci95_low_above_zero": true,
+        "external_gate": {
+          "min_trades": 30,
+          "required": true
+        }
+      },
+      "external_passed": false,
+      "external_gate": {
+        "min_trades": 30,
+        "require_positive_expectancy_pf_and_bootstrap": true
+      },
+      "recorded_freeze_hash_matches_canonical": false
+    }
+  },
+  "reconciliation_errors": 0,
+  "null_review_totals": {
+    "metric_blocks": 688,
+    "zero_trade_blocks": 250,
+    "undefined_metric_values": 1590,
+    "unexpected_nulls": [],
+    "canonical_fields_absent": 3314,
+    "legacy_metric_labels": 1376,
+    "infinite_pf_cells": 59,
+    "bootstrap_blocks": 236,
+    "degenerate_bootstrap_intervals": [
+      "folds[0].research_out_of_sample.bootstrap",
+      "research.bootstrap"
+    ],
+    "intentional_config_nulls": {
+      "cooldown": 839,
+      "liquidity_fallback_r": 63
+    }
+  }
+}

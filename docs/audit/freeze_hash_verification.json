@@ -1,0 +1,27 @@
+{
+  "algorithm": "SHA-256",
+  "canonicalization": "sorted JSON; NaN=null; +/-Infinity strings; hash metadata excluded",
+  "current_hash_version": 2,
+  "freezes": {
+    "1h": {
+      "freeze_path": ".cache/walk_forward/freeze_1h.json",
+      "recorded_freeze_sha256": "816a7b70fbc0e88fb3f0b574b2710312119de061073a9a91541f42abd172d1e3",
+      "canonical_freeze_sha256": "816a7b70fbc0e88fb3f0b574b2710312119de061073a9a91541f42abd172d1e3",
+      "recorded_matches_canonical": true,
+      "recorded_hash_version": 1,
+      "external_recorded_freeze_sha256": "816a7b70fbc0e88fb3f0b574b2710312119de061073a9a91541f42abd172d1e3",
+      "external_matches_development_freeze": true,
+      "note": "canonical SHA-256 over saved JSON with non-finite numbers normalized; hash metadata excluded"
+    },
+    "4h": {
+      "freeze_path": ".cache/walk_forward/freeze_4h.json",
+      "recorded_freeze_sha256": "ad0617fa1996e23c4ef15faeaae8fec970705087eeab0d660dc6b88cd40a8073",
+      "canonical_freeze_sha256": "44b2200a29932dadb6ec71042810969a65645deddf74c8ef10acfe1e3b2a762e",
+      "recorded_matches_canonical": false,
+      "recorded_hash_version": 1,
+      "external_recorded_freeze_sha256": "ad0617fa1996e23c4ef15faeaae8fec970705087eeab0d660dc6b88cd40a8073",
+      "external_matches_development_freeze": true,
+      "note": "canonical SHA-256 over saved JSON with non-finite numbers normalized; hash metadata excluded"
+    }
+  }
+}

@@ -11,12 +11,13 @@ import {
   type IChartApi,
   type ISeriesPrimitive,
   type IPrimitivePaneView,
-  type SeriesMarker,
   type UTCTimestamp,
   type CandlestickData,
   type LineData,
   type Time,
 } from "lightweight-charts"
+
+import { dedupeMarkers, type ChartMarker } from "@/lib/chartMarkers"
 
 export interface ChartCandle {
   time: number // unix seconds
@@ -24,15 +25,6 @@ export interface ChartCandle {
   high: number
   low: number
   close: number
-}
-
-export interface ChartMarker {
-  time: number
-  position: "aboveBar" | "belowBar" | "inBar"
-  shape: "circle" | "square" | "arrowUp" | "arrowDown"
-  color: string
-  text?: string
-  size?: number
 }
 
 export interface ChartPriceLine {
@@ -124,6 +116,8 @@ interface Props {
   theme?: ChartTheme
   /** suppress the default last-close price line (e.g. when the caller draws an ENTRY line over it) */
   hidePriceLine?: boolean
+  /** pixels reserved after the last bar so latest-bar marker labels are not clipped */
+  rightOffsetPixels?: number
 }
 
 /* ------------------------------------------------------------------ */
@@ -422,6 +416,7 @@ export default function CandleChart({
   title,
   theme,
   hidePriceLine = false,
+  rightOffsetPixels = 0,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -458,6 +453,7 @@ export default function CandleChart({
         borderColor: t.borderColor ?? "#1e293b",
         timeVisible: true,
         secondsVisible: false,
+        rightOffsetPixels,
       },
       handleScroll: true,
       handleScale: true,
@@ -474,6 +470,8 @@ export default function CandleChart({
       priceLineColor: t.priceLineColor ?? "#f5c542",
       priceLineStyle: LineStyle.Dotted,
       priceLineVisible: !hidePriceLine,
+      // ENTRY replaces both the default price line and its last-price axis badge.
+      lastValueVisible: !hidePriceLine,
     })
 
     const cleanData = dedupeBars(
@@ -569,7 +567,7 @@ export default function CandleChart({
       chartRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height, hidePriceLine, rightOffsetPixels])
 
   if (data.length === 0) {
     return (
@@ -596,22 +594,4 @@ function dedupeBars(bars: ChartCandle[]): ChartCandle[] {
     out.push(b)
   }
   return out
-}
-
-function dedupeMarkers(markers: ChartMarker[]): SeriesMarker<UTCTimestamp>[] {
-  const seen = new Set<number>()
-  const out: SeriesMarker<UTCTimestamp>[] = []
-  for (const m of markers) {
-    if (!isFinite(m.time) || seen.has(m.time)) continue
-    seen.add(m.time)
-    out.push({
-      time: m.time as UTCTimestamp,
-      position: m.position,
-      shape: m.shape,
-      color: m.color,
-      ...(m.text ? { text: m.text } : {}),
-      ...(m.size ? { size: m.size } : {}),
-    } as SeriesMarker<UTCTimestamp>)
-  }
-  return out.sort((a, b) => a.time - b.time)
 }
