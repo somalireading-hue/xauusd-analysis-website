@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 os.environ.setdefault("SMC_CREDIT", "0")
 
-from lib.analysis import analyze, candles_to_json  # noqa: E402
+from lib.analysis import analyze, candles_to_json, _previous_high_low_point_in_time  # noqa: E402
 from lib.waves import momentum_state, wave_direction  # noqa: E402
 from lib.signals import build_signals  # noqa: E402
 
@@ -85,9 +85,40 @@ def test_build_signals_emits_events():
     # serializable message/direction/confluence keys.
     for sig in out["signals"]:
         assert sig["type"] in ("SCAN", "SWEEP", "SIGNAL")
-        assert sig["direction"] in ("bullish", "bearish")
+        assert sig["direction"] in ("bullish", "bearish", None)
         assert set(sig["confluence"]) == {"scan", "sweep", "signal"}
+        assert sig["event_id"]
+        assert sig["event_time"]
+        assert isinstance(sig["agreement"], bool)
 
 
 def test_wave_direction_empty_swings():
     assert wave_direction(None) == "NEUTRAL"
+
+
+def test_previous_day_levels_use_immediately_prior_day_at_midnight():
+    times = pd.date_range("2026-01-01", periods=49, freq="1h", tz="UTC")
+    days = times.day
+    df = pd.DataFrame({
+        "time": times,
+        "open": 100.0,
+        "high": np.where(days == 1, 110.0, np.where(days == 2, 120.0, 121.0)),
+        "low": np.where(days == 1, 90.0, np.where(days == 2, 80.0, 99.0)),
+        "close": 100.0,
+        "volume": 1000.0,
+    })
+    result = _previous_high_low_point_in_time(df)
+    # At the exact Jan 3 boundary, Jan 2 is the prior completed day.
+    assert result["PreviousHigh"].iloc[48] == 120.0
+    assert result["PreviousLow"].iloc[48] == 80.0
+    assert result["BrokenHigh"].iloc[48] == 1
+    # At Jan 2 00:00, Jan 1 is already complete; no two-day-back gap.
+    assert result["PreviousHigh"].iloc[24] == 110.0
+    assert result["PreviousLow"].iloc[24] == 90.0
+
+    prefix = _previous_high_low_point_in_time(df.iloc[:25].copy())
+    pd.testing.assert_series_equal(
+        prefix["PreviousHigh"],
+        result["PreviousHigh"].iloc[:25],
+        check_names=False,
+    )

@@ -2,14 +2,17 @@
 
 import { useEffect, useMemo, useRef } from "react"
 import type { SignalRow } from "@/lib/types"
-import { hhmm } from "@/lib/indicators"
+import { hhmm, toSeconds } from "@/lib/indicators"
 import AlertToast from "./AlertToast"
 
-/** True if this SIGNAL row carries a full 3-way confluence. */
-function isConfluence(row: SignalRow): boolean {
-  if (row.type !== "SIGNAL") return false
+function hasAllFlags(row: SignalRow): boolean {
   const c = row.confluence
   return Boolean(c?.scan && c?.sweep && c?.signal)
+}
+
+/** Full confluence requires explicit directional agreement, not just three flags. */
+function isConfluence(row: SignalRow): boolean {
+  return row.type === "SIGNAL" && hasAllFlags(row) && row.agreement === true
 }
 
 /** Terminal-log line for one signal row. */
@@ -26,21 +29,23 @@ function rowMeta(row: SignalRow): { tag: string; tagClass: string } {
   }
 }
 
-export default function SignalLog({ signals }: { signals: SignalRow[] }) {
+interface ValidSetupAlert {
+  key: string | null
+  time: string | null
+  direction: string
+}
+
+export default function SignalLog({ signals, validSetup = null }: { signals: SignalRow[]; validSetup?: ValidSetupAlert | null }) {
   const logRef = useRef<HTMLUListElement>(null)
   // time-ordered, newest first (matches the Supabase query)
   const rows = useMemo(() => [...signals], [signals])
 
   const alertKey = useMemo(() => {
-    const latest = rows.find((r) => isConfluence(r))
-    if (!latest) return ""
-    return `${latest.id ?? 0}-${latest.time}`
-  }, [rows])
-
-  const alertMessage = useMemo(() => {
-    const latest = rows.find((r) => isConfluence(r))
-    return latest?.message ?? ""
-  }, [rows])
+    if (!validSetup?.key || !validSetup.time) return ""
+    const setupTime = toSeconds(validSetup.time)
+    const matchingRow = rows.find((row) => isConfluence(row) && toSeconds(row.time) === setupTime)
+    return matchingRow ? validSetup.key : ""
+  }, [rows, validSetup])
 
   // keep the newest row in view (list is newest-first; scroll to top on mount)
   useEffect(() => {
@@ -61,6 +66,10 @@ export default function SignalLog({ signals }: { signals: SignalRow[] }) {
       <ul ref={logRef} className="signal-log" aria-label="Signal engine terminal log">
         {rows.map((s, i) => {
           const confluence = isConfluence(s)
+          const allFlags = hasAllFlags(s)
+          const currentValid = Boolean(
+            confluence && validSetup?.key && validSetup.time && toSeconds(s.time) === toSeconds(validSetup.time),
+          )
           const { tag, tagClass } = rowMeta(s)
           return (
             <li
@@ -75,13 +84,21 @@ export default function SignalLog({ signals }: { signals: SignalRow[] }) {
               <span className={`log-tag ${tagClass}`}>{tag}</span>
               {s.direction ? <span className={`log-dir ${s.direction}`}>{s.direction.toUpperCase()}</span> : null}
               <span className="log-msg">{s.message}</span>
-              {confluence ? <span className="log-badge">3/3 CONFLUENCE</span> : null}
+              {allFlags ? (
+                <span className="log-badge">
+                  {currentValid ? "VALID PAPER SETUP" : s.agreement === true ? "3/3 AGREEMENT · RESEARCH ONLY" : s.agreement === false ? "3/3 PRESENT · NO FULL AGREEMENT" : "LEGACY · AGREEMENT UNVERIFIED"}
+                </span>
+              ) : null}
             </li>
           )
         })}
       </ul>
-      {alertKey ? (
-        <AlertToast alertKey={alertKey} message={alertMessage} confluence={Boolean(alertKey)} />
+      {alertKey && validSetup ? (
+        <AlertToast
+          alertKey={alertKey}
+          message={`Account 04 passed every rule: ${validSetup.direction} paper setup. See the validated risk plan.`}
+          confluence
+        />
       ) : null}
     </>
   )

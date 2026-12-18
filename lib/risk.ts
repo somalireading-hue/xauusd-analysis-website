@@ -1,16 +1,15 @@
-/**
- * ATR-based risk plan — entry / stop / targets from cached candles and the
- * most recent 3-way-confluence verdict. Pure functions; no network, no
- * fabrication. Everything is derived from data.candles + data.signals + data.bos.
- *
- * The SL distance is 1.5 × ATR (stop beyond current noise). Targets are in
- * risk-multiples from the stop: TP1 = 1× risk (R:R 1:1), TP2 = 2× (1:2),
- * TP3 = 3× (1:3). These are reference numbers for the user to calculate with,
- * not an order or an automated recommendation.
- */
+/** ATR-based research plan for the default virtual account. */
 
 import type { DashboardData } from "./types"
 import { currentAtr } from "./indicators"
+import {
+  candleClosedAt,
+  closedCandles,
+  currentStrategySetup,
+  DEFAULT_STRATEGY_ID,
+  STOP_ATRS,
+  TARGET_R,
+} from "./strategies"
 
 export type RiskBias = "BEARISH" | "BULLISH" | "NEUTRAL"
 
@@ -23,67 +22,71 @@ export interface RiskLevel {
 }
 
 export interface RiskPlan {
-  /** last close (reference entry) */
-  entry: number
-  /** Wilder ATR(14) in price units */
+  valid: boolean
+  reason: string
+  strategyId: string
+  strategyName: string
+  confluenceScore: number
+  setupKey: string | null
+  signalTime: string | null
+  /** Last closed price, exposed only for a valid setup; not a guaranteed fill. */
+  entry: number | null
   atr: number
-  /** ATR as a share of price, 0–100 */
   atrPct: number
-  /** stop distance = 1.5 × ATR */
   risk: number
-  /** stop distance as a share of price, 0–100 */
   riskPct: number
   bias: RiskBias
-  /** stop / target prices; null while bias is unresolved or data is thin */
   stop: RiskLevel | null
   tp1: RiskLevel | null
   tp2: RiskLevel | null
   tp3: RiskLevel | null
 }
 
-const STOP_ATRS = 1.5
-
-/** Most recent actionable verdict from the signal table, else structure, else neutral.
- *  Accepts SCAN / SWEEP / SIGNAL rows — the scanner stores the same verdict
- *  (with direction) on each row, and full 3/3 confluence rows may not exist. */
-function biasOf(data: DashboardData): RiskBias {
-  const latestSignal = data.signals.find(
-    (s) => (s.direction === "bullish" || s.direction === "bearish"),
-  )
-  if (latestSignal) return latestSignal.direction === "bearish" ? "BEARISH" : "BULLISH"
-  const lastBos = data.bos[0]
-  if (lastBos?.direction === "bearish") return "BEARISH"
-  if (lastBos?.direction === "bullish") return "BULLISH"
-  return "NEUTRAL"
-}
-
-export function computeRiskPlan(data: DashboardData): RiskPlan | null {
-  const candles = data.candles
+export function computeRiskPlan(data: DashboardData, now = Date.now()): RiskPlan | null {
+  const candles = closedCandles(data.candles, data.interval, now)
   if (!candles.length) return null
   const last = candles[candles.length - 1]
-  if (!last || !isFinite(last.close) || last.close <= 0) return null
+  if (!last || !Number.isFinite(last.close) || last.close <= 0) return null
 
-  const atr = currentAtr(candles, 14)
-  if (!atr) return null
-
-  const entry = last.close
-  const risk = STOP_ATRS * atr
-  const bias = biasOf(data)
+  const setup = currentStrategySetup(data, DEFAULT_STRATEGY_ID, now)
+  const direction = setup?.direction
+  const setupAtr = typeof setup?.atr === "number" && Number.isFinite(setup.atr) && setup.atr > 0
+    ? setup.atr
+    : null
+  const displayedAtr = setupAtr ?? currentAtr(candles, 14) ?? 0
+  const valid = Boolean(
+    setup?.valid && setupAtr != null && setup.signal_time &&
+    candleClosedAt(setup.signal_time, data.interval) <= Math.floor(now / 1000) &&
+    (direction === "bullish" || direction === "bearish"),
+  )
+  const bias: RiskBias = valid ? (direction === "bearish" ? "BEARISH" : "BULLISH") : "NEUTRAL"
   const dir = bias === "BEARISH" ? -1 : bias === "BULLISH" ? 1 : 0
+  const referencePrice = last.close
+  const risk = STOP_ATRS * displayedAtr
+  // This is explicitly a last-close research reference. The journal's actual
+  // hypothetical fill is the next candle open with adverse slippage.
+  const entry = valid ? referencePrice : null
 
   const fmt = (dist: number, rr: number): RiskLevel | null =>
-    dir !== 0 ? { price: entry + dir * dist, dist, rr } : null
+    valid && entry != null && dir !== 0 ? { price: entry + dir * dist, dist, rr } : null
 
   return {
+    valid,
+    reason: setup?.reason ?? "Run a new scan to evaluate the default account",
+    strategyId: setup?.strategy_id ?? DEFAULT_STRATEGY_ID,
+    strategyName: setup?.strategy_name ?? "3/3 + Momentum",
+    confluenceScore: setup?.confluence_score ?? 0,
+    setupKey: valid ? setup?.setup_key ?? null : null,
+    signalTime: valid ? setup?.signal_time ?? null : null,
     entry,
-    atr,
-    atrPct: (atr / entry) * 100,
+    atr: displayedAtr,
+    atrPct: referencePrice > 0 ? (displayedAtr / referencePrice) * 100 : 0,
     risk,
-    riskPct: (risk / entry) * 100,
+    riskPct: referencePrice > 0 ? (risk / referencePrice) * 100 : 0,
     bias,
-    stop: dir !== 0 ? { price: entry - dir * risk, dist: risk, rr: 1 } : null,
+    stop: valid && entry != null && dir !== 0 ? { price: entry - dir * risk, dist: risk, rr: 1 } : null,
     tp1: fmt(risk, 1),
-    tp2: fmt(risk * 2, 2),
+    tp2: fmt(risk * TARGET_R, TARGET_R),
     tp3: fmt(risk * 3, 3),
   }
 }

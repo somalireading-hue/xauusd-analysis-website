@@ -1,5 +1,6 @@
 import type { DashboardData, IndicatorSummary, ScanRunRow, SignalRow } from "@/lib/types"
 import { hhmm } from "@/lib/indicators"
+import { currentStrategySetup, DEFAULT_STRATEGY_ID } from "@/lib/strategies"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -58,7 +59,7 @@ export function StatusBar({ data }: { data: DashboardData }) {
     <div className="status-bar">
       <span className="status-dot" data-status={status} />
       <span className="status-label">
-        {status === "ok" ? "Scan healthy" : status === "error" ? "Scan error" : status === "skipped" ? "Scan skipped (30-min guard)" : "No scan yet"}
+        {status === "ok" ? "Scan healthy" : status === "error" ? "Scan error" : status === "skipped" ? "Scan skipped (unchanged candle/cooldown)" : "No scan yet"}
       </span>
       <span className="status-meta">
         {run ? `last run ${fmtTime(run.finished_at ?? run.created_at)} · ${run.data_rows ?? 0} rows · ${run.source ?? "yfinance"}` : "never ran"}
@@ -154,9 +155,9 @@ export function LiqSummary({ data }: { data: DashboardData }) {
 /** 3-way confluence status lights — [STRUCT]/[LIQ]/[WAVES]. */
 export function ConfluenceLights({ data }: { data: DashboardData }) {
   const latest = latestConfluence(data)
-  const structure = latest?.c?.scan ?? data.bos.length > 0
-  const liquidity = latest?.c?.sweep ?? data.liquidity.some((l) => l.swept)
-  const waves = latest?.c?.signal ?? Boolean(data.scan?.momentum)
+  const structure = latest?.c?.scan ?? false
+  const liquidity = latest?.c?.sweep ?? false
+  const waves = latest?.c?.signal ?? false
 
   return (
     <div className="confluence-lights" role="presentation" aria-label="3-way confluence">
@@ -290,16 +291,17 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
   const emaAlign = run?.momentum?.ema_spread ?? 0
   const engaged = run?.momentum?.state ?? "NEUTRAL"
   const structure = data.bos[0]?.direction ?? "neutral"
-  const dir = latest?.row?.direction ? latest.row.direction.toUpperCase() : null
-  const signal = lights.scan ? `SCAN ✓${dir ? ` · ${dir}` : ""}` : "NEUTRAL"
+  const tradeSetup = currentStrategySetup(data, DEFAULT_STRATEGY_ID)
+  const tradeDirection = tradeSetup?.direction?.toUpperCase()
+  const signal = tradeSetup?.valid && tradeDirection ? `VALID · ${tradeDirection}` : `NO TRADE · ${score}/3`
 
   const rows = [
     { label: "EMA ALIGN", value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −" },
     { label: "PRICE RSI", value: rsi.toFixed(1) },
     { label: "MOMENTUM", value: String(engaged).toUpperCase() },
     { label: "STRUCTURE", value: String(structure).replace(/^./, (c) => c.toUpperCase()) },
-    { label: "CONFLUENCE", value: score === 3 ? "3/3 · 100%" : `${score}/3` },
-    { label: "SIGNAL", value: signal },
+    { label: "CONFLUENCE", value: score === 3 ? (tradeSetup?.valid ? "3/3 · AGREE" : "3/3 · PRESENT") : `${score}/3` },
+    { label: "TRADE PLAN", value: signal },
   ]
 
   return (
@@ -345,51 +347,61 @@ export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string;
 
 import type { RiskPlan } from "@/lib/risk"
 
-/** ATR + entry / stop / targets — full-width strip above the panes. */
+/** ATR + validated entry / stop / targets — full-width strip above the panes. */
 export function RiskMap({ plan }: { plan: RiskPlan | null }) {
   if (!plan) return null
 
-  const biasCls = plan.bias === "BEARISH" ? "bear" : plan.bias === "BULLISH" ? "bull" : "neutral"
+  const biasCls = plan.valid && plan.bias === "BEARISH" ? "bear" : plan.valid && plan.bias === "BULLISH" ? "bull" : "neutral"
   const fmt = (v: number | null) => (v == null ? "—" : v.toFixed(2))
 
   return (
-    <section className="risk-strip" role="region" aria-label="Risk and ATR reference">
+    <section className="risk-strip" role="region" aria-label="Validated paper trade plan">
       <div className="risk-strip-head">
         <span className="risk-kicker">Risk · ATR(14)</span>
-        <span className="risk-atr">{plan.atr.toFixed(2)}</span>
-        <span className="risk-atr-pct">{plan.atrPct.toFixed(2)}% of price</span>
-        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.bias}</span>
+        <span className="risk-atr">{plan.atr > 0 ? plan.atr.toFixed(2) : "—"}</span>
+        <span className="risk-atr-pct">{plan.atr > 0 ? `${plan.atrPct.toFixed(2)}% of price` : "ATR unavailable"}</span>
+        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.valid ? plan.bias : "NO TRADE"}</span>
       </div>
-      <div className="risk-cells">
-        <div className="risk-cell">
-          <span className="risk-label">Entry</span>
-          <span className="risk-value">{plan.entry.toFixed(2)}</span>
-          <span className="risk-sub">last close</span>
-        </div>
-        <div className="risk-cell risk-cell-stop">
-          <span className="risk-label">Stop · 1.5 ATR</span>
-          <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
-          <span className="risk-sub">
-            {plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}
-          </span>
-        </div>
-        {[
-          { t: "TP1", l: plan.tp1, note: "1× risk" },
-          { t: "TP2", l: plan.tp2, note: "2× risk" },
-          { t: "TP3", l: plan.tp3, note: "3× risk" },
-        ].map(({ t, l, note }) => (
-          <div key={t} className="risk-cell risk-cell-tp">
-            <span className="risk-label">{t}</span>
-            <span className="risk-value">{fmt(l?.price ?? null)}</span>
+      <div className="risk-account-line">
+        Account 04 · {plan.strategyName} · {plan.confluenceScore}/3 confluence
+      </div>
+      {plan.valid && plan.entry != null ? (
+        <div className="risk-cells">
+          <div className="risk-cell">
+            <span className="risk-label">Entry</span>
+            <span className="risk-value">{fmt(plan.entry)}</span>
+            <span className="risk-sub">last closed price · research reference, not a fill</span>
+          </div>
+          <div className="risk-cell risk-cell-stop">
+            <span className="risk-label">Stop · 1.5 ATR</span>
+            <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
             <span className="risk-sub">
-              {l ? `${note} · R:R 1:${l.rr}` : "direction unresolved"}
+              {plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}
             </span>
           </div>
-        ))}
-      </div>
+          {[
+            { t: "TP1", l: plan.tp1, note: "1× risk" },
+            { t: "TP2", l: plan.tp2, note: "2× risk" },
+            { t: "TP3", l: plan.tp3, note: "3× risk" },
+          ].map(({ t, l, note }) => (
+            <div key={t} className="risk-cell risk-cell-tp">
+              <span className="risk-label">{t}</span>
+              <span className="risk-value">{fmt(l?.price ?? null)}</span>
+              <span className="risk-sub">{l ? `${note} · R:R 1:${l.rr}` : "direction unresolved"}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="no-trade-panel" role="status">
+          <strong>NO VALID TRADE</strong>
+          <span>{plan.reason}</span>
+          <small>ENTRY, stop and targets are hidden until Account 04 passes every rule.</small>
+        </div>
+      )}
       <p className="risk-note">
-        ATR-referenced levels (stop 1.5×ATR, targets in risk multiples) — size the trade yourself. Not an order.
+        Research reference only — not an order or a guarantee. Journal entries use the immediate next candle open with adverse slippage; strategy accounts use a common 2R exit.
       </p>
+      <a className="strategy-lab-link" href="#strategy-lab">Compare 9 paper accounts + position history ↓</a>
     </section>
   )
 }
