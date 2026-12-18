@@ -991,14 +991,24 @@ body {
 /* Confluence table (signals pane, top-right) */
 .confluence-table {
   width: 100%;
-  border-radius: 10px;
-  background: rgba(7, 9, 16, 0.88);
+  border-radius: 12px;
+  background: rgba(7, 9, 16, 0.92);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(45, 212, 191, 0.32);
   padding: 10px 12px;
   font-family: var(--font-mono);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.confluence-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: #2dd4bf;
+  border-bottom: 1px solid rgba(45, 212, 191, 0.22);
+  padding-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .confluence-row {
@@ -1115,7 +1125,33 @@ body {
 /* ================================================================== */
 
 @media (max-width: 720px) {
-  .ops-shell { padding: 10px 12px 30px; }
+  .ops-shell { padding: 10px 12px 34px; }
+
+  /* Risk strip — compact: ENTRY/STOP on row 1, TP1/TP2/TP3 on row 2 */
+  .risk-strip { padding: 11px 12px 10px; gap: 9px; }
+  .risk-strip-head { gap: 8px; margin-bottom: 8px; }
+  .risk-kicker { font-size: 9px; letter-spacing: 0.18em; }
+  .risk-atr { font-size: 21px; }
+  .risk-atr-pct { font-size: 10px; }
+  .risk-bias { font-size: 9px; padding: 3px 10px; }
+  .risk-cells { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .risk-cells > .risk-cell:nth-child(1) { grid-column: span 3; }
+  .risk-cells > .risk-cell:nth-child(2) { grid-column: span 3; }
+  .risk-cells > .risk-cell:nth-child(3) { grid-column: span 2; }
+  .risk-cells > .risk-cell:nth-child(4) { grid-column: span 2; }
+  .risk-cells > .risk-cell:nth-child(5) { grid-column: span 2; }
+  .risk-cell { padding: 8px 9px; gap: 3px; }
+  .risk-label { font-size: 8px; letter-spacing: 0.1em; }
+  .risk-value { font-size: 14.5px; }
+  .risk-sub { font-size: 9px; }
+  .risk-note { font-size: 9px; line-height: 1.45; margin-top: 8px; }
+}
+
+@media (min-width: 721px) {
+  .ops-shell { padding-bottom: 44px; }
+}
+@media (max-width: 720px) {
+  .ops-shell { padding: 10px 12px 34px; }
 
   .ops-header {
     flex-direction: column;

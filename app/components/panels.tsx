@@ -289,6 +289,7 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
 
   return (
     <div className="confluence-table">
+      <div className="confluence-title">CONFLUENCE</div>
       {rows.map((r) => (
         <div key={r.label} className="confluence-row">
           <span className="confluence-label">{r.label}</span>
