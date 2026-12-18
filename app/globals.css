@@ -661,6 +661,19 @@ body {
   flex-direction: column;
 }
 
+.signal-log-context {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 9px 14px 0;
+  color: #5b6b82;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+}
+
 .signal-log {
   list-style: none;
   margin: 0;
@@ -692,6 +705,7 @@ body {
 
 .log-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 9px;
   padding: 8px 10px;
@@ -703,9 +717,10 @@ body {
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
-.log-ts { color: #5b6b82; font-size: 10px; letter-spacing: 0.04em; white-space: nowrap; }
+.log-ts { color: #5b6b82; font-size: 10px; letter-spacing: 0.04em; white-space: nowrap; flex: none; }
 
 .log-tag {
+  flex: none;
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.16em;
@@ -720,6 +735,7 @@ body {
 .tag-generic { background: rgba(148, 163, 184, 0.1); color: #b6c3d4; border: 1px solid rgba(148, 163, 184, 0.25); }
 
 .log-dir {
+  flex: none;
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -731,9 +747,16 @@ body {
 .log-dir.bullish { color: #34f5c5; background: rgba(52, 245, 197, 0.1); border: 1px solid rgba(52, 245, 197, 0.28); }
 .log-dir.bearish { color: #ff5f7e; background: rgba(255, 95, 126, 0.1); border: 1px solid rgba(255, 95, 126, 0.28); }
 
-.log-msg { color: #c7d2e0; flex: 1; min-width: 0; word-break: break-word; }
+.log-msg {
+  color: #c7d2e0;
+  flex: 1 1 12rem;
+  min-width: min(12rem, 100%);
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
 
 .log-badge {
+  flex: none;
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.14em;
@@ -784,12 +807,22 @@ body {
 .toast-tag {
   font-size: 10px;
   font-weight: 700;
+  line-height: 1.5;
   letter-spacing: 0.2em;
   color: #67e8f9;
   margin-bottom: 6px;
+  padding-right: 26px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.toast-msg { font-size: 11.5px; line-height: 1.55; color: #e2e8f0; }
+.toast-msg {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #e2e8f0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .toast-close {
   position: absolute;
@@ -1265,7 +1298,12 @@ body {
   .confluence-lights .light { font-size: 8.5px; padding: 3px 7px; }
 
   .signal-feed-wrap { margin-top: 6px; }
+  .signal-log-context { padding: 8px 12px 0; font-size: 8.5px; }
   .pane-signals .signal-log { max-height: 190px; }
+  .log-row { align-items: flex-start; gap: 6px; }
+  .log-msg { flex-basis: 100%; }
+  .log-badge { margin-left: auto; }
+  .toast { right: max(12px, env(safe-area-inset-right)); width: min(380px, calc(100vw - 24px)); }
 }
 
 @media (min-width: 721px) {

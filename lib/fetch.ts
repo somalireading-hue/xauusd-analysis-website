@@ -1,4 +1,5 @@
 import { getAnonClient } from "./supabase"
+import { FUTURES_SYMBOL, SPOT_SYMBOL } from "./feed"
 import type {
   DashboardData,
   ScanRunRow,
@@ -13,11 +14,9 @@ import type {
   PreviousHighLowRow,
 } from "./types"
 
-const SYMBOL = "GC=F"
-
 const EMPTY: DashboardData = {
   configured: false,
-  symbol: SYMBOL,
+  symbol: FUTURES_SYMBOL,
   interval: "1h",
   candles: [],
   swings: [],
@@ -35,6 +34,7 @@ const EMPTY: DashboardData = {
 async function query<T>(
   supabase: any,
   table: string,
+  symbol: string,
   interval: string,
   limit: number,
   select: string
@@ -42,7 +42,7 @@ async function query<T>(
   const { data, error } = await supabase
     .from(table)
     .select(select)
-    .eq("symbol", SYMBOL)
+    .eq("symbol", symbol)
     .eq("interval", interval)
     .order("time", { ascending: false })
     .limit(limit)
@@ -54,38 +54,46 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
   const supabase = getAnonClient()
   if (!supabase) return { ...EMPTY, interval }
 
-  const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] =
-    await Promise.all([
-      query<CandleRow>(supabase, "candles", interval, 200, "*"),
-      query<SwingRow>(supabase, "smc_swings", interval, 30, "*"),
-      query<BosRow>(supabase, "bos_choch_events", interval, 12, "*"),
-      query<OrderBlockRow>(supabase, "order_blocks", interval, 12, "*"),
-      query<FvgRow>(supabase, "fvgs", interval, 12, "*"),
-      query<LiquidityRow>(supabase, "liquidity_zones", interval, 15, "*"),
-      query<WaveRow>(supabase, "wave_swings", interval, 15, "*"),
-      query<SignalRow>(supabase, "signals", interval, 30, "*"),
-      query<PreviousHighLowRow>(supabase, "previous_high_low", interval, 5, "*"),
-      supabase
-        .from("scan_runs")
-        .select("*")
-        .eq("symbol", SYMBOL)
-        .eq("interval", interval)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),
-    ])
-
-  // candles sorted ascending for the chart (rows come back descending)
-  const candles = [...candlesRes.rows].reverse()
-
+  // Resolve the storage identity from the newest run before querying snapshots.
+  // A legacy GC=F run with source=spot still reads its original GC=F rows; the
+  // display helper labels that feed as XAU/USD. New corrected writes use XAU/USD.
   let scan: ScanRunRow | null = null
   let runError: string | null = null
+  let storageSymbol = FUTURES_SYMBOL
+  const runsRes = await supabase
+    .from("scan_runs")
+    .select("*")
+    .in("symbol", [FUTURES_SYMBOL, SPOT_SYMBOL])
+    .eq("interval", interval)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .then((r: any) => r, (e: any) => ({ data: null, error: { message: String(e) } }))
+
   if (runsRes.error) {
     runError = runsRes.error.message ?? "scan_runs query failed"
   } else {
     const rows = (runsRes.data as ScanRunRow[]) ?? []
     scan = rows.length ? rows[0] : null
+    if (scan?.symbol === FUTURES_SYMBOL || scan?.symbol === SPOT_SYMBOL) {
+      storageSymbol = scan.symbol
+    }
   }
+
+  const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes] =
+    await Promise.all([
+      query<CandleRow>(supabase, "candles", storageSymbol, interval, 200, "*"),
+      query<SwingRow>(supabase, "smc_swings", storageSymbol, interval, 30, "*"),
+      query<BosRow>(supabase, "bos_choch_events", storageSymbol, interval, 12, "*"),
+      query<OrderBlockRow>(supabase, "order_blocks", storageSymbol, interval, 12, "*"),
+      query<FvgRow>(supabase, "fvgs", storageSymbol, interval, 12, "*"),
+      query<LiquidityRow>(supabase, "liquidity_zones", storageSymbol, interval, 15, "*"),
+      query<WaveRow>(supabase, "wave_swings", storageSymbol, interval, 15, "*"),
+      query<SignalRow>(supabase, "signals", storageSymbol, interval, 30, "*"),
+      query<PreviousHighLowRow>(supabase, "previous_high_low", storageSymbol, interval, 5, "*"),
+    ])
+
+  // candles sorted ascending for the chart (rows come back descending)
+  const candles = [...candlesRes.rows].reverse()
 
   const firstError =
     candlesRes.error ||
@@ -101,7 +109,7 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
 
   return {
     configured: true,
-    symbol: SYMBOL,
+    symbol: storageSymbol,
     interval,
     candles,
     swings: swingsRes.rows,

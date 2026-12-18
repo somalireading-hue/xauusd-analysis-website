@@ -26,6 +26,25 @@ def _stamp():
     return datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
 
 
+def _utc_now():
+    """Injectable clock for provider timestamp validation tests."""
+    return pd.Timestamp.now(tz="UTC")
+
+
+def _validated_frame(out):
+    """Reject future bar opens; Twelve Data timestamps identify bar opening."""
+    if out is None or out.empty:
+        return out
+    latest_open = out["time"].iloc[-1]
+    now = _utc_now()
+    # Allow five minutes for clock skew, but never persist a future-opened bar.
+    if latest_open > now + pd.Timedelta(minutes=5):
+        raise ValueError(
+            f"provider returned future bar-open {latest_open.isoformat()}; now is {now.isoformat()}"
+        )
+    return out
+
+
 def _frame_from_yf(df):
     if df is None or len(df) == 0:
         return None
@@ -68,7 +87,7 @@ def fetch_futures_candles(symbol="GC=F", interval="1h", period="1mo"):
             progress=False,
             timeout=30,
         )
-        return _frame_from_yf(df)
+        return _validated_frame(_frame_from_yf(df))
     except Exception as e:  # noqa: BLE001 - network boundary; caller degrades gracefully
         print(f"[feeds] yfinance fetch failed: {e}")
         return None
@@ -111,12 +130,24 @@ def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
         values = payload.get("values")
         if not values:
             return None
+        meta = payload.get("meta") or {}
+        exchange_timezone = meta.get("exchange_timezone")
+        # Twelve Data honors timezone=UTC only for intraday bars. Daily and
+        # weekly bars remain in exchange-local time and need explicit metadata.
+        intraday = v not in {"1day", "1week", "1month"}
         rows = []
         for item in values:
-            # Naive values are UTC only because this request explicitly asked
-            # for timezone=UTC. Respect an offset if a provider includes one.
+            # Provider datetime is the bar-open time. Respect an explicit
+            # offset; localize naive values only using the documented context.
             t = pd.Timestamp(item["datetime"])
-            t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+            if t.tzinfo is None:
+                if intraday:
+                    t = t.tz_localize("UTC")
+                else:
+                    if not exchange_timezone:
+                        raise ValueError("daily/weekly feed is missing exchange_timezone")
+                    t = t.tz_localize(exchange_timezone)
+            t = t.tz_convert("UTC")
             rows.append(
                 {
                     "time": t,
@@ -130,7 +161,7 @@ def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
         if not rows:
             return None
         out = pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
-        return out
+        return _validated_frame(out)
     except Exception as e:  # noqa: BLE001
         print(f"[feeds] twelvedata spot fetch failed: {e}")
         return None

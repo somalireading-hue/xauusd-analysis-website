@@ -1,4 +1,7 @@
-/** Display-only feed identity. These labels do not imply causal alignment. */
+/** Shared feed identity and display labels; labels do not imply causal alignment. */
+
+export const FUTURES_SYMBOL = "GC=F"
+export const SPOT_SYMBOL = "XAU/USD"
 
 function normalized(source: string | null | undefined): string {
   return (source ?? "").trim().toLowerCase()
@@ -13,7 +16,7 @@ export function feedSymbol(fallback: string, source: string | null | undefined):
   const value = normalized(source)
   // A dual-feed label still needs its original futures symbol. The current
   // scanner's spot fallback is single-feed and is persisted as XAU/USD.
-  return isSpotSource(source) && !value.includes("yfinance") ? "XAU/USD" : fallback
+  return isSpotSource(source) && !value.includes("yfinance") ? SPOT_SYMBOL : fallback
 }
 
 export function feedLabel(source: string | null | undefined): string {

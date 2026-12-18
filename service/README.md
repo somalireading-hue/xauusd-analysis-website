@@ -26,7 +26,11 @@ Accepted intervals are `1h`, `4h`, `1d`, and `1wk`; sources are `futures` and
 `candle_limit` to 1–5000, and `swing_limit` to 1–1000. Request bodies are limited
 to 64 KiB. Malformed JSON and invalid parameters return HTTP 400 before any
 feed call. TwelveData intraday requests explicitly use `timezone=UTC` and
-`order=asc`; returned timestamps are normalized to aware UTC.
+`order=asc`; returned timestamps are normalized to aware UTC. Daily/weekly
+responses ignore that parameter, so their naive datetimes are localized with
+the response's `meta.exchange_timezone`; missing metadata is rejected. Provider
+`datetime` is treated as the bar open, and future opens beyond five minutes of
+clock skew are rejected for both spot and futures feeds.
 
 Returns a full analysis payload: candles, swings, BOS/CHOCH, order blocks, FVG,
 liquidity zones, previous high/low, wave records, confluence signals, momentum,

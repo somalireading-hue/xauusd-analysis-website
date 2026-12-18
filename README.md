@@ -92,7 +92,8 @@ schema was promoted.
 | `SUPABASE_URL` | dashboard | server-side cron writer |
 | `SUPABASE_SERVICE_ROLE_KEY` | dashboard | **sensitive** — cron writer, never exposed to the browser |
 | `CRON_SECRET` | dashboard | **sensitive** — Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` |
-| `PYTHON_SERVICE_URL` | dashboard | base URL of the Python service — **set after the service deploys** |
+| `PYTHON_SERVICE_URL` | dashboard | production/base URL of the Python service — **set after the service deploys** |
+| `PYTHON_SERVICE_URL_PREVIEW` | dashboard preview only | optional branch-scoped service preview URL; used only when `VERCEL_ENV=preview`, never in production |
 | `TWELVE_DATA_API_KEY` | service (optional) | spot XAU/USD candles; without it the service returns futures-only data |
 
 ## Deploy runbook
@@ -102,7 +103,7 @@ auto-deployments (preview). The production deployment is triggered explicitly
 (production target from the branch) since the branch is not `main`.
 
 1. `npm test && npm run typecheck && npm run build` and `PYTHONPATH=service pytest service/tests -q` (or let Vercel build). The UI tests use Node 22's built-in TypeScript stripping.
-2. Push the branch to GitHub — this creates preview deployments on both projects.
+2. For an isolated branch preview, set `PYTHON_SERVICE_URL_PREVIEW` to the service's branch URL with target `preview` and the current `git_branch`. Push the branch to GitHub — this creates preview deployments on both projects. Do not point the production `PYTHON_SERVICE_URL` at a preview deployment.
 3. Trigger production deployments of the dashboard and the Python service from
    the branch (production target, then verify both are `READY`/`PROMOTED`).
 4. Verify the service — `GET /api/analyze` on the service URL (should return
@@ -119,7 +120,7 @@ auto-deployments (preview). The production deployment is triggered explicitly
 ```bash
 npm install
 npm run dev        # dashboard (needs SUPABASE_URL + anon key in .env.local)
-npm test           # chart/signal visibility regression tests (Node 22+)
+npm test           # chart/signal, scan persistence/routing, and timestamp regressions (Node 22+)
 npm run build      # production build
 PYTHONPATH=service pytest service/tests -q   # Python service + research tests
 ```
@@ -134,6 +135,11 @@ order_blocks, fvgs, liquidity_zones, previous_high_low, wave_swings, signals,
 scan_runs, cache_meta (+ indexes, RLS read-only for `anon`, service-role-only
 writes). Migration `20261218000002_scan_runs_indicator_columns.sql` adds the
 momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
+
+Snapshot rows use the service's validated actual identity (`GC=F` for futures or
+`XAU/USD` for spot), not merely the requested symbol. Future bar-open timestamps
+and symbol/source mismatches are rejected before persistence. Legacy mislabeled
+rows are read in place for compatibility and are not automatically migrated.
 
 ## What the dashboard shows (the 4 indicators)
 
