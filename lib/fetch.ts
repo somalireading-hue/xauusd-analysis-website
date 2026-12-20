@@ -1,5 +1,5 @@
 import { getAnonClient } from "./supabase"
-import { readFuturesCandles } from "./candle-store"
+import { readFuturesCandles, readSpotCandles } from "./candle-store"
 import { STRATEGIES } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import type {
@@ -126,7 +126,7 @@ export function selectLatestBacktestRun(rows: StrategyBacktestRow[]): {
 
 async function getSpotDashboardData(supabase: any, interval: string): Promise<DashboardData> {
   const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] = await Promise.all([
-    query<CandleRow>(supabase, "candles", MARKET_SYMBOL, interval, 200, "*", MARKET_SOURCE),
+    readSpotCandles(supabase, MARKET_SYMBOL, interval, Date.now(), 200),
     query<SwingRow>(supabase, "smc_swings", MARKET_SYMBOL, interval, 30, "*"),
     query<BosRow>(supabase, "bos_choch_events", MARKET_SYMBOL, interval, 12, "*"),
     query<OrderBlockRow>(supabase, "order_blocks", MARKET_SYMBOL, interval, 12, "*"),
@@ -138,16 +138,14 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
     latestRunRequest(supabase, MARKET_SYMBOL, interval, MARKET_SOURCE),
   ])
 
-  // Enforce the identity again in the client; a mocked or compromised client
-  // cannot turn another instrument into the spot chart.
-  const rows = candlesRes.rows.filter((candle) =>
-    candle.symbol === MARKET_SYMBOL && candle.source === MARKET_SOURCE,
-  )
-  const candles = [...rows].reverse()
+  // The reader enforces identity, closed-candle, OHLC, and duplicate checks
+  // again in the client; a mocked or compromised client cannot relabel a feed.
+  const candles = candlesRes.candles
+  const quality = candlesRes.quality
   const runs = (runsRes.data as ScanRunRow[]) ?? []
   const scan = runs.length ? runs[0] : null
-  const identityError = candlesRes.rows.length !== rows.length
-    ? "Spot candle query returned a row with a different symbol/source"
+  const qualityError = quality && (quality.invalid || quality.duplicates || quality.excludedFuture || quality.excludedIncomplete)
+    ? `Spot candle quality: ${quality.invalid} invalid, ${quality.duplicates} duplicate, ${quality.excludedFuture} future, ${quality.excludedIncomplete} forming row(s); invalid rows excluded`
     : null
 
   return {
@@ -168,7 +166,7 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
     paperPositions: [],
     paperAccounts: [],
     error: candlesRes.error || swingsRes.error || bosRes.error || obRes.error || fvgRes.error ||
-      liqRes.error || waveRes.error || sigRes.error || pdhRes.error || runsRes.error?.message || identityError || null,
+      liqRes.error || waveRes.error || sigRes.error || pdhRes.error || runsRes.error?.message || qualityError || null,
   }
 }
 

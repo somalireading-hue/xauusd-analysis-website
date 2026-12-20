@@ -16,7 +16,7 @@ interface Filter {
   value: unknown
 }
 
-function mockSupabase(cacheRows: any[] = []) {
+function mockSupabase(cacheRows: any[] = [], candleRows: any[] = []) {
   const writes: Write[] = []
   const filters: Filter[] = []
   const rpcCalls: Array<{ name: string; args: any }> = []
@@ -68,7 +68,12 @@ function mockSupabase(cacheRows: any[] = []) {
       return Promise.reject(new Error(`unexpected RPC ${name}`))
     },
     from(table: string) {
-      return builder(table, table === "cache_meta" ? { data: cacheRows, error: null } : undefined)
+      const result = table === "cache_meta"
+        ? { data: cacheRows, error: null }
+        : table === "candles"
+          ? { data: candleRows, error: null }
+          : undefined
+      return builder(table, result)
     },
   }
 }
@@ -179,13 +184,25 @@ test("symbol/source mismatch is rejected before any persistence write", async (t
 })
 
 test("fresh correctly identified spot cache can skip the service request", async (t) => {
+  const now = Date.now()
   const db = mockSupabase([{
     symbol: "XAU/USD",
     source: "spot",
-    rows: 200,
-    last_fetched_at: new Date().toISOString(),
+    rows: 1,
+    last_fetched_at: new Date(now).toISOString(),
+  }], [{
+    symbol: "XAU/USD",
+    interval: "1h",
+    time: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
+    open: 100,
+    high: 102,
+    low: 99,
+    close: 101,
+    volume: 0,
+    source: "spot",
+    fetched_at: new Date(now).toISOString(),
   }])
-  const requests = mockService(t, servicePayload())
+  const requests = mockService(t, servicePayload(now))
 
   const result = await runSpotInterval(db, "1h")
 
@@ -193,6 +210,33 @@ test("fresh correctly identified spot cache can skip the service request", async
   assert.equal(result.symbol, "XAU/USD")
   assert.equal(requests.length, 0)
   assert.equal(db.writes.length, 0)
+})
+
+test("fresh metadata with forming spot candles cannot suppress a verified refresh", async (t) => {
+  const now = Date.now()
+  const db = mockSupabase([{
+    symbol: "XAU/USD",
+    source: "spot",
+    rows: 1,
+    last_fetched_at: new Date(now).toISOString(),
+  }], [{
+    symbol: "XAU/USD",
+    interval: "1h",
+    time: new Date(now - 30 * 60 * 1000).toISOString(),
+    open: 100,
+    high: 102,
+    low: 99,
+    close: 101,
+    volume: 0,
+    source: "spot",
+  }])
+  const requests = mockService(t, servicePayload(now))
+
+  const result = await runSpotInterval(db, "1h")
+
+  assert.equal(result.status, "ok")
+  assert.equal(requests.length, 1)
+  assert.ok(db.rpcCalls.some((call) => call.name === "save_spot_scan"))
 })
 
 test("preview scans use the preview service override", async (t) => {

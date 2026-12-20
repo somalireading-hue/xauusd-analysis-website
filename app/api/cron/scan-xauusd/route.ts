@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { getServiceClient } from "@/lib/supabase"
-import { runScan, scanSummary } from "@/lib/scan"
+import { runAllScans, scanSummary } from "@/lib/scan"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -34,7 +34,7 @@ export async function GET(req: Request) {
     )
   }
 
-  const results = await runScan(supabase)
+  const results = await runAllScans(supabase)
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },

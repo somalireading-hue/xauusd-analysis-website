@@ -25,9 +25,10 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
 
       const intervals: any[] = Array.isArray(data?.intervals) ? data.intervals : []
       const errors = intervals.filter((r) => r?.status === "error" || r?.error).map((r) => r.error as string)
-      const allOk = intervals.length === 2 && intervals.every((r) => r?.status === "ok")
-      const allSkipped = intervals.length === 2 && intervals.every((r) => r?.status === "skipped")
-      const noErrors = intervals.length === 2 && intervals.every((r) => r?.status === "ok" || r?.status === "skipped")
+      const expected = 4 // GC=F and XAU/USD, each at 1H and 4H.
+      const allOk = intervals.length === expected && intervals.every((r) => r?.status === "ok")
+      const allSkipped = intervals.length === expected && intervals.every((r) => r?.status === "skipped")
+      const noErrors = intervals.length === expected && intervals.every((r) => r?.status === "ok" || r?.status === "skipped")
       const err = errors[0] ?? data?.error
 
       if (!resp.ok || !noErrors) {
@@ -35,7 +36,7 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
       } else if (allOk && intervals.some((row) => row?.confirmed)) {
         setFeedback({
           kind: "ok",
-          message: intervals.map((row) => `${row.interval}: ${row.note ?? "saved"}`).join(" · ").slice(0, 500),
+          message: intervals.map((row) => `${row.symbol ?? (row.source === "spot" ? "XAU/USD" : "GC=F")} ${row.interval}: ${row.note ?? "saved"}`).join(" · ").slice(0, 500),
         })
       } else if (allOk) {
         const inserted = intervals.reduce((sum, row) => sum + Number(row?.paper?.inserted ?? 0), 0)
@@ -46,9 +47,9 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
         const journal = inserted || activated || closed || expired
           ? ` · paper +${inserted} / active ${activated} / closed ${closed} / expired ${expired}`
           : ""
-        setFeedback({ kind: "ok", message: `✓ rescanned both intervals${journal} · ${forming} forming row(s) excluded` })
+        setFeedback({ kind: "ok", message: `✓ rescanned both markets and intervals${journal} · ${forming} forming row(s) excluded` })
       } else {
-        const notes = intervals.map((row) => `${row.interval}: ${row.status === "ok" ? "saved" : row.note ?? "skipped"}`).join(" · ")
+        const notes = intervals.map((row) => `${row.symbol ?? (row.source === "spot" ? "XAU/USD" : "GC=F")} ${row.interval}: ${row.status === "ok" ? "saved" : row.note ?? "skipped"}`).join(" · ")
         setFeedback({
           kind: "skipped",
           message: allSkipped ? `No new scan needed — ${notes}` : `Partial refresh — ${notes}`,
@@ -82,7 +83,7 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
         </span>
       ) : null}
       <span className="run-scan-note">
-        {adminConfigured ? `${interval} · both 1H/4H · admin key · 20s cooldown` : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
+        {adminConfigured ? "GC=F + XAU/USD · 1H/4H · admin key · 20s cooldown" : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
       </span>
     </div>
   )

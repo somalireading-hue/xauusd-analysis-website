@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { authorizeStrategyAdmin } from "@/lib/admin-auth"
 import { getServiceClient } from "@/lib/supabase"
-import { runScan, scanSummary } from "@/lib/scan"
+import { runAllScans, scanSummary } from "@/lib/scan"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
     )
   }
 
-  const results = await runScan(supabase, { force, adminKey: auth.key })
+  const results = await runAllScans(supabase, { force, adminKey: auth.key })
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },

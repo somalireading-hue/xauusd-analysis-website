@@ -1,7 +1,23 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
-import { normalizeSpotCandles, runScan, validateSpotPayload } from "./scan"
+import { normalizeSpotCandles, runScan, scanSummary, validateSpotPayload } from "./scan"
+
+test("scan summary accepts complete combined skipped results and rejects partial markets", () => {
+  const futures = [
+    { interval: "1h", status: "skipped" as const },
+    { interval: "4h", status: "skipped" as const },
+  ]
+  const spot = [
+    { interval: "1h", status: "skipped" as const, symbol: MARKET_SYMBOL, source: MARKET_SOURCE },
+    { interval: "4h", status: "skipped" as const, symbol: MARKET_SYMBOL, source: MARKET_SOURCE },
+  ]
+  const combined = [...futures.map((row) => ({ ...row, source: "futures" as const })), ...spot]
+  assert.equal(scanSummary(combined).ok, true)
+  assert.equal(scanSummary(futures).ok, true, "legacy futures-only summaries remain supported")
+  assert.equal(scanSummary([...futures, ...spot.slice(0, 1)]).ok, false)
+  assert.equal(scanSummary([]).ok, false)
+})
 
 test("spot cache validation accepts only canonical XAU/USD spot identity", () => {
   assert.equal(validateSpotPayload({ symbol: MARKET_SYMBOL, source: MARKET_SOURCE }), null)

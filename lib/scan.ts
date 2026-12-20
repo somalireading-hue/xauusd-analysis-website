@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto"
 import type { CandleRow, StrategySetup } from "./types"
 import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
+import { readSpotCandles } from "./candle-store"
 import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation"
@@ -538,7 +539,19 @@ export async function runSpotInterval(
       .maybeSingle()
     if (cacheError) return errorResult(`Spot cache check failed: ${cacheError.message}`)
     const cache = Array.isArray(cacheData) ? cacheData[0] : cacheData
-    const validCache = cache?.symbol === SPOT_SYMBOL && cache?.source === MARKET_SOURCE
+    let validCache = cache?.symbol === SPOT_SYMBOL && cache?.source === MARKET_SOURCE
+    if (validCache) {
+      // Metadata alone is not enough: legacy spot rows may include forming,
+      // duplicate, or malformed candles. Validate the actual cache before it
+      // can suppress a provider refresh.
+      const cached = await readSpotCandles(supabase, SPOT_SYMBOL, interval, Date.now(), 500)
+      if (cached.error) return errorResult(`Spot cache candle check failed: ${cached.error}`)
+      const quality = cached.quality
+      if (!quality || quality.candles.length === 0 || quality.invalid > 0 || quality.duplicates > 0 ||
+          quality.excludedFuture > 0 || quality.excludedIncomplete > 0) {
+        validCache = false
+      }
+    }
 
     if (validCache && cache?.last_fetched_at && (cache.rows ?? 0) > 0) {
       const ageMs = Date.now() - Date.parse(cache.last_fetched_at)
@@ -724,6 +737,27 @@ export async function runSpotScan(supabase: any, options: Omit<RunOptions, "mark
   return runScan(supabase, { ...options, market: "spot" })
 }
 
+/** Refresh both independent dashboard snapshots without changing runScan's
+ *  backward-compatible futures default. */
+export async function runAllScans(supabase: any, options: Omit<RunOptions, "market"> = {}): Promise<RunResult[]> {
+  const [futures, spot] = await Promise.all([
+    runScan(supabase, { ...options, market: "futures" }),
+    runScan(supabase, { ...options, market: "spot" }),
+  ])
+  return [
+    ...futures.map((result) => ({
+      ...result,
+      symbol: result.symbol ?? SYMBOL,
+      source: result.source ?? "futures",
+    })),
+    ...spot.map((result) => ({
+      ...result,
+      symbol: result.symbol ?? SPOT_SYMBOL,
+      source: result.source ?? MARKET_SOURCE,
+    })),
+  ]
+}
+
 /** The legacy interval name is retained for integrations; new code should select
  *  runScan's explicit market option. */
 export async function runInterval(supabase: any, interval: string, force = false, adminKey?: string): Promise<RunResult> {
@@ -732,7 +766,20 @@ export async function runInterval(supabase: any, interval: string, force = false
 
 export function scanSummary(results: RunResult[]) {
   const anyOk = results.some((result) => result.status === "ok")
-  const allOk = results.length === INTERVALS.length && results.every((result) => result.status === "ok" || result.status === "skipped")
+  // Legacy futures results omitted source; treat that omission as futures,
+  // while requiring every combined-run result to have a known market after
+  // runAllScans normalizes it.
+  const futures = results.filter((result) => !result.source || result.source === "futures")
+  const spot = results.filter((result) => result.source === "spot")
+  const hasFutures = futures.length > 0
+  const hasSpot = spot.length > 0
+  const knownMarkets = futures.length + spot.length === results.length
+  const futuresHealthy = !hasFutures || (futures.length === INTERVALS.length &&
+    futures.every((result) => result.status === "ok" || result.status === "skipped"))
+  const spotHealthy = !hasSpot || (spot.length === INTERVALS.length &&
+    spot.every((result) => result.status === "ok" || result.status === "skipped"))
+  const expectedCount = (hasFutures ? INTERVALS.length : 0) + (hasSpot ? INTERVALS.length : 0)
+  const allOk = results.length > 0 && knownMarkets && results.length === expectedCount && futuresHealthy && spotHealthy
   return {
     ok: allOk,
     anyOk,

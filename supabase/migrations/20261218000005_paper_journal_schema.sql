@@ -118,4 +118,3 @@ as $$
         rules jsonb
     );
 $$;
-

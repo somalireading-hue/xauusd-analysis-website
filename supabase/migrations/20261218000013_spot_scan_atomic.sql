@@ -23,6 +23,7 @@ declare
     v_count integer;
     v_distinct integer;
     v_scan_run_id bigint;
+    v_cleaned integer := 0;
 begin
     if v_seconds = 0 or p_symbol is distinct from 'XAU/USD' or v_source is distinct from 'spot'
        or jsonb_typeof(p_payload) is distinct from 'object' then
@@ -59,6 +60,23 @@ begin
     end if;
 
     v_started := coalesce((p_payload ->> 'started_at')::timestamptz, v_now);
+
+    -- Remove only stale/invalid rows for this claimed spot interval. Valid
+    -- older history is retained, and the cleanup is atomic with the snapshot.
+    delete from public.candles c
+    where c.symbol = p_symbol and c.interval = p_interval
+      and (c.time + make_interval(secs => v_seconds) > v_now
+           or c.open is null or c.high is null or c.low is null or c.close is null
+           or c.open <= 0 or c.high <= 0 or c.low <= 0 or c.close <= 0
+           or c.high < c.low or c.high < c.open or c.high < c.close
+           or c.low > c.open or c.low > c.close);
+    get diagnostics v_cleaned = row_count;
+    p_payload := jsonb_set(
+        p_payload, '{data_quality}',
+        coalesce(p_payload -> 'data_quality', '{}'::jsonb) ||
+            jsonb_build_object('removed_stale_cache_rows', v_cleaned),
+        true
+    );
 
     insert into public.candles (
         symbol, interval, time, open, high, low, close, volume, source, fetched_at

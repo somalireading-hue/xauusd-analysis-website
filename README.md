@@ -98,8 +98,9 @@ Apply the migrations in filename order through Supabase:
 - `20261218000003_strategy_lab.sql` through `20261218000011_scan_phase_and_cache_cleanup.sql`
   add strategy, paper-journal, atomic operation, reconciliation, and cadence
   protections.
-- `20261218000012_spot_source_defaults.sql` records the spot default for new
-  generic rows; operational writers still send explicit identities.
+- `20261218000012_explicit_source_identity.sql` removes implicit source defaults
+  so a legacy writer cannot silently label `GC=F` as spot (or vice versa).
+  Existing rows are not rewritten; consolidated writers send identities explicitly.
 - `20261218000013_spot_scan_atomic.sql` adds the service-role-only
   `save_spot_scan` RPC. It requires an active `XAU/USD` claim and `source=spot`,
   validates unique closed candles, and writes the complete spot snapshot in one

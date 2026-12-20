@@ -82,6 +82,7 @@ export function validateCachedCandles(
       close: candle.close,
       volume: Number.isFinite(candle.volume) && candle.volume >= 0 ? candle.volume : 0,
       ...(candle.source != null ? { source: candle.source } : {}),
+      ...(typeof candle.fetched_at === "string" ? { fetched_at: candle.fetched_at } : {}),
     })
   }
   return {
