@@ -3,7 +3,7 @@
 **Integration branch:** `arena/b370f942-xauusd-analysis-website`
 **Base:** `main` at `cfd80bf73b42c4321d48820ff2550c916258be7a`
 **Date:** 2026-12-20
-**Consolidated PR:** this branch; the GitHub PR URL is the replacement for source PRs #3, #4, and #5.
+**Consolidated PR:** #6 — https://github.com/somalireading-hue/xauusd-analysis-website/pull/6
 
 ## Scope and source inventory
 
@@ -48,6 +48,7 @@ The connected Supabase project was inspected read-only. Its migration history en
 | Supabase schema review | Read-only checks confirmed the expected tables, columns, claim/save helper functions, and migration history through `011`. No write query was executed. |
 | HTTP smoke checks | `/` and `/?interval=4h` returned 200 with all dashboard sections and honest no-configuration state. `/api/quotes` returned 200 with two unavailable identities when unconfigured. |
 | Authorization smoke checks | Missing/invalid cron and admin credentials returned 401; a cross-origin admin request returned 403. No authorized scan or backtest was invoked. |
+| GitHub PR checks | PR #6 Vercel Preview Comments, dashboard preview, and Python service preview checks all passed. |
 | Diff review | No conflict markers or whitespace errors; source-path coverage audit found no missing feature files except the intentionally renamed unapplied migration draft. |
 | Responsive static review | CSS braces are balanced and 13 media queries are present. **Browser-based responsive E2E was not run.** |
 
@@ -57,8 +58,8 @@ The connected Supabase project was inspected read-only. Its migration history en
 2. **Authenticated runtime:** configure and verify the dashboard/service environment and run an authorized Preview scan. Local route checks intentionally stopped at missing/invalid credentials; no live provider or database write was tested.
 3. **Responsive browser E2E:** verify the chart, PO3 table, Strategy Lab, quote cards, and signal log at mobile/tablet/desktop widths in a real browser. No browser runtime is available in this sandbox.
 4. **Legacy data:** the read-only audit found historical `GC=F` rows with old `spot` labels. They were left untouched. Any recovery or cleanup requires a separate audited, authorized scan/migration plan; the new code excludes mismatched reads and fails closed.
-5. **Deployment:** no production deployment, promotion, merge, or original-PR closure has been performed by this integration work.
+5. **Deployment:** no production deployment, promotion, or merge has been performed. PR #6 remains open for review; the source PRs were closed only as replacements, not merged.
 
 ## Replacement relationship
 
-This branch is the single consolidated replacement for source PRs #3, #4, and #5. The source branches remain intact. After the consolidated PR is created and its contents are verified, the original PRs can be closed with links to this PR; do not close them before that verification.
+PR #6 is the single consolidated replacement for source PRs #3, #4, and #5. Its complete 111-file diff was verified against the local branch, and all of its checks passed. Replacement comments link each original PR to #6, and #3–#5 were then closed without merging or deleting their source branches. PR #6 remains open and unmerged.
