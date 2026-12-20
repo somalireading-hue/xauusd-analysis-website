@@ -1,10 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "crons": [
-    {
+  "schedules": {
+    "scan-xauusd": {
       "path": "/api/cron/scan-xauusd",
-      "schedule": "0 0 * * *"
+      "schedule": "*/15 * * * *",
+      "requestMethod": "GET"
     }
-  ]
+  }
 }
