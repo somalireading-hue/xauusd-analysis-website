@@ -13,7 +13,7 @@ import {
   TARGET_R,
   strategyById,
 } from "./strategies"
-import { hasCompatibleCandleSources, validateCachedCandles, type CandleQualityReport } from "./candle-quality"
+import { hasCompatibleCandleIdentity, validateCachedCandles, type CandleQualityReport } from "./candle-quality"
 import { FUTURES_SOURCE, readFuturesCandles } from "./candle-store"
 
 const SYMBOL = "GC=F"
@@ -53,6 +53,12 @@ function responseQualityError(payload: any, interval: string): string | null {
       payload?.meta?.symbol !== SYMBOL || payload?.meta?.interval !== interval || payload?.meta?.source !== "cache") {
     return "Backtest service response does not match the requested GC=F cache and interval"
   }
+  const providerConflict =
+    (payload && Object.prototype.hasOwnProperty.call(payload, "provider") && payload.provider !== "yfinance") ||
+    (payload?.meta && Object.prototype.hasOwnProperty.call(payload.meta, "provider") && payload.meta.provider !== "yfinance")
+  if (providerConflict) {
+    return "Backtest service response has a conflicting provider; expected authorized futures/yfinance cache"
+  }
   const metaErrors = Object.entries(payload?.meta ?? {})
     .filter(([key]) => key === "error" || key.endsWith("_error"))
     .map(([, value]) => String(value))
@@ -90,17 +96,19 @@ async function futuresSnapshotError(
     const [scanResult, metaResult] = await Promise.all([
       supabase
         .from("scan_runs")
-        .select("status, source, data_rows, finished_at, latest_close, strategy_setups")
+        .select("symbol, interval, status, source, data_rows, finished_at, latest_close, strategy_setups")
         .eq("symbol", SYMBOL)
         .eq("interval", interval)
+        .eq("source", "futures")
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
         .limit(1),
       supabase
         .from("cache_meta")
-        .select("source, rows, last_fetched_at")
+        .select("symbol, interval, source, rows, last_fetched_at")
         .eq("symbol", SYMBOL)
         .eq("interval", interval)
+        .eq("source", "futures")
         .limit(1),
     ])
     if (scanResult.error) return `Latest scan query failed: ${scanResult.error.message}`
@@ -108,11 +116,14 @@ async function futuresSnapshotError(
     const scan = scanResult.data?.[0]
     const meta = metaResult.data?.[0]
     if (!scan) return "No latest scan is available for the futures cache"
-    if (scan.status !== "ok" || scan.source !== "futures") {
-      return `Latest scan is ${String(scan.status)}/${String(scan.source)}, not ok/futures`
+    if (scan.symbol !== SYMBOL || scan.interval !== interval ||
+        scan.status !== "ok" || scan.source !== "futures") {
+      return `Latest scan identity/status is ${String(scan.symbol)}/${String(scan.interval)}/${String(scan.status)}/${String(scan.source)}, not GC=F/interval/ok/futures`
     }
     if (!meta) return "No cache metadata is available for the futures cache"
-    if (meta.source !== "futures") return `Cache metadata source is ${String(meta.source)}, not futures`
+    if (meta.symbol !== SYMBOL || meta.interval !== interval || meta.source !== "futures") {
+      return `Cache metadata identity is ${String(meta.symbol)}/${String(meta.interval)}/${String(meta.source)}, not GC=F/interval/futures`
+    }
 
     const setups = scan.strategy_setups
     const ids = Array.isArray(setups) ? new Set(setups.map((setup: any) => setup?.strategy_id)) : new Set()
@@ -150,12 +161,16 @@ async function confirmSavedRun(supabase: any, runId: string, interval: string): 
   try {
     const { data, error } = await supabase
       .from("strategy_backtests")
-      .select("strategy_id")
+      .select("symbol, interval, source, strategy_id")
       .eq("run_id", runId)
       .eq("symbol", SYMBOL)
       .eq("interval", interval)
+      .eq("source", FUTURES_SOURCE)
       .limit(10)
     if (error || !Array.isArray(data) || data.length !== STRATEGIES.length) return false
+    if (data.some((row: any) => row?.symbol !== SYMBOL || row?.interval !== interval || row?.source !== FUTURES_SOURCE)) {
+      return false
+    }
     const ids = new Set(data.map((row: { strategy_id: string }) => row.strategy_id))
     return ids.size === STRATEGIES.length && STRATEGIES.every((strategy) => ids.has(strategy.id))
   } catch {
@@ -514,10 +529,13 @@ export async function runStrategyBacktest(
     }
     const responseError = responseQualityError(payload, interval)
     if (responseError) return fail({ ok: false, status: 502, error: `${responseError}; no backtest was saved` })
-    if (!Array.isArray(payload.candles) || !hasCompatibleCandleSources(payload.candles, FUTURES_SOURCE)) {
-      return fail({ ok: false, status: 502, error: "Backtest service returned missing or non-futures candle rows; no backtest was saved" })
+    if (!Array.isArray(payload.candles) || !hasCompatibleCandleIdentity(payload.candles, SYMBOL, interval, FUTURES_SOURCE)) {
+      return fail({ ok: false, status: 502, error: "Backtest service returned missing or non-futures/mismatched candle identities; no backtest was saved" })
     }
-    const returnedQuality = validateCachedCandles(payload.candles, SYMBOL, interval, clock())
+    if (!hasCompatibleCandleIdentity(payload.candles, SYMBOL, interval, FUTURES_SOURCE, "yfinance")) {
+      return fail({ ok: false, status: 502, error: "Backtest service returned a conflicting candle provider; no backtest was saved" })
+    }
+    const returnedQuality = validateCachedCandles(payload.candles, SYMBOL, interval, clock(), FUTURES_SOURCE, "yfinance")
     if (returnedQuality.invalid || returnedQuality.duplicates || returnedQuality.excludedFuture ||
         returnedQuality.excludedIncomplete || !sameCandleWindow(returnedQuality.candles, candles)) {
       return fail({ ok: false, status: 502, error: "Backtest service changed or invalidated the requested candle window; no backtest was saved" })
@@ -531,6 +549,12 @@ export async function runStrategyBacktest(
       return fail({ ok: false, status: 502, error: "Backtest service did not return exactly nine distinct accounts" })
     }
     for (const row of backtests) {
+      if (row?.symbol !== SYMBOL || row?.interval !== interval || row?.source !== FUTURES_SOURCE) {
+        return fail({ ok: false, status: 502, error: "Backtest service returned a missing or conflicting account identity; no backtest was saved" })
+      }
+      if ("provider" in row && row.provider !== "yfinance") {
+        return fail({ ok: false, status: 502, error: "Backtest service returned a conflicting account provider; no backtest was saved" })
+      }
       const validationError = accountError(row, candles, interval)
       if (validationError) {
         return fail({ ok: false, status: 502, error: `${row?.strategy_id ?? "unknown account"}: ${validationError}; no backtest was saved` })
@@ -561,6 +585,7 @@ export async function runStrategyBacktest(
         run_id: runId,
         symbol: SYMBOL,
         interval,
+        source: FUTURES_SOURCE,
         strategy_name: spec.name,
         account: spec.account,
         rules: spec,

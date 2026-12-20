@@ -40,6 +40,12 @@ def _bounded_int(body, key, default, minimum, maximum):
 def _request_params(body):
     if not isinstance(body, dict):
         raise ValueError("JSON body must be an object")
+    has_symbol = "symbol" in body
+    has_source = "source" in body
+    if has_symbol != has_source:
+        raise ValueError("symbol and source must be provided together")
+    # Only a request with neither field is the original no-identity legacy
+    # request. A partial identity is explicit and must never be defaulted.
     symbol = body.get("symbol", "GC=F")
     interval = body.get("interval", "1h")
     period = body.get("period", "1mo")
@@ -71,9 +77,55 @@ def _spot_identity_error(frame):
     if frame is None:
         return None
     attrs = getattr(frame, "attrs", {}) or {}
-    if attrs.get("symbol") != "XAU/USD" or attrs.get("source") != "spot":
-        return "spot feed identity verification failed; no analysis returned"
+    if (attrs.get("symbol") != "XAU/USD" or attrs.get("source") != "spot"
+            or attrs.get("provider") != "twelvedata"):
+        return "spot feed identity/provider verification failed; no analysis returned"
     return feeds.spot_frame_time_error(frame)
+
+
+def _futures_identity_error(frame):
+    if frame is None:
+        return None
+    attrs = getattr(frame, "attrs", {}) or {}
+    if (attrs.get("symbol") != "GC=F" or attrs.get("source") != "futures"
+            or attrs.get("provider") != "yfinance"):
+        return "futures feed identity/provider verification failed; no analysis returned"
+    return feeds.futures_frame_time_error(frame)
+
+
+def _response_meta(symbol, source, interval, provider=None, **extra):
+    """Build response metadata without hiding the requested/original identity."""
+    meta = {
+        "symbol": symbol,
+        "interval": interval,
+        "source": source,
+        "data_rows": 0,
+    }
+    if provider is not None:
+        meta["provider"] = provider
+    meta.update(extra)
+    return meta
+
+
+def _identity_meta(symbol, source, explicit_market):
+    return {
+        "requested_symbol": symbol,
+        "requested_source": source,
+        "original_identity": {"symbol": symbol, "source": source},
+        "legacy_default": not explicit_market,
+    }
+
+
+def _error_payload(symbol, source, interval, error, *, provider=None, explicit_market=True,
+                   data_quality=None, **extra):
+    meta = _response_meta(symbol, source, interval, provider, **_identity_meta(symbol, source, explicit_market))
+    if data_quality is not None:
+        meta["data_quality"] = data_quality
+    meta.update(extra)
+    payload = {"ok": False, "error": error, "symbol": symbol, "source": source, "meta": meta}
+    if provider is not None:
+        payload["provider"] = provider
+    return payload
 
 
 class handler(BaseHTTPRequestHandler):
@@ -146,7 +198,12 @@ class handler(BaseHTTPRequestHandler):
             used = source
             df = None
             fallback_note = None
+            fallback_error = None
             cached_records = body.get("candles")
+            response_symbol = "XAU/USD" if source == "spot" else "GC=F"
+            row_symbol = response_symbol
+            row_source = "futures" if source == "cache" else source
+            provider = "twelvedata" if source == "spot" else "yfinance" if source in {"futures", "cache"} else None
 
             if source == "cache":
                 if not isinstance(cached_records, list) or not 1 <= len(cached_records) <= 500:
@@ -156,60 +213,88 @@ class handler(BaseHTTPRequestHandler):
                     if not isinstance(record, dict):
                         self._send_json(400, {"ok": False, "error": "cached candles must be objects"})
                         return
-                    if (record.get("symbol") is not None and record.get("symbol") != "GC=F") or (
-                        record.get("source") is not None and record.get("source") != "futures"
-                    ):
-                        self._send_json(400, {"ok": False, "error": "cached backtest contains a non-futures row"})
+                    # Authorized cache consumers may still send legacy OHLCV
+                    # rows with omitted identity. Explicit conflicting identity
+                    # is never inherited or relabeled.
+                    if (("symbol" in record and record["symbol"] != "GC=F") or
+                            ("source" in record and record["source"] != "futures") or
+                            ("interval" in record and record["interval"] != interval) or
+                            ("provider" in record and record["provider"] != "yfinance")):
+                        self._send_json(400, {"ok": False, "error": "cached backtest contains a conflicting market identity"})
                         return
                 df = feeds.frame_from_records(cached_records)
+                if df is not None:
+                    df.attrs.update(symbol="GC=F", source="futures", provider="yfinance")
                 used = "cache"
                 fallback_note = "Supabase cached futures candles"
             elif source == "spot":
                 df = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
                 identity_error = _spot_identity_error(df)
                 if identity_error:
-                    self._send_json(200, {
-                        "ok": False,
-                        "error": identity_error,
-                        "meta": {"symbol": "XAU/USD", "interval": interval, "source": "spot", "data_rows": 0},
-                    })
+                    self._send_json(200, _error_payload(
+                        "XAU/USD", "spot", interval, identity_error,
+                        provider="twelvedata", explicit_market=True,
+                    ))
+                    return
+                if df is None or len(df) < 30:
+                    self._send_json(200, _error_payload(
+                        "XAU/USD", "spot", interval,
+                        "spot candle data unavailable (Twelve Data); futures fallback is disabled",
+                        provider="twelvedata", explicit_market=True,
+                    ))
                     return
             else:
                 df = feeds.fetch_candles(symbol=symbol, interval=interval, period=period)
-                # Preserve the legacy resilient fallback, but report the actual
-                # instrument/feed. Atomic futures scanners reject this response.
+                identity_error = _futures_identity_error(df)
+                if identity_error:
+                    self._send_json(200, _error_payload(
+                        "GC=F", "futures", interval, identity_error,
+                        provider="yfinance", explicit_market=explicit_market,
+                    ))
+                    return
+                # Only the original no-identity request may try the verified
+                # spot fallback. Explicit futures failures stay futures errors.
                 if not explicit_market and (df is None or len(df) < 30):
                     spot = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
-                    if spot is not None and len(spot) >= 30:
-                        identity_error = _spot_identity_error(spot)
-                        if identity_error:
-                            self._send_json(200, {"ok": False, "error": identity_error})
-                            return
+                    spot_identity_error = _spot_identity_error(spot)
+                    if spot_identity_error:
+                        fallback_error = spot_identity_error
+                    elif spot is not None and len(spot) >= 30:
                         df = spot
-                        fallback_note = "yfinance unavailable, used verified twelvedata spot"
                         used = "spot"
+                        response_symbol = "XAU/USD"
+                        row_symbol = "XAU/USD"
+                        row_source = "spot"
+                        provider = "twelvedata"
+                        fallback_note = "yfinance unavailable, used verified twelvedata spot"
+                    else:
+                        fallback_error = "verified spot fallback also unavailable or too short"
 
-            if source == "spot" and (df is None or len(df) < 30):
-                self._send_json(200, {
-                    "ok": False,
-                    "error": "spot candle data unavailable (Twelve Data); futures fallback is disabled",
-                    "meta": {"symbol": "XAU/USD", "interval": interval, "source": "spot", "data_rows": 0},
-                })
+            if df is None or len(df) < 30:
+                if source == "spot":
+                    error = "spot candle data unavailable (Twelve Data); futures fallback is disabled"
+                elif source == "futures" and explicit_market:
+                    error = "futures candle data unavailable (yfinance); spot fallback is disabled for explicit requests"
+                elif fallback_error:
+                    error = f"futures candle data unavailable (yfinance); {fallback_error}"
+                else:
+                    error = "at least 30 candles are required"
+                self._send_json(200, _error_payload(
+                    response_symbol, used, interval, error, provider=provider,
+                    explicit_market=explicit_market,
+                    fallback_note=fallback_note,
+                    fallback_error=fallback_error,
+                ))
                 return
 
             df, data_quality = feeds.select_closed_candles(df, interval=interval)
             if df is None or len(df) < 30:
-                self._send_json(200, {
-                    "ok": False,
-                    "error": "at least 30 closed, valid candles are required",
-                    "meta": {
-                        "symbol": "XAU/USD" if used == "spot" else symbol,
-                        "interval": interval,
-                        "source": used,
-                        "data_rows": 0,
-                        "data_quality": data_quality,
-                    },
-                })
+                self._send_json(200, _error_payload(
+                    response_symbol, used, interval, "at least 30 closed, valid candles are required",
+                    provider=provider, explicit_market=explicit_market,
+                    data_quality=data_quality, fallback_note=fallback_note,
+                    fallback_error=fallback_error,
+                ))
                 return
             # The minimum applies to the validated history, not to an optional
             # response-size limit supplied by a caller.
@@ -226,22 +311,28 @@ class handler(BaseHTTPRequestHandler):
                 for key, value in (analysis.get("meta") or {}).items()
                 if key == "error" or key.endswith("_error")
             }
-            response_symbol = "XAU/USD" if used == "spot" else symbol
+            response_meta = {
+                **analysis["meta"],
+                **_response_meta(response_symbol, used, interval, provider),
+                **_identity_meta(symbol, source, explicit_market),
+                "data_quality": data_quality,
+                "data_rows": len(df),
+                **({"fallback_note": fallback_note} if fallback_note else {}),
+                **({"fallback_error": fallback_error} if fallback_error else {}),
+                **({"identity_basis": "authorized GC=F/futures cache"} if source == "cache" else {}),
+            }
             payload = {
                 "ok": not analysis_errors,
                 "symbol": response_symbol,
                 "interval": interval,
                 "source": used,
+                "provider": provider,
                 "fetched_at": analysis["meta"].get("fetched_at"),
-                "meta": {
-                    **analysis["meta"],
-                    "symbol": response_symbol,
-                    "interval": interval,
-                    "source": used,
-                    "data_quality": data_quality,
-                    **({"fallback_note": fallback_note} if fallback_note else {}),
-                },
-                "candles": candles_to_json(df, limit=candle_limit),
+                "meta": response_meta,
+                "candles": candles_to_json(
+                    df, limit=candle_limit, symbol=row_symbol, source=row_source, interval=interval,
+                    provider=provider,
+                ),
                 "swings": analysis["swings"],
                 "bos_choch": analysis["bos_choch"],
                 "order_blocks": analysis["order_blocks"],
@@ -269,6 +360,16 @@ class handler(BaseHTTPRequestHandler):
                     now=data_quality["validated_at"],
                 )
                 for result in payload["backtests"]:
+                    if not isinstance(result, dict):
+                        raise ValueError("backtest result rows must be objects")
+                    expected_identity = {"symbol": "GC=F", "source": "futures", "interval": interval, "provider": "yfinance"}
+                    for key, expected in expected_identity.items():
+                        if key in result and result[key] != expected:
+                            raise ValueError(f"backtest result contains a conflicting {key}")
+                    # The operational engine predates row identity. Label only
+                    # after the authorized cache/window has been validated;
+                    # never overwrite an explicitly conflicting identity.
+                    result.update(expected_identity)
                     result["assumptions"]["data_quality"] = data_quality
                     result["excluded_future_candles"] = data_quality["excluded_future_candles"]
                     result["excluded_incomplete_candles"] = data_quality["excluded_incomplete_candles"]

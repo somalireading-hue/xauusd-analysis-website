@@ -139,7 +139,7 @@ def test_analyze_rejects_unverified_frame_identity():
         sent = _post({"symbol": "XAU/USD", "source": "spot"})
         assert sent["status"] == 200
         assert sent["payload"]["ok"] is False
-        assert "identity verification failed" in sent["payload"]["error"]
+        assert "identity/provider verification failed" in sent["payload"]["error"]
         analyze.assert_not_called()
 
 
@@ -148,7 +148,7 @@ def test_analyze_rejects_naive_frame_timestamps_before_analysis():
         "time": [datetime.datetime(2020, 1, 2)] * 30,
         "close": range(30),
     })
-    frame.attrs.update(symbol="XAU/USD", source="spot")
+    frame.attrs.update(symbol="XAU/USD", source="spot", provider="twelvedata")
     with patch.object(analyze_api.feeds, "fetch_spot_candles", return_value=frame), patch.object(
         analyze_api, "analyze"
     ) as analyze:
@@ -164,7 +164,7 @@ def test_analyze_rejects_future_frame_timestamps_before_analysis():
         "time": [datetime.datetime(2999, 1, 2, tzinfo=datetime.timezone.utc)] * 30,
         "close": range(30),
     })
-    frame.attrs.update(symbol="XAU/USD", source="spot")
+    frame.attrs.update(symbol="XAU/USD", source="spot", provider="twelvedata")
     with patch.object(analyze_api.feeds, "fetch_spot_candles", return_value=frame), patch.object(
         analyze_api, "analyze"
     ) as analyze:

@@ -10,9 +10,21 @@ export interface CandleQualityReport {
   validatedAt: string
 }
 
-/** Service OHLCV may omit identity columns, but must never relabel another feed. */
+/** Every service/cache row must carry the exact requested feed identity. */
 export function hasCompatibleCandleSources(rows: CandleRow[], requiredSource: string): boolean {
-  return rows.every((candle) => candle?.source == null || candle.source === requiredSource)
+  return rows.every((candle) => candle?.source === requiredSource)
+}
+
+export function hasCompatibleCandleIdentity(
+  rows: CandleRow[],
+  symbol: string,
+  interval: string,
+  source: string,
+  requiredProvider?: string,
+): boolean {
+  return rows.every((candle) =>
+    candle?.symbol === symbol && candle?.interval === interval && candle?.source === source &&
+    (requiredProvider == null || !("provider" in candle) || candle.provider === requiredProvider))
 }
 
 /** Validate cached OHLCV history and admit only fully elapsed candles. */
@@ -22,11 +34,14 @@ export function validateCachedCandles(
   interval: string,
   now = Date.now(),
   requiredSource?: string,
+  requiredProvider?: string,
 ): CandleQualityReport {
   const byTime = new Map<number, CandleRow>()
   const duplicateTimes = new Set<number>()
   const nowSeconds = Math.floor(now / 1000)
   const secondsPerCandle = intervalSeconds(interval)
+  const expectedProvider = requiredProvider ??
+    (requiredSource === "futures" ? "yfinance" : requiredSource === "spot" ? "twelvedata" : undefined)
   let excludedFuture = 0
   let excludedIncomplete = 0
   let invalid = 0
@@ -36,12 +51,14 @@ export function validateCachedCandles(
       invalid += 1
       continue
     }
-    // Service payload candles intentionally omit symbol/interval, while
-    // Supabase rows include them. Never relabel a explicitly different market
-    // or timeframe as the requested one.
-    if ((candle.symbol != null && candle.symbol !== symbol) ||
-        (candle.interval != null && candle.interval !== interval) ||
-        (requiredSource != null && candle.source !== requiredSource)) {
+    // Service and database rows must carry exact identity. The authorized
+    // Python cache endpoint accepts legacy omitted row identity and adds the
+    // verified GC=F/futures identity before serialization; never relabel a
+    // different market, timeframe, or explicitly labeled provider here.
+    // Provider is optional on legacy/cache rows, but never overridable.
+    if (candle.symbol !== symbol || candle.interval !== interval ||
+        (requiredSource != null && candle.source !== requiredSource) ||
+        (expectedProvider != null && "provider" in candle && candle.provider !== expectedProvider)) {
       invalid += 1
       continue
     }
@@ -82,6 +99,7 @@ export function validateCachedCandles(
       close: candle.close,
       volume: Number.isFinite(candle.volume) && candle.volume >= 0 ? candle.volume : 0,
       ...(candle.source != null ? { source: candle.source } : {}),
+      ...(typeof candle.provider === "string" ? { provider: candle.provider } : {}),
       ...(typeof candle.fetched_at === "string" ? { fetched_at: candle.fetched_at } : {}),
     })
   }

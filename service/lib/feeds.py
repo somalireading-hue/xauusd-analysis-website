@@ -214,20 +214,30 @@ def parse_provider_timestamp(value, timezone_name, now=None, future_tolerance=da
     return timestamp
 
 
-def spot_frame_time_error(frame, now=None, future_tolerance=PROVIDER_CLOCK_SKEW):
-    """Reject naive or future spot candle opens before analysis/persistence."""
+def _frame_time_error(frame, now=None, future_tolerance=PROVIDER_CLOCK_SKEW, label="candle"):
+    """Reject naive or future bar opens before analysis or persistence."""
     if frame is None or "time" not in frame.columns or frame["time"].empty:
-        return "spot candle timestamps are missing"
+        return f"{label} timestamps are missing"
     current = now or datetime.datetime.now(UTC)
     if current.tzinfo is None:
         current = current.replace(tzinfo=UTC)
     for value in frame["time"]:
         if not isinstance(value, (datetime.datetime, pd.Timestamp)) or value.tzinfo is None:
-            return f"spot candle timestamp is naive: {value!r}; no analysis returned"
+            return f"{label} timestamp is naive: {value!r}; no analysis returned"
         timestamp = value.to_pydatetime() if isinstance(value, pd.Timestamp) else value
         if timestamp.astimezone(UTC) > current.astimezone(UTC) + future_tolerance:
-            return f"spot candle opens in the future: {timestamp.isoformat()}; no analysis returned"
+            return f"{label} opens in the future: {timestamp.isoformat()}; no analysis returned"
     return None
+
+
+def spot_frame_time_error(frame, now=None, future_tolerance=PROVIDER_CLOCK_SKEW):
+    """Reject naive or future spot candle opens before analysis/persistence."""
+    return _frame_time_error(frame, now, future_tolerance, "spot candle")
+
+
+def futures_frame_time_error(frame, now=None, future_tolerance=PROVIDER_CLOCK_SKEW):
+    """Reject naive or future futures candle opens before analysis/persistence."""
+    return _frame_time_error(frame, now, future_tolerance, "futures candle")
 
 
 def fetch_futures_candles(symbol="GC=F", interval="1h", period="1mo"):

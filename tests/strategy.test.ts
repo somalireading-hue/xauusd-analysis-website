@@ -52,17 +52,22 @@ function scanServicePayload(interval: "1h" | "4h" = "1h"): any {
     return new Date(base + hours * seconds * 1000).toISOString()
   }
   const rows = (values: any[]) => values.map((row) => Object.fromEntries(
-    Object.entries(row).map(([key, value]) => [key, key === "time" || key.endsWith("_time") ? shift(value) : value]),
+    Object.entries(row).map(([key, value]) => [
+      key,
+      key === "interval" ? interval : key === "time" || key.endsWith("_time") ? shift(value) : value,
+    ]),
   ))
   return {
     ok: true,
     symbol: "GC=F",
     interval,
     source: "futures",
+    provider: "yfinance",
     meta: {
       symbol: "GC=F",
       interval,
       source: "futures",
+      provider: "yfinance",
       data_quality: {
         invalid_candle_times: 0,
         invalid_ohlc_rows: 0,
@@ -72,6 +77,9 @@ function scanServicePayload(interval: "1h" | "4h" = "1h"): any {
       },
     },
     candles: data.candles.map((row, index) => ({
+      symbol: "GC=F",
+      interval,
+      source: "futures",
       time: new Date(base + index * seconds * 1000).toISOString(),
       open: row.open,
       high: row.high,
@@ -371,6 +379,21 @@ test("scanner enforces feed, interval, setup identity, and event time", () => {
   const wrongFeed = scanServicePayload("1h")
   wrongFeed.source = "spot"
   assert.throws(() => validateServicePayload(wrongFeed, "1h", Date.now()), /futures feed/i)
+  const wrongProvider = scanServicePayload("1h")
+  wrongProvider.provider = "twelvedata"
+  wrongProvider.meta.provider = "twelvedata"
+  assert.throws(() => validateServicePayload(wrongProvider, "1h", Date.now()), /provider/i)
+  for (const provider of ["twelvedata", null]) {
+    const wrongCandleProvider = scanServicePayload("1h")
+    wrongCandleProvider.candles[0].provider = provider
+    assert.throws(() => validateServicePayload(wrongCandleProvider, "1h", Date.now()), /provider/i)
+  }
+  const conflictingSnapshot = scanServicePayload("1h")
+  conflictingSnapshot.signals[0].symbol = "XAU/USD"
+  assert.throws(() => validateServicePayload(conflictingSnapshot, "1h", Date.now()), /conflicting symbol/)
+  const missingCandleIdentity = scanServicePayload("1h")
+  delete missingCandleIdentity.candles[0].symbol
+  assert.throws(() => validateServicePayload(missingCandleIdentity, "1h", Date.now()), /mismatched symbol\/interval/i)
   const mixedCandleFeed = scanServicePayload("1h")
   mixedCandleFeed.candles[0].source = "spot"
   assert.throws(() => validateServicePayload(mixedCandleFeed, "1h", Date.now()), /non-futures source/i)
@@ -516,7 +539,7 @@ test("lost scan saves are confirmed independently for both intervals", async () 
     }
     const supabase = {
       from(table: string) {
-        if (table === "cache_meta") return candleQuery([{ source: "futures" }])
+        if (table === "cache_meta") return cacheQuery("futures")
         assert.equal(table, "scan_runs")
         const filters: Record<string, unknown> = {}
         const api: any = {
@@ -529,6 +552,8 @@ test("lost scan saves are confirmed independently for both intervals", async () 
             const payload = scanServicePayload(filters.interval as "1h" | "4h")
             return Promise.resolve({
               data: [{
+                symbol: "GC=F",
+                interval: filters.interval,
                 data_rows: 70,
                 source: "futures",
                 strategy_setups: payload.strategy_setups,
@@ -600,7 +625,7 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
     }
     const supabase = {
       from(table: string) {
-        if (table === "cache_meta") return candleQuery([{ source: "spot" }])
+        if (table === "cache_meta") return cacheQuery("futures")
         assert.equal(table, "scan_runs")
         const filters: Record<string, unknown> = {}
         const api: any = {
@@ -615,6 +640,8 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
             const payload = scanServicePayload(filters.interval as "1h" | "4h")
             return Promise.resolve({
               data: [{
+                symbol: "GC=F",
+                interval: filters.interval,
                 data_rows: 70,
                 source: "spot",
                 strategy_setups: payload.strategy_setups,
@@ -645,7 +672,7 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
         throw new Error(`unexpected RPC ${name}`)
       },
     }
-    const results = await runScan(supabase, { adminKey: "test-admin-key" })
+    const results = await runScan(supabase, { adminKey: "test-admin-key", force: true })
     assert.equal(results[0].status, "error")
     assert.match(results[0].error ?? "", /not confirmed/i)
     assert.equal(results[1].status, "skipped")
@@ -663,6 +690,29 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
     globalThis.fetch = previousFetch
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
     else process.env.PYTHON_SERVICE_URL = previousUrl
+  }
+})
+
+test("non-futures futures-cache metadata fails before claim or service", async () => {
+  const previousFetch = globalThis.fetch
+  let fetches = 0
+  let claims = 0
+  globalThis.fetch = async () => { fetches += 1; throw new Error("service must not be called") }
+  const supabase = {
+    from(table: string) {
+      if (table === "cache_meta") return cacheQuery("spot")
+      if (table === "scan_runs") return { insert: () => Promise.resolve({ error: null }) }
+      throw new Error(`unexpected table ${table}`)
+    },
+    rpc() { claims += 1; return Promise.resolve({ data: null, error: null }) },
+  }
+  try {
+    const results = await runScan(supabase)
+    assert.ok(results.every((result) => result.status === "error" && /cache metadata/.test(result.error ?? "")))
+    assert.equal(fetches, 0)
+    assert.equal(claims, 0)
+  } finally {
+    globalThis.fetch = previousFetch
   }
 })
 
@@ -702,7 +752,7 @@ test("lost scan confirmation rejects extra setup rows", async () => {
     const payload = scanServicePayload("1h")
     const supabase = {
       from(table: string) {
-        if (table === "cache_meta") return candleQuery([{ source: "futures" }])
+        if (table === "cache_meta") return cacheQuery("futures")
         assert.equal(table, "scan_runs")
         const api: any = {
           select: () => api,
@@ -714,6 +764,8 @@ test("lost scan confirmation rejects extra setup rows", async () => {
           },
           then: (resolve: any, reject: any) => Promise.resolve({
             data: [{
+              symbol: "GC=F",
+              interval: "1h",
               data_rows: 70,
               source: "futures",
               finished_at: new Date(NOW).toISOString(),
@@ -851,6 +903,14 @@ function candleQuery(rows: any[], onEq?: (column: string, value: unknown) => voi
   return api
 }
 
+function cacheQuery(source: string) {
+  const row: any = { source }
+  return candleQuery([row], (column, value) => {
+    if (column === "symbol") row.symbol = value
+    if (column === "interval") row.interval = value
+  })
+}
+
 function mockSnapshotTable(
   table: string,
   candles: CandleRow[],
@@ -863,6 +923,8 @@ function mockSnapshotTable(
   let row: any
   if (table === "scan_runs") {
     row = {
+      symbol: latest.symbol,
+      interval: latest.interval,
       status: "ok",
       source: "futures",
       data_rows: candles.length,
@@ -874,7 +936,7 @@ function mockSnapshotTable(
       })),
     }
   } else if (table === "cache_meta") {
-    row = { source: "futures", rows: candles.length, last_fetched_at: finishedAt }
+    row = { symbol: latest.symbol, interval: latest.interval, source: "futures", rows: candles.length, last_fetched_at: finishedAt }
   } else {
     throw new Error(`unexpected snapshot table ${table}`)
   }
@@ -888,9 +950,16 @@ function backtestServicePayload(candles: CandleRow[], backtests: StrategyBacktes
     symbol: "GC=F",
     interval: "1h",
     source: "cache",
-    // The real service serializes OHLCV without Supabase identity columns.
-    candles: candles.map(({ time, open, high, low, close, volume }) => ({ time, open, high, low, close, volume })),
-    backtests,
+    // The service serializes the actual cached futures identity on every row.
+    candles: candles.map(({ symbol, interval, source, time, open, high, low, close, volume }) => ({
+      symbol, interval, source, time, open, high, low, close, volume,
+    })),
+    backtests: backtests.map((row) => ({
+      ...row,
+      symbol: row.symbol ?? "GC=F",
+      interval: row.interval ?? "1h",
+      source: row.source ?? "futures",
+    })),
     meta: {
       symbol: "GC=F",
       interval: "1h",
@@ -1006,7 +1075,9 @@ test("authorized backtest saves one validated nine-account run with mocked I/O",
           return mockSnapshotTable(table, fixture.candles, fixture.backtests)
         }
         if (table === "strategy_backtests") {
-          return candleQuery(saved.length ? saved[0].p_rows.map((row: StrategyBacktestRow) => ({ strategy_id: row.strategy_id })) : [])
+          return candleQuery(saved.length ? saved[0].p_rows.map((row: StrategyBacktestRow) => ({
+            symbol: row.symbol, interval: row.interval, source: row.source, strategy_id: row.strategy_id,
+          })) : [])
         }
         throw new Error(`unexpected table ${table}`)
       },
@@ -1106,6 +1177,36 @@ test("a non-futures service response row cannot reach the backtest save", async 
   assert.equal(rejected.fetches, 1)
   assert.equal(rejected.saves.length, 0)
   assert.equal(rejected.finishes.length, 1)
+})
+
+test("missing or conflicting backtest account identity cannot reach save", async () => {
+  for (const mutate of [
+    (payload: any) => { delete payload.backtests[0].symbol },
+    (payload: any) => { payload.backtests[0].source = "spot" },
+  ]) {
+    const rejected = await mockedBacktestRunner({ mutatePayload: mutate })
+    assert.equal(rejected.result.ok, false)
+    assert.equal(rejected.result.status, 502)
+    assert.match(rejected.result.error ?? "", /account identity/i)
+    assert.equal(rejected.saves.length, 0)
+  }
+})
+
+test("backtest cache provider conflicts cannot reach save", async () => {
+  for (const mutate of [
+    (payload: any) => { payload.provider = "twelvedata" },
+    (payload: any) => { payload.meta.provider = "twelvedata" },
+    (payload: any) => { payload.candles[0].provider = "twelvedata" },
+    (payload: any) => { payload.candles[0].provider = null },
+    (payload: any) => { payload.backtests[0].provider = "twelvedata" },
+    (payload: any) => { payload.backtests[0].provider = null },
+  ]) {
+    const rejected = await mockedBacktestRunner({ mutatePayload: mutate })
+    assert.equal(rejected.result.ok, false)
+    assert.equal(rejected.result.status, 502)
+    assert.match(rejected.result.error ?? "", /provider/i)
+    assert.equal(rejected.saves.length, 0)
+  }
 })
 
 test("spot scan or cache metadata stops backtest before service I/O", async () => {
@@ -1236,7 +1337,9 @@ test("malformed accounts and analysis errors never reach the append-only save", 
 
 test("a lost save response is confirmed by run ID without a blind retry", async () => {
   const fixture = backtestFixtureJson as unknown as { backtests: StrategyBacktestRow[] }
-  const persisted = fixture.backtests.map((row) => ({ strategy_id: row.strategy_id }))
+  const persisted = fixture.backtests.map((row) => ({
+    symbol: "GC=F", interval: "1h", source: "futures", strategy_id: row.strategy_id,
+  }))
   const confirmed = await mockedBacktestRunner({
     persisted,
     save: () => Promise.reject(new Error("synthetic lost response")),

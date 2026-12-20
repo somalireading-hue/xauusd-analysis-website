@@ -35,8 +35,9 @@ export async function readMarketCandles(
       .order("time", { ascending: false })
       .limit(limit)
     if (error) return { candles: [], quality: null, error: error.message }
+    const rows = (data as CandleRow[]) ?? []
     const quality = validateCachedCandles(
-      (data as CandleRow[]) ?? [],
+      rows,
       symbol,
       interval,
       now,

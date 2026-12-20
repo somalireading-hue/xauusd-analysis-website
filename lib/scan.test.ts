@@ -40,6 +40,42 @@ test("spot candle validation normalizes explicit offsets and rejects naive or fu
   assert.equal(valid.error, null)
   assert.equal(valid.candles[0].time, "2026-12-18T19:00:00.000Z")
 
+  const expectedIdentity = {
+    symbol: MARKET_SYMBOL,
+    interval: "1h",
+    source: MARKET_SOURCE,
+    provider: "twelvedata",
+  }
+  const identified = normalizeSpotCandles([{
+    symbol: MARKET_SYMBOL,
+    interval: "1h",
+    source: MARKET_SOURCE,
+    provider: "twelvedata",
+    time: "2026-12-18T19:00:00Z",
+    open: 1,
+    high: 2,
+    low: 0.5,
+    close: 1.5,
+    volume: 10,
+  }], now, expectedIdentity)
+  assert.equal(identified.error, null)
+  for (const provider of ["yfinance", null]) {
+    const conflict = normalizeSpotCandles([{
+      symbol: MARKET_SYMBOL,
+      interval: "1h",
+      source: MARKET_SOURCE,
+      provider,
+      time: "2026-12-18T19:00:00Z",
+      open: 1,
+      high: 2,
+      low: 0.5,
+      close: 1.5,
+      volume: 10,
+    }], now, expectedIdentity)
+    assert.match(conflict.error ?? "", /provider/)
+    assert.deepEqual(conflict.candles, [])
+  }
+
   for (const [candle, pattern] of [
     [{ time: "2026-12-18 18:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }, /explicit Z|numeric UTC offset/],
     [{ time: "2026-12-19T06:00:00Z", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }, /opens in the future/],
@@ -67,7 +103,7 @@ test("a misidentified service response cannot write futures rows as spot", async
         ok: true,
         symbol: "GC=F",
         source: "spot",
-        candles: [{ time: "2026-12-18T00:00:00Z", open: 1, high: 2, low: 0, close: 1.5, volume: 10 }],
+        candles: [{ symbol: "XAU/USD", interval: "1h", source: "spot", time: "2026-12-18T00:00:00Z", open: 1, high: 2, low: 0, close: 1.5, volume: 10 }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     )
@@ -111,7 +147,7 @@ test("a naive service candle cannot reach any Supabase write", async () => {
     ok: true,
     symbol: MARKET_SYMBOL,
     source: MARKET_SOURCE,
-    candles: [{ time: "2020-01-02 00:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }],
+    candles: [{ symbol: "XAU/USD", interval: "1h", source: "spot", time: "2020-01-02 00:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }],
   }), { status: 200, headers: { "Content-Type": "application/json" } })
   const supabase = {
     from(table: string) {
@@ -137,4 +173,14 @@ test("a naive service candle cannot reach any Supabase write", async () => {
     if (originalServiceUrl === undefined) delete process.env.PYTHON_SERVICE_URL
     else process.env.PYTHON_SERVICE_URL = originalServiceUrl
   }
+})
+
+test("invalid explicit scanner markets fail without database I/O", async () => {
+  const supabase = {
+    from() { throw new Error("database must not be called") },
+    rpc() { throw new Error("RPC must not be called") },
+  }
+  const results = await runScan(supabase, { market: "other" } as any)
+  assert.equal(results.length, 2)
+  assert.ok(results.every((result) => result.status === "error" && /unsupported market/.test(result.error ?? "")))
 })

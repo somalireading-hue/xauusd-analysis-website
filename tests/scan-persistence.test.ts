@@ -83,8 +83,10 @@ function servicePayload(now = Date.now()) {
   return {
     ok: true,
     symbol: "XAU/USD",
+    interval: "1h",
     source: "spot",
-    candles: [{ time, open: 100, high: 102, low: 99, close: 101, volume: 0 }],
+    provider: "twelvedata",
+    candles: [{ symbol: "XAU/USD", interval: "1h", source: "spot", time, open: 100, high: 102, low: 99, close: 101, volume: 0 }],
     signals: [{
       time,
       type: "SIGNAL",
@@ -92,7 +94,13 @@ function servicePayload(now = Date.now()) {
       message: "test confluence",
       confluence: { scan: true, sweep: true, signal: true },
     }],
-    meta: { latest_close: 101 },
+    meta: {
+      symbol: "XAU/USD",
+      interval: "1h",
+      source: "spot",
+      provider: "twelvedata",
+      latest_close: 101,
+    },
   }
 }
 
@@ -154,6 +162,8 @@ test("spot scan uses one atomic XAU/USD snapshot, not GC=F", async (t) => {
   assert.equal(save.args.p_symbol, "XAU/USD")
   assert.equal(save.args.p_payload.source, "spot")
   assert.ok(save.args.p_payload.candles.length > 0)
+  assert.ok(save.args.p_payload.candles.every((row: any) =>
+    row.symbol === "XAU/USD" && row.interval === "1h" && row.source === "spot"))
   assert.equal(db.writes.filter((write) => write.operation === "delete").length, 0)
   assert.equal(db.writes.filter((write) => write.operation === "upsert").length, 0)
 })
@@ -183,10 +193,40 @@ test("symbol/source mismatch is rejected before any persistence write", async (t
   assert.equal(db.writes.length, 0)
 })
 
+test("provider mismatch is rejected before any persistence write", async (t) => {
+  const db = mockSupabase()
+  const payload = servicePayload()
+  payload.provider = "yfinance"
+  payload.meta.provider = "yfinance"
+  mockService(t, payload)
+
+  const result = await runSpotInterval(db, "1h")
+
+  assert.equal(result.status, "error")
+  assert.match(result.error ?? "", /provider/)
+  assert.equal(db.writes.length, 0)
+  assert.equal(db.rpcCalls.length, 0)
+})
+
+test("spot snapshot identity conflicts are rejected before claim or persistence", async (t) => {
+  const db = mockSupabase()
+  const payload = servicePayload()
+  Object.assign(payload.signals[0], { symbol: "GC=F" })
+  mockService(t, payload)
+
+  const result = await runSpotInterval(db, "1h")
+
+  assert.equal(result.status, "error")
+  assert.match(result.error ?? "", /conflicting symbol/)
+  assert.equal(db.rpcCalls.length, 0)
+  assert.equal(db.writes.length, 0)
+})
+
 test("fresh correctly identified spot cache can skip the service request", async (t) => {
   const now = Date.now()
   const db = mockSupabase([{
     symbol: "XAU/USD",
+    interval: "1h",
     source: "spot",
     rows: 1,
     last_fetched_at: new Date(now).toISOString(),
@@ -216,6 +256,7 @@ test("fresh metadata with forming spot candles cannot suppress a verified refres
   const now = Date.now()
   const db = mockSupabase([{
     symbol: "XAU/USD",
+    interval: "1h",
     source: "spot",
     rows: 1,
     last_fetched_at: new Date(now).toISOString(),

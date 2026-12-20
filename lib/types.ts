@@ -12,6 +12,7 @@ export interface CandleRow {
   close: number
   volume: number
   source?: string
+  provider?: string
   fetched_at?: string
 }
 
@@ -194,6 +195,8 @@ export interface StrategyBacktestRow {
   run_id?: string
   symbol: string
   interval: string
+  source?: string
+  provider?: string
   strategy_id: string
   strategy_name: string
   account?: number
@@ -216,6 +219,7 @@ export interface PaperPositionRow {
   id?: number
   symbol: string
   interval: string
+  source?: string
   strategy_id: string
   strategy_name: string
   setup_key: string
@@ -249,6 +253,7 @@ export interface PaperPositionRow {
 export interface PaperAccountRow {
   symbol: string
   interval: string
+  source?: string
   strategy_id: string
   realized_equity: number
   closed_trades: number

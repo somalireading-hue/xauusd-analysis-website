@@ -356,5 +356,25 @@ def analyze(df: pd.DataFrame, swing_length: int = 5, limit: int = 50, signal_onl
     return out
 
 
-def candles_to_json(df: pd.DataFrame, limit: int = 200):
-    return _candle_payload(df, limit)
+def candles_to_json(
+    df: pd.DataFrame,
+    limit: int = 200,
+    *,
+    symbol: str | None = None,
+    source: str | None = None,
+    interval: str | None = None,
+    provider: str | None = None,
+):
+    """Serialize OHLCV with explicit identity when supplied by the API boundary."""
+    records = _candle_payload(df, limit)
+    if symbol is not None or source is not None or interval is not None or provider is not None:
+        for record in records:
+            if symbol is not None:
+                record["symbol"] = symbol
+            if source is not None:
+                record["source"] = source
+            if interval is not None:
+                record["interval"] = interval
+            if provider is not None:
+                record["provider"] = provider
+    return records

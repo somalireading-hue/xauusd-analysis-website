@@ -40,10 +40,11 @@ export function dashboardSnapshotMs(
   return Math.min(Math.max(...times), fallback)
 }
 
-function emptyData(interval: string, market: DashboardMarket): DashboardData {
+function emptyData(interval: string, market: DashboardMarket | string): DashboardData {
+  const symbol = market === "spot" ? MARKET_SYMBOL : market === "futures" ? FUTURES_SYMBOL : String(market)
   return {
     configured: false,
-    symbol: market === "spot" ? MARKET_SYMBOL : FUTURES_SYMBOL,
+    symbol,
     interval,
     candles: [],
     swings: [],
@@ -60,6 +61,48 @@ function emptyData(interval: string, market: DashboardMarket): DashboardData {
     paperAccounts: [],
     error: null,
   }
+}
+
+function invalidDashboardMarket(interval: string, market: unknown): DashboardData {
+  return {
+    ...emptyData(interval, String(market)),
+    error: `unsupported dashboard market ${String(market)}; expected futures or spot`,
+  }
+}
+
+function identityRowsError(
+  rows: any[],
+  table: string,
+  symbol: string,
+  interval: string,
+  source?: string,
+): string | null {
+  const marketMismatch = rows.some((row) => row?.symbol !== symbol || row?.interval !== interval ||
+    (source != null && row?.source !== source))
+  if (marketMismatch) return `${table} returned missing or mismatched market identity`
+  const expectedProvider = source === "futures" ? "yfinance" : source === "spot" ? "twelvedata" : null
+  const providerMismatch = rows.some((row) => expectedProvider &&
+    Object.prototype.hasOwnProperty.call(row, "provider") && row.provider !== expectedProvider)
+  return providerMismatch ? `${table} returned missing or mismatched provider identity` : null
+}
+
+function identityResult(
+  result: any,
+  table: string,
+  symbol: string,
+  interval: string,
+  source?: string,
+): any {
+  if (result?.error) return result
+  if (!result || typeof result !== "object") {
+    return { data: [], error: { message: `${table} returned no valid result` } }
+  }
+  if (result.data != null && !Array.isArray(result.data)) {
+    return { ...result, data: [], error: { message: `${table} returned a non-array result` } }
+  }
+  const rows = (result.data as any[] | null) ?? []
+  const error = identityRowsError(rows, table, symbol, interval, source)
+  return error ? { ...result, data: [], error: { message: error } } : result
 }
 
 async function query<T>(
@@ -81,7 +124,11 @@ async function query<T>(
     .order("time", { ascending: false })
     .limit(limit)
   if (error) return { rows: [], error: error.message }
-  return { rows: (data as T[]) ?? [], error: null }
+  if (data != null && !Array.isArray(data)) return { rows: [], error: `${table} returned a non-array result` }
+  const rows = (data as T[]) ?? []
+  const identityError = identityRowsError(rows, table, symbol, interval, source)
+  if (identityError) return { rows: [], error: identityError }
+  return { rows, error: null }
 }
 
 function latestRunRequest(supabase: any, symbol: string, interval: string, source?: string) {
@@ -95,7 +142,10 @@ function latestRunRequest(supabase: any, symbol: string, interval: string, sourc
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .limit(1)
-    .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } }))
+    .then(
+      (result: any) => identityResult(result, "scan_runs", symbol, interval, source),
+      (error: any) => ({ data: null, error: { message: String(error) } }),
+    )
 }
 
 export function selectLatestBacktestRun(rows: StrategyBacktestRow[]): {
@@ -127,14 +177,14 @@ export function selectLatestBacktestRun(rows: StrategyBacktestRow[]): {
 async function getSpotDashboardData(supabase: any, interval: string): Promise<DashboardData> {
   const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] = await Promise.all([
     readSpotCandles(supabase, MARKET_SYMBOL, interval, Date.now(), 200),
-    query<SwingRow>(supabase, "smc_swings", MARKET_SYMBOL, interval, 30, "*"),
-    query<BosRow>(supabase, "bos_choch_events", MARKET_SYMBOL, interval, 12, "*"),
-    query<OrderBlockRow>(supabase, "order_blocks", MARKET_SYMBOL, interval, 12, "*"),
-    query<FvgRow>(supabase, "fvgs", MARKET_SYMBOL, interval, 12, "*"),
-    query<LiquidityRow>(supabase, "liquidity_zones", MARKET_SYMBOL, interval, 15, "*"),
-    query<WaveRow>(supabase, "wave_swings", MARKET_SYMBOL, interval, 15, "*"),
-    query<SignalRow>(supabase, "signals", MARKET_SYMBOL, interval, 30, "*"),
-    query<PreviousHighLowRow>(supabase, "previous_high_low", MARKET_SYMBOL, interval, 5, "*"),
+    query<SwingRow>(supabase, "smc_swings", MARKET_SYMBOL, interval, 30, "*", MARKET_SOURCE),
+    query<BosRow>(supabase, "bos_choch_events", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),
+    query<OrderBlockRow>(supabase, "order_blocks", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),
+    query<FvgRow>(supabase, "fvgs", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),
+    query<LiquidityRow>(supabase, "liquidity_zones", MARKET_SYMBOL, interval, 15, "*", MARKET_SOURCE),
+    query<WaveRow>(supabase, "wave_swings", MARKET_SYMBOL, interval, 15, "*", MARKET_SOURCE),
+    query<SignalRow>(supabase, "signals", MARKET_SYMBOL, interval, 30, "*", MARKET_SOURCE),
+    query<PreviousHighLowRow>(supabase, "previous_high_low", MARKET_SYMBOL, interval, 5, "*", MARKET_SOURCE),
     latestRunRequest(supabase, MARKET_SYMBOL, interval, MARKET_SOURCE),
   ])
 
@@ -187,41 +237,53 @@ async function getFuturesDashboardData(supabase: any, interval: string): Promise
     paperAccountsRes,
   ] = await Promise.all([
     readFuturesCandles(supabase, FUTURES_SYMBOL, interval),
-    query<SwingRow>(supabase, "smc_swings", FUTURES_SYMBOL, interval, 50, "*"),
-    query<BosRow>(supabase, "bos_choch_events", FUTURES_SYMBOL, interval, 20, "*"),
-    query<OrderBlockRow>(supabase, "order_blocks", FUTURES_SYMBOL, interval, 20, "*"),
-    query<FvgRow>(supabase, "fvgs", FUTURES_SYMBOL, interval, 20, "*"),
-    query<LiquidityRow>(supabase, "liquidity_zones", FUTURES_SYMBOL, interval, 30, "*"),
-    query<WaveRow>(supabase, "wave_swings", FUTURES_SYMBOL, interval, 30, "*"),
-    query<SignalRow>(supabase, "signals", FUTURES_SYMBOL, interval, 30, "*"),
-    query<PreviousHighLowRow>(supabase, "previous_high_low", FUTURES_SYMBOL, interval, 5, "*"),
-    latestRunRequest(supabase, FUTURES_SYMBOL, interval),
+    query<SwingRow>(supabase, "smc_swings", FUTURES_SYMBOL, interval, 50, "*", FUTURES_SOURCE),
+    query<BosRow>(supabase, "bos_choch_events", FUTURES_SYMBOL, interval, 20, "*", FUTURES_SOURCE),
+    query<OrderBlockRow>(supabase, "order_blocks", FUTURES_SYMBOL, interval, 20, "*", FUTURES_SOURCE),
+    query<FvgRow>(supabase, "fvgs", FUTURES_SYMBOL, interval, 20, "*", FUTURES_SOURCE),
+    query<LiquidityRow>(supabase, "liquidity_zones", FUTURES_SYMBOL, interval, 30, "*", FUTURES_SOURCE),
+    query<WaveRow>(supabase, "wave_swings", FUTURES_SYMBOL, interval, 30, "*", FUTURES_SOURCE),
+    query<SignalRow>(supabase, "signals", FUTURES_SYMBOL, interval, 30, "*", FUTURES_SOURCE),
+    query<PreviousHighLowRow>(supabase, "previous_high_low", FUTURES_SYMBOL, interval, 5, "*", FUTURES_SOURCE),
+    latestRunRequest(supabase, FUTURES_SYMBOL, interval, FUTURES_SOURCE),
     supabase
       .from("strategy_backtests")
       .select("*")
       .eq("symbol", FUTURES_SYMBOL)
       .eq("interval", interval)
+      .eq("source", FUTURES_SOURCE)
       .order("run_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(90)
-      .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } })),
+      .then(
+        (result: any) => identityResult(result, "strategy_backtests", FUTURES_SYMBOL, interval, FUTURES_SOURCE),
+        (error: any) => ({ data: null, error: { message: String(error) } }),
+      ),
     supabase
       .from("paper_positions")
       .select("*")
       .eq("symbol", FUTURES_SYMBOL)
       .eq("interval", interval)
+      .eq("source", FUTURES_SOURCE)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(500)
-      .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } })),
+      .then(
+        (result: any) => identityResult(result, "paper_positions", FUTURES_SYMBOL, interval, FUTURES_SOURCE),
+        (error: any) => ({ data: null, error: { message: String(error) } }),
+      ),
     supabase
       .from("paper_accounts")
-      .select("symbol, interval, strategy_id, realized_equity, closed_trades, updated_at")
+      .select("symbol, interval, source, strategy_id, realized_equity, closed_trades, updated_at")
       .eq("symbol", FUTURES_SYMBOL)
       .eq("interval", interval)
+      .eq("source", FUTURES_SOURCE)
       .order("strategy_id", { ascending: true })
       .limit(9)
-      .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } })),
+      .then(
+        (result: any) => identityResult(result, "paper_accounts", FUTURES_SYMBOL, interval, FUTURES_SOURCE),
+        (error: any) => ({ data: null, error: { message: String(error) } }),
+      ),
   ])
 
   const quality = candlesRes.quality
@@ -272,10 +334,21 @@ async function getFuturesDashboardData(supabase: any, interval: string): Promise
  * compatibility with the original scanner; dashboard callers should pass the
  * market they intend to render rather than relying on a feed fallback.
  */
-export async function getDashboardData(interval = "1h", market: DashboardMarket = "futures"): Promise<DashboardData> {
-  const supabase = getAnonClient()
-  if (!supabase) return emptyData(interval, market)
+/** Dependency-injected form used by server routes and deterministic tests. */
+export async function getDashboardDataWithClient(
+  supabase: any,
+  interval = "1h",
+  market: DashboardMarket = "futures",
+): Promise<DashboardData> {
+  if (market !== "spot" && market !== "futures") return invalidDashboardMarket(interval, market)
   return market === "spot"
     ? getSpotDashboardData(supabase, interval)
     : getFuturesDashboardData(supabase, interval)
+}
+
+export async function getDashboardData(interval = "1h", market: DashboardMarket = "futures"): Promise<DashboardData> {
+  if (market !== "spot" && market !== "futures") return invalidDashboardMarket(interval, market)
+  const supabase = getAnonClient()
+  if (!supabase) return emptyData(interval, market)
+  return getDashboardDataWithClient(supabase, interval, market)
 }

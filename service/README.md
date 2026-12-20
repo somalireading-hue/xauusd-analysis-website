@@ -19,16 +19,22 @@ separate Vercel project with `service/` as its root directory.
 ```
 
 Accepted intervals are `1h`, `4h`, `1d`, and `1wk`. Operational requests must
-pair `GC=F` with `futures` or `XAU/USD` with `spot`. `source=cache` is reserved
-for an authorized futures backtest and requires `backtest: true`, a `candles`
-array, and the `x-strategy-admin-key` header matching `STRATEGY_ADMIN_KEY`.
+pair `GC=F` with `futures` or `XAU/USD` with `spot`; `symbol` and `source` must
+be supplied together, and a partial identity is rejected before a feed call.
+`source=cache` is reserved for an authorized futures backtest and requires
+`backtest: true`, a `candles` array, and the `x-strategy-admin-key` header
+matching `STRATEGY_ADMIN_KEY`. Legacy cache OHLCV rows may omit row identity,
+but any present symbol, source, interval, or provider must exactly match the
+authorized GC=F/futures/yfinance request.
 Request bodies are limited to 2,000,000 bytes. `swing_length` is bounded to
 1–50, `candle_limit` to 1–5000, and `swing_limit` to 1–1000. Invalid parameters
 return HTTP 400 before a feed call; oversized bodies return HTTP 413.
 
 The response contains candles, swings, BOS/CHoCH, order blocks, FVGs, liquidity
 zones, previous high/low, waves, signals, momentum, exhaustion, and metadata.
-Futures analysis includes the operational strategy setups; spot analysis is for
+Live response candles carry the actual symbol, interval, source, and provider;
+the scanner requires those identities again before persistence. Futures
+analysis includes the operational strategy setups; spot analysis is for
 the PO3/dashboard path and does not authorize futures execution. Analysis
 failures return `ok: false` with an honest error rather than substituting a
 silent or mislabeled feed.

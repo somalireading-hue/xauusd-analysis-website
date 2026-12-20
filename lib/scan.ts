@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto"
 import type { CandleRow, StrategySetup } from "./types"
-import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
+import { hasCompatibleCandleIdentity, validateCachedCandles } from "./candle-quality"
 import { readSpotCandles } from "./candle-store"
 import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
@@ -33,10 +33,12 @@ export interface ServicePayload {
   symbol?: string
   interval?: string
   source?: string
+  provider?: string
   meta?: {
     symbol?: string
     interval?: string
     source?: string
+    provider?: string
     latest_close?: number | null
     data_quality?: {
       excluded_future_candles?: number
@@ -70,6 +72,10 @@ export function validateSpotPayload(payload: { symbol?: unknown; source?: unknow
 }
 
 export interface ServiceCandle {
+  symbol?: string
+  interval?: string
+  source?: string
+  provider?: string
   time: string
   open: number
   high: number
@@ -82,6 +88,7 @@ export interface ServiceCandle {
 export function normalizeSpotCandles(
   input: unknown,
   now = Date.now(),
+  expectedIdentity?: { symbol: string; interval: string; source: string; provider?: string },
 ): { candles: ServiceCandle[]; error: string | null } {
   if (!Array.isArray(input) || input.length === 0) {
     return { candles: [], error: "spot candle validation failed: no candles returned; no rows written" }
@@ -94,6 +101,14 @@ export function normalizeSpotCandles(
       candles: [],
       error: `spot candle validation failed at row ${index}: ${reason}; no rows written`,
     })
+    if (expectedIdentity && (!candle || candle.symbol !== expectedIdentity.symbol ||
+        candle.interval !== expectedIdentity.interval || candle.source !== expectedIdentity.source)) {
+      return fail("row identity must exactly match the requested XAU/USD spot market and interval")
+    }
+    if (expectedIdentity?.provider != null && candle && "provider" in candle &&
+        candle.provider !== expectedIdentity.provider) {
+      return fail("row provider must exactly match the requested spot provider")
+    }
     if (!candle || typeof candle.time !== "string" || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(candle.time.trim())) {
       return fail("timestamp must include an explicit Z or numeric UTC offset")
     }
@@ -113,7 +128,15 @@ export function normalizeSpotCandles(
     if (candle.volume != null && (!Number.isFinite(candle.volume) || candle.volume < 0)) {
       return fail("volume must be a finite non-negative number")
     }
-    candles.push({ time: new Date(timeMs).toISOString(), open, high, low, close, volume: candle.volume ?? 0 })
+    candles.push({
+      ...(expectedIdentity ? {
+        symbol: expectedIdentity.symbol,
+        interval: expectedIdentity.interval,
+        source: expectedIdentity.source,
+        ...(expectedIdentity.provider ? { provider: expectedIdentity.provider } : {}),
+      } : {}),
+      time: new Date(timeMs).toISOString(), open, high, low, close, volume: candle.volume ?? 0,
+    })
   }
   return { candles, error: null }
 }
@@ -154,6 +177,32 @@ function claimOf(data: unknown): ClaimResult | null {
   return value && typeof value === "object" ? value as ClaimResult : null
 }
 
+function snapshotRowIdentityError(
+  rows: unknown,
+  key: string,
+  symbol: string,
+  interval: string,
+  source: string,
+  provider: string,
+): string | null {
+  if (!Array.isArray(rows)) return `Service snapshot ${key} is missing or is not an array`
+  const expected: Record<string, string> = { symbol, interval, source, provider }
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return `Service snapshot ${key} contains a non-object row`
+    }
+    const record = row as Record<string, unknown>
+    for (const field of ["symbol", "interval", "source", "provider"] as const) {
+      // Derived legacy rows may omit identity. A present null or any other
+      // value is an explicit conflict and must never be relabeled downstream.
+      if (field in record && record[field] !== expected[field]) {
+        return `Service snapshot ${key} has conflicting ${field} identity`
+      }
+    }
+  }
+  return null
+}
+
 async function readCacheSource(supabase: any, interval: string): Promise<{
   source: string | null
   error: string | null
@@ -161,12 +210,20 @@ async function readCacheSource(supabase: any, interval: string): Promise<{
   try {
     const { data, error } = await supabase
       .from("cache_meta")
-      .select("source")
+      .select("symbol, interval, source")
       .eq("symbol", SYMBOL)
       .eq("interval", interval)
+      .eq("source", "futures")
       .limit(1)
     if (error) return { source: null, error: error.message }
-    const source = data?.[0]?.source
+    if (data != null && !Array.isArray(data)) {
+      return { source: null, error: "cache metadata returned a non-array result" }
+    }
+    const row = data?.[0]
+    if (row && (row.symbol !== SYMBOL || row.interval !== interval || row.source !== "futures")) {
+      return { source: null, error: "cache metadata returned a mismatched market identity" }
+    }
+    const source = row?.source
     return { source: typeof source === "string" ? source : null, error: null }
   } catch (cause) {
     return { source: null, error: cause instanceof Error ? cause.message : String(cause) }
@@ -217,14 +274,16 @@ async function confirmScanSave(supabase: any, runId: string, interval: string): 
   try {
     const { data, error } = await supabase
       .from("scan_runs")
-      .select("data_rows, source, strategy_setups, finished_at")
+      .select("symbol, interval, data_rows, source, strategy_setups, finished_at")
       .eq("operation_run_id", runId)
       .eq("symbol", SYMBOL)
       .eq("interval", interval)
+      .eq("source", "futures")
       .eq("status", "ok")
       .limit(2)
     if (error || !Array.isArray(data) || data.length !== 1) return null
     const row = data[0]
+    if (row.symbol !== SYMBOL || row.interval !== interval || row.source !== "futures") return null
     const setups = row.strategy_setups
     const ids = Array.isArray(setups) ? new Set(setups.map((setup: StrategySetup) => setup?.strategy_id)) : new Set()
     if (row.source !== "futures" || !Number.isInteger(row.data_rows) || row.data_rows <= 0 || !row.finished_at ||
@@ -248,6 +307,9 @@ export function validateServicePayload(payload: ServicePayload, interval: string
   if (payload.source !== "futures" || payload.meta?.source !== "futures") {
     throw new Error(`Service source ${String(payload.source)} is not the requested GC=F futures feed`)
   }
+  if (payload.provider !== "yfinance" || payload.meta?.provider !== "yfinance") {
+    throw new Error("Service provider is missing or is not yfinance; scan was not saved")
+  }
   const metaErrors = Object.entries(payload.meta ?? {})
     .filter(([key]) => key === "error" || key.endsWith("_error"))
     .map(([, value]) => String(value))
@@ -263,10 +325,13 @@ export function validateServicePayload(payload: ServicePayload, interval: string
     }
   }
 
-  if (!Array.isArray(payload.candles) || !hasCompatibleCandleSources(payload.candles, "futures")) {
-    throw new Error("Service candles are missing or contain a non-futures source; scan was not saved")
+  if (!Array.isArray(payload.candles) || !hasCompatibleCandleIdentity(payload.candles, SYMBOL, interval, "futures")) {
+    throw new Error("Service candles are missing or contain a non-futures source or mismatched symbol/interval; scan was not saved")
   }
-  const quality = validateCachedCandles(payload.candles, SYMBOL, interval, now)
+  if (!hasCompatibleCandleIdentity(payload.candles, SYMBOL, interval, "futures", "yfinance")) {
+    throw new Error("Service candles contain a conflicting provider; expected yfinance; scan was not saved")
+  }
+  const quality = validateCachedCandles(payload.candles, SYMBOL, interval, now, "futures", "yfinance")
   if (quality.invalid || quality.duplicates || quality.excludedFuture || quality.excludedIncomplete) {
     throw new Error(
       `Service returned unclosed/invalid payload rows (${quality.invalid} invalid, ${quality.duplicates} duplicate, ` +
@@ -311,6 +376,8 @@ export function validateServicePayload(payload: ServicePayload, interval: string
   for (const key of SNAPSHOT_KEYS) {
     const rows = payload[key]
     if (!Array.isArray(rows) || rows.length > 500) throw new Error(`Service snapshot ${key} is missing or too large`)
+    const identityError = snapshotRowIdentityError(rows, key, SYMBOL, interval, "futures", "yfinance")
+    if (identityError) throw new Error(identityError)
     for (const row of rows) {
       const time = candleSeconds(typeof row?.time === "string" ? row.time : null)
       if (!row || typeof row !== "object" || time <= 0 || time > latestSeconds) {
@@ -533,13 +600,18 @@ export async function runSpotInterval(
   try {
     const { data: cacheData, error: cacheError } = await supabase
       .from("cache_meta")
-      .select("symbol, last_fetched_at, rows, source")
+      .select("symbol, interval, last_fetched_at, rows, source")
       .eq("symbol", SPOT_SYMBOL)
       .eq("interval", interval)
+      .eq("source", MARKET_SOURCE)
       .maybeSingle()
     if (cacheError) return errorResult(`Spot cache check failed: ${cacheError.message}`)
+    if ((Array.isArray(cacheData) && cacheData.length > 1) ||
+        (cacheData != null && typeof cacheData !== "object")) {
+      return errorResult("Spot cache check returned ambiguous or malformed metadata")
+    }
     const cache = Array.isArray(cacheData) ? cacheData[0] : cacheData
-    let validCache = cache?.symbol === SPOT_SYMBOL && cache?.source === MARKET_SOURCE
+    let validCache = cache?.symbol === SPOT_SYMBOL && cache?.interval === interval && cache?.source === MARKET_SOURCE
     if (validCache) {
       // Metadata alone is not enough: legacy spot rows may include forming,
       // duplicate, or malformed candles. Validate the actual cache before it
@@ -595,20 +667,30 @@ export async function runSpotInterval(
     // complete response has passed identity and timestamp validation.
     const identityError = validateSpotPayload(payload)
     if (identityError) return errorResult(identityError)
-    if ((payload.interval && payload.interval !== interval) ||
-        (payload.meta?.interval && payload.meta.interval !== interval) ||
-        (payload.meta?.symbol && payload.meta.symbol !== SPOT_SYMBOL) ||
-        (payload.meta?.source && payload.meta.source !== MARKET_SOURCE)) {
-      return errorResult("spot verification failed: response interval/identity does not match the request; no rows written")
+    if (payload.interval !== interval || payload.meta?.interval !== interval ||
+        payload.meta?.symbol !== SPOT_SYMBOL || payload.meta?.source !== MARKET_SOURCE ||
+        payload.provider !== "twelvedata" || payload.meta?.provider !== "twelvedata") {
+      return errorResult("spot verification failed: response interval/identity/provider does not match the request; no rows written")
     }
     const timestampError = validateServiceTimestamps(payload as unknown as Record<string, unknown>, Date.now())
     if (timestampError) return errorResult(`${timestampError}; no rows written`)
     const now = Date.now()
-    const validated = normalizeSpotCandles(payload.candles, now)
+    const validated = normalizeSpotCandles(payload.candles, now, {
+      symbol: SPOT_SYMBOL,
+      interval,
+      source: MARKET_SOURCE,
+      provider: "twelvedata",
+    })
     if (validated.error) return errorResult(validated.error)
     const intervalMs = (interval === "4h" ? 4 * 60 * 60 * 1000 : 60 * 60 * 1000)
     if (validated.candles.some((candle) => Date.parse(candle.time) + intervalMs > now)) {
       return errorResult("spot verification failed: forming candle returned; no rows written")
+    }
+    for (const key of SNAPSHOT_KEYS) {
+      const rows = payload[key]
+      if (rows == null) continue
+      const identityError = snapshotRowIdentityError(rows, key, SPOT_SYMBOL, interval, MARKET_SOURCE, "twelvedata")
+      if (identityError) return errorResult(`${identityError}; no rows written`)
     }
 
     // A mismatched legacy cache must never trigger a cooldown skip. Force the
@@ -677,14 +759,16 @@ export async function runSpotInterval(
       // unique operation run ID before reporting failure or retrying a write.
       const { data: confirmed, error: confirmError } = await supabase
         .from("scan_runs")
-        .select("data_rows")
+        .select("symbol, interval, source, data_rows")
         .eq("operation_run_id", runId)
         .eq("symbol", SPOT_SYMBOL)
         .eq("interval", interval)
         .eq("status", "ok")
         .eq("source", MARKET_SOURCE)
         .maybeSingle()
-      if (!confirmError && confirmed && Number(confirmed.data_rows) > 0) {
+      if (!confirmError && confirmed &&
+          confirmed.symbol === SPOT_SYMBOL && confirmed.interval === interval &&
+          confirmed.source === MARKET_SOURCE && Number(confirmed.data_rows) > 0) {
         claimed = false
         return {
           interval,
@@ -726,7 +810,14 @@ export interface RunOptions {
 }
 
 export async function runScan(supabase: any, options: RunOptions = {}): Promise<RunResult[]> {
-  const market = options.market ?? "futures"
+  const market = options.market === undefined ? "futures" : options.market
+  if (market !== "futures" && market !== "spot") {
+    return INTERVALS.map((interval) => ({
+      interval,
+      status: "error" as const,
+      error: `unsupported market ${String(market)}; expected futures or spot`,
+    }))
+  }
   return Promise.all(INTERVALS.map((interval) => market === "spot"
     ? runSpotInterval(supabase, interval, options.force ?? false, options.adminKey)
     : runFuturesInterval(supabase, interval, options.force ?? false, options.adminKey)))
