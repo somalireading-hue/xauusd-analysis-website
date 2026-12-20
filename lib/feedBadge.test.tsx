@@ -19,6 +19,7 @@ function dashboard(symbol: string, source: string): DashboardData {
     wave_direction: null,
     exhaustion: null,
     latest_close: null,
+    strategy_setups: null,
   }
   return {
     configured: true,
@@ -34,6 +35,9 @@ function dashboard(symbol: string, source: string): DashboardData {
     signals: [],
     previousHighLow: [],
     scan,
+    backtests: [],
+    paperPositions: [],
+    paperAccounts: [],
     error: null,
   }
 }

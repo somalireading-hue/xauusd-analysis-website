@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react"
 import type { SignalRow } from "@/lib/types"
-import { hhmm, toSeconds } from "@/lib/indicators"
+import { toSeconds, utcDateTime } from "@/lib/indicators"
 import AlertToast from "./AlertToast"
 
 function hasAllFlags(row: SignalRow): boolean {
@@ -35,7 +35,15 @@ interface ValidSetupAlert {
   direction: string
 }
 
-export default function SignalLog({ signals, validSetup = null }: { signals: SignalRow[]; validSetup?: ValidSetupAlert | null }) {
+export default function SignalLog({
+  signals,
+  validSetup = null,
+  scannedAt,
+}: {
+  signals: SignalRow[]
+  validSetup?: ValidSetupAlert | null
+  scannedAt?: string | null
+}) {
   const logRef = useRef<HTMLUListElement>(null)
   // time-ordered, newest first (matches the Supabase query)
   const rows = useMemo(() => [...signals], [signals])
@@ -63,6 +71,10 @@ export default function SignalLog({ signals, validSetup = null }: { signals: Sig
 
   return (
     <>
+      <div className="signal-log-context" aria-label="Signal timestamps in UTC">
+        <span>BAR OPEN · UTC</span>
+        <span>SCAN · {utcDateTime(scannedAt)}</span>
+      </div>
       <ul ref={logRef} className="signal-log" aria-label="Signal engine terminal log">
         {rows.map((s, i) => {
           const confluence = isConfluence(s)
@@ -80,7 +92,7 @@ export default function SignalLog({ signals, validSetup = null }: { signals: Sig
                 confluence ? "alert" : "",
               ].join(" ")}
             >
-              <span className="log-ts">[{hhmm(s.time)}]</span>
+              <span className="log-ts" title={s.time}>[{utcDateTime(s.time)}]</span>
               <span className={`log-tag ${tagClass}`}>{tag}</span>
               {s.direction ? <span className={`log-dir ${s.direction}`}>{s.direction.toUpperCase()}</span> : null}
               <span className="log-msg">{s.message}</span>

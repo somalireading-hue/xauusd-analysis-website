@@ -74,7 +74,7 @@ test("a misidentified service response cannot write futures rows as spot", async
 
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
-    const results = await runScan(supabase)
+    const results = await runScan(supabase, { market: "spot" })
     assert.equal(results.length, 2)
     assert.ok(results.every((result) => result.status === "error" && result.error?.includes("no rows written")))
     assert.ok(requests.every((request) => request.body.symbol === "XAU/USD" && request.body.source === "spot"))
@@ -113,7 +113,7 @@ test("a naive service candle cannot reach any Supabase write", async () => {
 
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
-    const results = await runScan(supabase)
+    const results = await runScan(supabase, { market: "spot" })
     assert.ok(results.every((result) => result.status === "error" && result.error?.includes("no rows written")))
     assert.deepEqual(writes, [])
   } finally {

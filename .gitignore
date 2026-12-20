@@ -1,5 +1,6 @@
 node_modules/
 .arena/
+.cache/
 .next/
 out/
 dist/
@@ -16,4 +17,3 @@ __pycache__/
 *.log
 next-env.d.ts
 *.tsbuildinfo
-.arena/

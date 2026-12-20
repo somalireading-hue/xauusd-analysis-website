@@ -12,12 +12,14 @@ import {
   type IChartApi,
   type ISeriesPrimitive,
   type IPrimitivePaneView,
-  type SeriesMarker,
   type UTCTimestamp,
   type CandlestickData,
   type LineData,
   type Time,
 } from "lightweight-charts"
+
+import { dedupeMarkers, type ChartMarker } from "@/lib/chartMarkers"
+export type { ChartMarker } from "@/lib/chartMarkers"
 
 export interface ChartCandle {
   time: number // unix seconds
@@ -25,17 +27,6 @@ export interface ChartCandle {
   high: number
   low: number
   close: number
-}
-
-export interface ChartMarker {
-  time: number
-  position: "aboveBar" | "belowBar" | "inBar"
-  shape: "circle" | "square" | "arrowUp" | "arrowDown"
-  color: string
-  text?: string
-  size?: number
-  /** Used only for client-side label collision handling. */
-  labelPriority?: number
 }
 
 export interface ChartPriceLine {
@@ -150,6 +141,8 @@ interface Props {
   lastValueVisible?: boolean
   /** reserve space at both edges for the first and last time-axis labels on narrow charts */
   preserveEdgeSpace?: boolean
+  /** pixels reserved after the last bar so latest-bar marker labels are not clipped */
+  rightOffsetPixels?: number
 }
 
 /* ------------------------------------------------------------------ */
@@ -546,6 +539,7 @@ export default function CandleChart({
   hidePriceLine = false,
   lastValueVisible = true,
   preserveEdgeSpace = false,
+  rightOffsetPixels = 0,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -589,7 +583,9 @@ export default function CandleChart({
         borderColor: t.borderColor ?? "#1e293b",
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: edgeOffsetForWidth(container.clientWidth),
+        ...(preserveEdgeSpace || rightOffsetPixels <= 0
+          ? { rightOffset: edgeOffsetForWidth(container.clientWidth) }
+          : { rightOffsetPixels }),
       },
       handleScroll: true,
       handleScale: true,
@@ -664,7 +660,7 @@ export default function CandleChart({
       }
     }
 
-    const cleanMarkers = dedupeMarkers(markers, cleanData, container.clientWidth)
+    const cleanMarkers = layoutMarkers(markers, cleanData, container.clientWidth)
     const markerPlugin = cleanMarkers.length ? createSeriesMarkers(series, cleanMarkers) : null
 
     const seenLines = new Set<number>()
@@ -694,7 +690,12 @@ export default function CandleChart({
     const observer = new ResizeObserver(() => {
       const w = container.clientWidth
       if (w <= 0) return
-      chart.applyOptions({ width: w, timeScale: { rightOffset: edgeOffsetForWidth(w) } })
+      chart.applyOptions({
+        width: w,
+        timeScale: preserveEdgeSpace || rightOffsetPixels <= 0
+          ? { rightOffset: edgeOffsetForWidth(w) }
+          : { rightOffsetPixels },
+      })
       fitTimeRange(w)
     })
     observer.observe(container)
@@ -713,7 +714,7 @@ export default function CandleChart({
       chartRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels])
 
   if (data.length === 0) {
     return (
@@ -742,26 +743,13 @@ function dedupeBars(bars: ChartCandle[]): ChartCandle[] {
   return out
 }
 
-function dedupeMarkers(markers: ChartMarker[], bars: ChartCandle[], width: number): SeriesMarker<UTCTimestamp>[] {
-  const seen = new Set<number>()
-  const unique: ChartMarker[] = []
-  for (const marker of markers) {
-    if (!isFinite(marker.time) || seen.has(marker.time)) continue
-    seen.add(marker.time)
-    unique.push(marker)
-  }
+function layoutMarkers(markers: ChartMarker[], bars: ChartCandle[], width: number) {
   const differences = bars.slice(1).map((bar, index) => bar.time - bars[index].time).filter((value) => value > 0).sort((a, b) => a - b)
   const intervalSeconds = differences.length ? differences[Math.floor(differences.length / 2)] : 3600
   const domain = bars.length ? { firstTime: bars[0].time, lastTime: bars[bars.length - 1].time } : undefined
   // Reserve the right price scale and collapse edge labels conservatively on narrow screens.
   const pixelsPerBar = Math.max(1, width - 72) / Math.max(1, bars.length)
-  const collapsed = collapseMarkerLabels(unique, intervalSeconds, pixelsPerBar, domain)
-  return collapsed.map((marker) => ({
-    time: marker.time as UTCTimestamp,
-    position: marker.position,
-    shape: marker.shape,
-    color: marker.color,
-    ...(marker.text ? { text: marker.text } : {}),
-    ...(marker.size ? { size: marker.size } : {}),
-  } as SeriesMarker<UTCTimestamp>)).sort((a, b) => Number(a.time) - Number(b.time))
+  const collapsed = collapseMarkerLabels(markers, intervalSeconds, pixelsPerBar, domain)
+  // Keep distinct events at one timestamp; dedupe only identical visual markers.
+  return dedupeMarkers(collapsed)
 }

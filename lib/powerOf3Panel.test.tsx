@@ -111,6 +111,13 @@ test("counter-bias sweep renders a visible conflict rather than a trade", () => 
 
 test("ATR strip is volatility-only and cannot render a generic bearish trade plan", () => {
   const plan: RiskPlan = {
+    valid: false,
+    reason: "volatility-only fixture; execution levels must remain hidden",
+    strategyId: "research-only",
+    strategyName: "Research only",
+    confluenceScore: 0,
+    setupKey: null,
+    signalTime: null,
     entry: 100,
     atr: 2,
     atrPct: 2,

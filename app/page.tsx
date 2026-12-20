@@ -24,11 +24,15 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import SpotTicker from "@/app/components/SpotTicker"
+import CurrentQuotes from "@/app/components/CurrentQuotes"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
 import PowerOf3Panel from "@/app/components/PowerOf3Panel"
 import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
+import { getCurrentQuotes } from "@/lib/quotes"
+import { feedLabel } from "@/lib/feed"
+import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
@@ -389,23 +393,6 @@ function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
   ]
 }
 
-function signalsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
-  const markers: ChartMarker[] = []
-  const seen = new Set<number>()
-  // BULL pills on swing lows, BEAR pills on swing highs
-  for (const s of data.swings.slice(0, 8)) {
-    const t = toSeconds(s.time)
-    if (!t || t > lastTime || seen.has(t)) continue
-    seen.add(t)
-    if (s.direction === "low") {
-      markers.push({ time: t, position: "belowBar", shape: "circle", color: "#2dd4bf", text: "BULL", size: 0.7 })
-    } else {
-      markers.push({ time: t, position: "aboveBar", shape: "circle", color: "#f43f5e", text: "BEAR", size: 0.7 })
-    }
-  }
-  return markers.sort((a, b) => a.time - b.time)
-}
-
 /* ================================================================== */
 /* Page                                                                */
 /* ================================================================== */
@@ -421,10 +408,11 @@ export default async function Page({
 
   // PO3 always uses 1H candles so its entry hour is exact. The original four
   // panels keep their selected 1H/4H timeframe.
-  const [data, separatePo3Data, strategyData] = await Promise.all([
+  const [data, separatePo3Data, strategyData, currentQuotes] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
+    getCurrentQuotes(),
   ])
   const po3Data = interval === "1h" ? data : separatePo3Data!
   const po3Result = analyzePowerOf3(validChartCandles(po3Data), {
@@ -484,7 +472,7 @@ export default async function Page({
   const liqLinesData = liqLines(data)
   const liqMarkersData = liqMarkers(data, lastTime)
   const waveMarkersData = waveMarkers(data, lastTime)
-  const signalsMarkersData = signalsMarkers(data, lastTime)
+  const signalsMarkersData = buildSignalMarkers(data, chartData)
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
@@ -499,15 +487,20 @@ export default async function Page({
           </div>
         </div>
         <div className="header-cluster">
-          <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
-          <FeedBadge data={data} />
-          <FuturesFeedBadge data={strategyData} />
-          <ScanMeta data={data} />
-          <nav className="interval-toggle" aria-label="Timeframe">
-            <a href={`/?interval=1h&${po3Query}`} className={interval === "1h" ? "active" : ""}>1H</a>
-            <a href={`/?interval=4h&${po3Query}`} className={interval === "4h" ? "active" : ""}>4H</a>
-          </nav>
-          <RefreshButton interval={interval} adminConfigured={strategyAdminConfigured} />
+          <div className="price-cluster">
+            <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
+            <CurrentQuotes initialData={currentQuotes} />
+          </div>
+          <div className="header-controls">
+            <FeedBadge data={data} />
+            <FuturesFeedBadge data={strategyData} />
+            <ScanMeta data={data} />
+            <nav className="interval-toggle" aria-label="Timeframe">
+              <a href={`/?interval=1h&${po3Query}`} className={interval === "1h" ? "active" : ""}>1H</a>
+              <a href={`/?interval=4h&${po3Query}`} className={interval === "4h" ? "active" : ""}>4H</a>
+            </nav>
+            <RefreshButton interval={interval} adminConfigured={strategyAdminConfigured} />
+          </div>
         </div>
       </header>
 
@@ -635,6 +628,7 @@ export default async function Page({
                 theme={SIGNALS_THEME}
                 height={220}
                 hidePriceLine
+                rightOffsetPixels={48}
               />
             </div>
             <aside className="pane-side">
@@ -642,7 +636,10 @@ export default async function Page({
             </aside>
           </div>
           <div className="signal-feed-wrap">
-            <SignalLog signals={data.signals} />
+            <SignalLog
+              signals={data.signals}
+              scannedAt={data.scan?.finished_at ?? data.scan?.created_at}
+            />
           </div>
           <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
         </section>
@@ -663,7 +660,7 @@ export default async function Page({
           <span>CONTENT ABOVE</span>
         </div>
         <div className="footer-row">
-          <span>Spot gold · {data.symbol} · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
+          <span>Spot {data.symbol} · last scan {feedLabel(data.scan?.source)} · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()} · research signals, not validated futures executions</span>
           <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 {po3Result.tradeCount} marked</span>
         </div>
       </footer>

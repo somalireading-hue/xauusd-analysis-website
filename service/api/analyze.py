@@ -118,6 +118,10 @@ class handler(BaseHTTPRequestHandler):
             return
 
         backtest_requested = body.get("backtest") is True
+        # The original no-body request defaulted to futures. A legacy caller
+        # may still receive a verified spot fallback, but an explicit request
+        # never changes instrument or feed behind the caller's back.
+        explicit_market = "symbol" in body or "source" in body
         if backtest_requested:
             authorized, status, message = self._authorized_backtest()
             if not authorized:
@@ -174,19 +178,15 @@ class handler(BaseHTTPRequestHandler):
                 df = feeds.fetch_candles(symbol=symbol, interval=interval, period=period)
                 # Preserve the legacy resilient fallback, but report the actual
                 # instrument/feed. Atomic futures scanners reject this response.
-                if df is None or len(df) < 30:
+                if not explicit_market and (df is None or len(df) < 30):
                     spot = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
                     if spot is not None and len(spot) >= 30:
-                        attrs = getattr(spot, "attrs", {}) or {}
-                        if attrs and (attrs.get("symbol") != "XAU/USD" or attrs.get("source") != "spot"):
-                            self._send_json(200, {"ok": False, "error": "spot fallback identity verification failed"})
-                            return
-                        time_error = feeds.spot_frame_time_error(spot)
-                        if time_error:
-                            self._send_json(200, {"ok": False, "error": time_error})
+                        identity_error = _spot_identity_error(spot)
+                        if identity_error:
+                            self._send_json(200, {"ok": False, "error": identity_error})
                             return
                         df = spot
-                        fallback_note = "yfinance unavailable, used twelvedata spot"
+                        fallback_note = "yfinance unavailable, used verified twelvedata spot"
                         used = "spot"
 
             if source == "spot" and (df is None or len(df) < 30):
@@ -198,12 +198,6 @@ class handler(BaseHTTPRequestHandler):
                 return
 
             df, data_quality = feeds.select_closed_candles(df, interval=interval)
-            if df is not None and len(df) > candle_limit:
-                data_quality["payload_truncated_candles"] = int(len(df) - candle_limit)
-                df = df.tail(candle_limit).reset_index(drop=True)
-            else:
-                data_quality["payload_truncated_candles"] = 0
-            raw_df = df
             if df is None or len(df) < 30:
                 self._send_json(200, {
                     "ok": False,
@@ -217,6 +211,14 @@ class handler(BaseHTTPRequestHandler):
                     },
                 })
                 return
+            # The minimum applies to the validated history, not to an optional
+            # response-size limit supplied by a caller.
+            if len(df) > candle_limit:
+                data_quality["payload_truncated_candles"] = int(len(df) - candle_limit)
+                df = df.tail(candle_limit).reset_index(drop=True)
+            else:
+                data_quality["payload_truncated_candles"] = 0
+            raw_df = df
 
             analysis = analyze(df, swing_length=swing_length, limit=swing_limit)
             analysis_errors = {

@@ -1,15 +1,12 @@
 # xauusd-smc-service
 
-Vercel Python serverless service — compute-only Smart Money Concepts engine.
+Compute-only Python serverless service for the consolidated XAU/USD dashboard.
+It lives in this repository's `service/` directory and can be deployed as a
+separate Vercel project with `service/` as its root directory.
 
-This service lives at the `service/` subdirectory of the `xauusd-analysis-website`
-repo and is deployed as its own Vercel project (root directory `service/`), so
-it keeps the Python stack separate from the Next.js dashboard (one repo, two
-projects — the Vercel "Services" pattern).
+## Analysis contract
 
-## Contract
-
-`POST /api/analyze`
+`POST /api/analyze` accepts JSON with:
 
 ```json
 {
@@ -21,31 +18,78 @@ projects — the Vercel "Services" pattern).
 }
 ```
 
-Returns a full analysis payload: candles, swings, BOS/CHOCH, order blocks, FVG,
-liquidity zones, previous high/low, wave records, confluence signals, nine
-`strategy_setups`, momentum, exhaustion, and metadata. `GET /api/analyze` returns
-a health check.
+Accepted intervals are `1h`, `4h`, `1d`, and `1wk`. Operational requests must
+pair `GC=F` with `futures` or `XAU/USD` with `spot`. `source=cache` is reserved
+for an authorized futures backtest and requires `backtest: true`, a `candles`
+array, and the `x-strategy-admin-key` header matching `STRATEGY_ADMIN_KEY`.
+Request bodies are limited to 2,000,000 bytes. `swing_length` is bounded to
+1–50, `candle_limit` to 1–5000, and `swing_limit` to 1–1000. Invalid parameters
+return HTTP 400 before a feed call; oversized bodies return HTTP 413.
 
-For a cached walk-forward backtest, POST `"source": "cache"`, a `"candles"` array
-of OHLCV records, and `"backtest": true`. The response adds nine hypothetical
-account results. This expensive operation requires the dedicated
-`x-strategy-admin-key` header matching `STRATEGY_ADMIN_KEY`. Future-opening
-candles are excluded and reported in `meta.data_quality`; the dashboard runner
-rejects future/invalid cache input and refuses to persist error results. The
-service still never writes to Supabase.
+The response contains candles, swings, BOS/CHoCH, order blocks, FVGs, liquidity
+zones, previous high/low, waves, signals, momentum, exhaustion, and metadata.
+Futures analysis includes the operational strategy setups; spot analysis is for
+the PO3/dashboard path and does not authorize futures execution. Analysis
+failures return `ok: false` with an honest error rather than substituting a
+silent or mislabeled feed.
 
-Fails soft — network/data failures return HTTP 200 with `meta.error` /
-`ok: false`, never a silent hang.
+Explicit spot requests never fall back to futures, and explicit futures requests
+never fall back to spot. The original no-identity request retains a futures
+default and can return a verified spot fallback labeled with its actual identity;
+the atomic scanners reject that fallback when they requested explicit futures.
+
+### Feeds and time
+
+- Futures candles use yfinance and are validated as `GC=F` / `futures`.
+- Spot candles use Twelve Data and require a verified `XAU/USD` / `spot`
+  response identity. Missing or mismatched provider identity rejects the batch.
+- Intraday spot requests use `timezone=UTC` and `order=asc`. Daily/weekly naive
+  datetimes require `meta.exchange_timezone`; missing timezone metadata is
+  rejected.
+- Provider `datetime` is a bar-open timestamp, normalized to aware UTC. A small
+  provider-clock skew allowance is handled at the feed boundary; closed-candle
+  selection and the scanner reject forming/future rows before persistence.
+- `select_closed_candles` reports invalid times/OHLC, duplicates, future rows,
+  and forming rows separately. The 30-candle minimum is checked before an
+  optional response truncation limit.
+
+`GET /api/analyze` is a health check. The service never writes to Supabase;
+Next.js routes call the validated atomic persistence RPCs.
+
+## Current-only quotes
+
+`GET /api/quotes` returns exactly two independent current-price records:
+`XAU/USD` spot from Twelve Data `/price` and `GC=F` futures from Yahoo Finance.
+The futures request uses a one-second current-metadata window and does not use
+historical candles as a price substitute. Each record distinguishes `checkedAt`
+from `quotedAt`; unavailable providers remain unavailable. No candles, chart
+series, deltas, or previous closes are returned. Twelve Data price requests
+consume provider API credits. This endpoint performs no analysis or persistence.
+
+## Research tools
+
+`lib/backtest.py`, `lib/causal_smc.py`, `lib/feed_alignment.py`,
+`lib/walk_forward.py`, and `scripts/` contain the independent causal research
+and reproducibility tools. They are not wired to the operational endpoint. See
+[`../docs/QUANT_AUDIT.md`](../docs/QUANT_AUDIT.md) for the no-promotion decision
+and audit limitations. The operational strategy backtester is separately named
+`lib/strategy_backtest.py` so the two implementations cannot be confused.
 
 ## Environment
 
-- `TWELVE_DATA_API_KEY` (optional) — enables the spot `XAU/USD` feed (source: "spot")
-- `SMC_CREDIT` — printed credit banner (default: hidden)
-- `STRATEGY_ADMIN_KEY` — required for authorized cached walk-forward backtests
+- `TWELVE_DATA_API_KEY` (optional) — enables verified spot candles and current
+  spot quotes; without it those requests report unavailable.
+- `SMC_CREDIT` — controls the package credit banner (default hidden).
+- `STRATEGY_ADMIN_KEY` — required for authorized cached backtests.
+- `PYTHON_SERVICE_URL` / `PYTHON_SERVICE_URL_PREVIEW` — configured by the
+  dashboard, not needed by the compute-only service itself.
 
-## Not wired to persistence
+## Tests
 
-This service computes and returns data over HTTP only. The Next.js Schedule/manual
-routes (`app/api/cron/scan-xauusd`, `app/api/scan`, and `app/api/backtest`) call
-it and persist validated results to Supabase — the service itself never writes
-to the database.
+```bash
+.venv/bin/pip install -r service/requirements.txt pytest
+.venv/bin/python -m pytest service/tests -q
+```
+
+Tests use synthetic data and mocked HTTP/provider boundaries; they do not prove
+live provider availability or authenticated deployment behavior.

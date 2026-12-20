@@ -2,6 +2,7 @@ import type { DashboardData, IndicatorSummary, ScanRunRow, SignalRow } from "@/l
 import { hhmm } from "@/lib/indicators"
 import { currentStrategySetup, DEFAULT_STRATEGY_ID } from "@/lib/strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL, SPOT_FEED_LABEL } from "@/lib/market"
+import { feedLabel } from "@/lib/feed"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -185,7 +186,7 @@ export function FeedBadge({ data }: { data: DashboardData }) {
   return (
     <span
       className={`feed-badge ${ok ? "is-ok" : "is-dim"}`}
-      title={ok ? "verified Twelve Data XAU/USD spot" : `spot feed unverified: ${data.scan?.source ?? "no successful spot scan"}`}
+      title={ok ? `verified Twelve Data XAU/USD spot · ${feedLabel(source)}` : `spot feed unverified: ${data.scan?.source ?? "no successful spot scan"}`}
     >
       <i />
       {ok ? SPOT_FEED_LABEL : "SPOT FEED UNVERIFIED"}
@@ -197,23 +198,26 @@ export function FeedBadge({ data }: { data: DashboardData }) {
  *  sources remain unverified and can never authorize a strategy plan. */
 export function FuturesFeedBadge({ data }: { data: DashboardData }) {
   const source = data.scan?.source?.toLowerCase() ?? "unknown"
-  const kind = source === "futures" ? "futures" : ["spot", "ctrader", "ctrader_spot"].includes(source) ? "spot" : "unknown"
-  const label = kind === "spot" ? "TwelveData Spot" : kind === "futures" ? "GC=F Futures" : "Feed unverified"
-  const ok = data.symbol === "GC=F" && data.scan?.status === "ok" && kind === "futures"
+  const ok = data.symbol === "GC=F" && source === "futures" && data.scan?.status === "ok"
   return (
-    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last futures scan source: ${data.scan?.source ?? "unknown"}`}>
+    <span
+      className={`feed-badge ${ok ? "is-ok" : "is-dim"}`}
+      title={ok ? `verified GC=F futures · ${feedLabel(source)}` : `futures feed unverified: ${data.scan?.source ?? "no successful futures scan"}`}
+    >
       <i />
-      {label}
+      {ok ? "GC=F Futures" : "FUTURES FEED UNVERIFIED"}
     </span>
   )
 }
 
-/** Header status strip: symbol + interval + last sync timestamp. */
+/** Header status strip: stored symbol + interval + last sync timestamp. */
 export function ScanMeta({ data }: { data: DashboardData }) {
   const run = data.scan
   return (
     <div className="scan-meta">
-      <span className="scan-symbol">{data.symbol}</span>
+      <span className="scan-symbol" title={run?.source ? `recorded source: ${feedLabel(run.source)}` : "no scan source"}>
+        {data.symbol}
+      </span>
       <span className="scan-interval">{data.interval.toUpperCase()}</span>
       <span className="scan-ts">{run ? `sync ${hhmm(run.finished_at ?? run.created_at)}` : "no sync yet"}</span>
     </div>

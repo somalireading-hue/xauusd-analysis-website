@@ -1,0 +1,116 @@
+"use client"
+
+import { useEffect, useState } from "react"
+import {
+  normalizeCurrentQuotes,
+  type CurrentQuote,
+  type CurrentQuotesPayload,
+} from "@/lib/quoteModel"
+
+const REFRESH_MS = 60_000
+
+function utcClock(value: string): string {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return "TIME UNKNOWN"
+  const hours = String(date.getUTCHours()).padStart(2, "0")
+  const minutes = String(date.getUTCMinutes()).padStart(2, "0")
+  const seconds = String(date.getUTCSeconds()).padStart(2, "0")
+  return `${hours}:${minutes}:${seconds} UTC`
+}
+
+function quoteClock(value: string, checkedAt: string): string {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return "TIME UNKNOWN"
+  const time = utcClock(value).replace(":00 UTC", " UTC")
+  return value.slice(0, 10) === checkedAt.slice(0, 10)
+    ? time
+    : `${value.slice(5, 10)} ${time}`
+}
+
+function priceLabel(quote: CurrentQuote): string {
+  if (quote.price === null) return "UNAVAILABLE"
+  return `$${quote.price.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`
+}
+
+function QuoteCard({ quote }: { quote: CurrentQuote }) {
+  const label = quote.kind === "spot" ? "GOLD PRICE" : "GOLD FUTURES"
+  const unavailable = quote.price === null
+  return (
+    <article
+      className={`current-quote current-quote-${quote.kind}${unavailable ? " is-unavailable" : ""}`}
+      data-symbol={quote.symbol}
+      aria-label={`${label} ${quote.symbol}`}
+    >
+      <div className="current-quote-top">
+        <span>{label}</span>
+        <span>{quote.symbol}</span>
+      </div>
+      <div className="current-quote-value">{priceLabel(quote)}</div>
+      <div className="current-quote-provider">{quote.contract ?? quote.provider}</div>
+      <div className="current-quote-status">
+        {unavailable ? (
+          <span>{quote.error ?? "Current price unavailable"}</span>
+        ) : (
+          <>
+            <span>{quote.marketState ? `MARKET ${quote.marketState}` : "LATEST AVAILABLE"}</span>
+            {quote.delayMinutes !== null && quote.delayMinutes > 0 ? (
+              <span>{quote.delayMinutes}M DELAY</span>
+            ) : null}
+          </>
+        )}
+      </div>
+      <div
+        className="current-quote-time"
+        title={quote.quotedAt ? `Provider quote time: ${quote.quotedAt}` : "Provider quote time not supplied"}
+      >
+        CHECKED {utcClock(quote.checkedAt)}
+        {quote.quotedAt ? ` · QUOTE ${quoteClock(quote.quotedAt, quote.checkedAt)}` : ""}
+      </div>
+    </article>
+  )
+}
+
+export default function CurrentQuotes({ initialData }: { initialData: CurrentQuotesPayload }) {
+  const [data, setData] = useState(initialData)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+
+  useEffect(() => setData(initialData), [initialData])
+
+  useEffect(() => {
+    let active = true
+    const refresh = async () => {
+      try {
+        const response = await fetch("/api/quotes", { cache: "no-store" })
+        if (!response.ok) throw new Error("quote refresh failed")
+        const next = normalizeCurrentQuotes(await response.json())
+        if (!active) return
+        setData(next)
+        setRefreshFailed(false)
+      } catch {
+        if (active) setRefreshFailed(true)
+      }
+    }
+    const timer = window.setInterval(refresh, REFRESH_MS)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  return (
+    <section className="current-quotes" aria-label="Current gold prices">
+      <div className="current-quotes-head">
+        <span>CURRENT GOLD PRICES</span>
+        <span role="status">
+          {refreshFailed ? "REFRESH FAILED · LAST CHECK SHOWN" : "LATEST AVAILABLE · NOT CHARTED"}
+        </span>
+      </div>
+      <div className="current-quotes-grid">
+        {data.quotes.map((quote) => <QuoteCard key={quote.kind} quote={quote} />)}
+      </div>
+    </section>
+  )
+}

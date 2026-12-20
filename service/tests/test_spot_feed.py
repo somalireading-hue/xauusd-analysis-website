@@ -96,20 +96,39 @@ def _post(body):
     return sent
 
 
-def test_analyze_defaults_to_spot_and_never_falls_back_to_futures():
-    with patch.object(analyze_api.feeds, "fetch_spot_candles", return_value=None) as spot:
-        sent = _post({})
+def test_explicit_spot_unavailable_never_falls_back_to_futures():
+    with patch.object(analyze_api.feeds, "fetch_spot_candles", return_value=None) as spot, patch.object(
+        analyze_api.feeds, "fetch_candles"
+    ) as futures:
+        sent = _post({"symbol": "XAU/USD", "source": "spot"})
         assert sent["status"] == 200
         assert sent["payload"]["ok"] is False
         assert "futures fallback is disabled" in sent["payload"]["error"]
         spot.assert_called_once_with(symbol="XAU/USD", interval="1h", period="1mo")
+        futures.assert_not_called()
 
 
-def test_analyze_rejects_explicit_futures_request_before_fetching():
-    with patch.object(analyze_api.feeds, "fetch_spot_candles") as spot:
-        sent = _post({"symbol": "GC=F", "source": "futures"})
+def test_analyze_rejects_mismatched_explicit_identity_before_fetching():
+    with patch.object(analyze_api.feeds, "fetch_spot_candles") as spot, patch.object(
+        analyze_api.feeds, "fetch_candles"
+    ) as futures:
+        sent = _post({"symbol": "GC=F", "source": "spot"})
         assert sent["status"] == 400
         assert sent["payload"]["ok"] is False
+        spot.assert_not_called()
+        futures.assert_not_called()
+
+
+def test_explicit_futures_request_uses_only_the_futures_feed():
+    with patch.object(analyze_api.feeds, "fetch_candles", return_value=None) as futures, patch.object(
+        analyze_api.feeds, "fetch_spot_candles"
+    ) as spot:
+        sent = _post({"symbol": "GC=F", "source": "futures"})
+        assert sent["status"] == 200
+        assert sent["payload"]["ok"] is False
+        assert sent["payload"]["meta"]["symbol"] == "GC=F"
+        assert sent["payload"]["meta"]["source"] == "futures"
+        futures.assert_called_once_with(symbol="GC=F", interval="1h", period="1mo")
         spot.assert_not_called()
 
 
