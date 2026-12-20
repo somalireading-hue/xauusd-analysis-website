@@ -1,8 +1,8 @@
 """XAU/USD SMC analysis and authorized cached-backtest HTTP service.
 
-Compute-only: this service never writes to Supabase. Candle timestamps are
-interval opens and only fully elapsed candles are analyzed. Expensive
-walk-forward backtests require the server-side STRATEGY_ADMIN_KEY header.
+Compute-only: this service never writes to Supabase. Live requests must identify
+both the instrument and feed. ``source="cache"`` is reserved for an authorized
+GC=F backtest and uses the same closed-candle window for analysis and results.
 """
 
 import hmac
@@ -19,6 +19,61 @@ from lib import feeds  # noqa: E402
 from lib.analysis import analyze, candles_to_json  # noqa: E402
 
 MAX_BODY_BYTES = 2_000_000
+ALLOWED_INTERVALS = set(feeds.INTERVAL_SECONDS)
+ALLOWED_SOURCES = {"futures", "spot", "cache"}
+ALLOWED_SYMBOLS = {"GC=F", "XAU/USD"}
+
+
+def _bounded_int(body, key, default, minimum, maximum):
+    value = body.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{key} must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} must be an integer") from exc
+    if parsed < minimum or parsed > maximum:
+        raise ValueError(f"{key} must be between {minimum} and {maximum}")
+    return parsed
+
+
+def _request_params(body):
+    if not isinstance(body, dict):
+        raise ValueError("JSON body must be an object")
+    symbol = body.get("symbol", "GC=F")
+    interval = body.get("interval", "1h")
+    period = body.get("period", "1mo")
+    source = body.get("source", "futures")
+    if not isinstance(symbol, str) or symbol not in ALLOWED_SYMBOLS:
+        raise ValueError(f"symbol must be one of {sorted(ALLOWED_SYMBOLS)}")
+    if not isinstance(interval, str) or interval not in ALLOWED_INTERVALS:
+        raise ValueError(f"interval must be one of {sorted(ALLOWED_INTERVALS)}")
+    if not isinstance(period, str) or not period.strip() or len(period) > 16:
+        raise ValueError("period must be a non-empty string of at most 16 characters")
+    if not isinstance(source, str) or source not in ALLOWED_SOURCES:
+        raise ValueError(f"source must be one of {sorted(ALLOWED_SOURCES)}")
+    if source == "spot" and symbol != "XAU/USD":
+        raise ValueError("spot analysis requires symbol XAU/USD")
+    if source in {"futures", "cache"} and symbol != "GC=F":
+        raise ValueError(f"{source} analysis requires symbol GC=F")
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "period": period,
+        "source": source,
+        "swing_length": _bounded_int(body, "swing_length", 5, 1, 50),
+        "candle_limit": _bounded_int(body, "candle_limit", 200, 1, 5000),
+        "swing_limit": _bounded_int(body, "swing_limit", 50, 1, 1000),
+    }
+
+
+def _spot_identity_error(frame):
+    if frame is None:
+        return None
+    attrs = getattr(frame, "attrs", {}) or {}
+    if attrs.get("symbol") != "XAU/USD" or attrs.get("source") != "spot":
+        return "spot feed identity verification failed; no analysis returned"
+    return feeds.spot_frame_time_error(frame)
 
 
 class handler(BaseHTTPRequestHandler):
@@ -52,15 +107,14 @@ class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY_BYTES:
-                self._send_json(413, {"ok": False, "error": "request body too large"})
+            if length < 0 or length > MAX_BODY_BYTES:
+                self._send_json(413 if length > MAX_BODY_BYTES else 400, {"ok": False, "error": "invalid request size"})
                 return
             raw = self.rfile.read(length) if length > 0 else b"{}"
             body = json.loads(raw.decode("utf-8")) if raw else {}
-            if not isinstance(body, dict):
-                raise ValueError("JSON body must be an object")
-        except Exception:
-            self._send_json(400, {"ok": False, "error": "invalid JSON body"})
+            params = _request_params(body)
+        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(400, {"ok": False, "error": f"invalid request: {exc}"})
             return
 
         backtest_requested = body.get("backtest") is True
@@ -69,52 +123,79 @@ class handler(BaseHTTPRequestHandler):
             if not authorized:
                 self._send_json(status, {"ok": False, "error": message})
                 return
-
-        try:
-            symbol = str(body.get("symbol", "GC=F"))
-            interval = str(body.get("interval", "1h"))
-            period = str(body.get("period", "1mo"))
-            source = str(body.get("source", "futures"))
-            swing_length = int(body.get("swing_length", 5))
-            candle_limit = int(body.get("candle_limit", 200))
-            swing_limit = int(body.get("swing_limit", 50))
-            if interval not in feeds.INTERVAL_SECONDS:
-                self._send_json(400, {"ok": False, "error": "unsupported interval"})
-                return
-            if not 1 <= swing_length <= 50 or not 1 <= candle_limit <= 500 or not 1 <= swing_limit <= 200:
-                self._send_json(400, {"ok": False, "error": "invalid analysis limits"})
-                return
-            if not symbol or len(symbol) > 32 or not period or len(period) > 16:
-                self._send_json(400, {"ok": False, "error": "invalid symbol or period"})
-                return
-        except (TypeError, ValueError):
-            self._send_json(400, {"ok": False, "error": "invalid numeric analysis parameter"})
+        if params["source"] == "cache" and not backtest_requested:
+            self._send_json(400, {"ok": False, "error": "source=cache requires an authorized backtest request"})
             return
+        if params["source"] == "spot" and backtest_requested:
+            self._send_json(400, {"ok": False, "error": "backtests require GC=F futures or an authorized futures cache"})
+            return
+
+        symbol = params["symbol"]
+        interval = params["interval"]
+        period = params["period"]
+        source = params["source"]
+        swing_length = params["swing_length"]
+        candle_limit = params["candle_limit"]
+        swing_limit = params["swing_limit"]
 
         try:
             used = source
             df = None
-            raw_df = None
             fallback_note = None
             cached_records = body.get("candles")
 
-            if cached_records is not None:
+            if source == "cache":
                 if not isinstance(cached_records, list) or not 1 <= len(cached_records) <= 500:
-                    self._send_json(400, {"ok": False, "error": "candles must contain 1–500 records"})
+                    self._send_json(400, {"ok": False, "error": "cached backtests require 1–500 candle records"})
                     return
+                for record in cached_records:
+                    if not isinstance(record, dict):
+                        self._send_json(400, {"ok": False, "error": "cached candles must be objects"})
+                        return
+                    if (record.get("symbol") is not None and record.get("symbol") != "GC=F") or (
+                        record.get("source") is not None and record.get("source") != "futures"
+                    ):
+                        self._send_json(400, {"ok": False, "error": "cached backtest contains a non-futures row"})
+                        return
                 df = feeds.frame_from_records(cached_records)
                 used = "cache"
-                fallback_note = "Supabase cached candles"
+                fallback_note = "Supabase cached futures candles"
             elif source == "spot":
                 df = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
+                identity_error = _spot_identity_error(df)
+                if identity_error:
+                    self._send_json(200, {
+                        "ok": False,
+                        "error": identity_error,
+                        "meta": {"symbol": "XAU/USD", "interval": interval, "source": "spot", "data_rows": 0},
+                    })
+                    return
             else:
                 df = feeds.fetch_candles(symbol=symbol, interval=interval, period=period)
+                # Preserve the legacy resilient fallback, but report the actual
+                # instrument/feed. Atomic futures scanners reject this response.
                 if df is None or len(df) < 30:
                     spot = feeds.fetch_spot_candles(symbol="XAU/USD", interval=interval, period=period)
                     if spot is not None and len(spot) >= 30:
+                        attrs = getattr(spot, "attrs", {}) or {}
+                        if attrs and (attrs.get("symbol") != "XAU/USD" or attrs.get("source") != "spot"):
+                            self._send_json(200, {"ok": False, "error": "spot fallback identity verification failed"})
+                            return
+                        time_error = feeds.spot_frame_time_error(spot)
+                        if time_error:
+                            self._send_json(200, {"ok": False, "error": time_error})
+                            return
                         df = spot
                         fallback_note = "yfinance unavailable, used twelvedata spot"
                         used = "spot"
+
+            if source == "spot" and (df is None or len(df) < 30):
+                self._send_json(200, {
+                    "ok": False,
+                    "error": "spot candle data unavailable (Twelve Data); futures fallback is disabled",
+                    "meta": {"symbol": "XAU/USD", "interval": interval, "source": "spot", "data_rows": 0},
+                })
+                return
 
             df, data_quality = feeds.select_closed_candles(df, interval=interval)
             if df is not None and len(df) > candle_limit:
@@ -122,24 +203,19 @@ class handler(BaseHTTPRequestHandler):
                 df = df.tail(candle_limit).reset_index(drop=True)
             else:
                 data_quality["payload_truncated_candles"] = 0
-            # The response candles, indicator context, setups and optional
-            # backtest all use this exact same closed-candle window.
             raw_df = df
             if df is None or len(df) < 30:
-                self._send_json(
-                    200,
-                    {
-                        "ok": False,
-                        "error": "at least 30 closed, valid candles are required",
-                        "meta": {
-                            "symbol": symbol,
-                            "interval": interval,
-                            "source": used,
-                            "data_rows": 0,
-                            "data_quality": data_quality,
-                        },
+                self._send_json(200, {
+                    "ok": False,
+                    "error": "at least 30 closed, valid candles are required",
+                    "meta": {
+                        "symbol": "XAU/USD" if used == "spot" else symbol,
+                        "interval": interval,
+                        "source": used,
+                        "data_rows": 0,
+                        "data_quality": data_quality,
                     },
-                )
+                })
                 return
 
             analysis = analyze(df, swing_length=swing_length, limit=swing_limit)
@@ -148,15 +224,16 @@ class handler(BaseHTTPRequestHandler):
                 for key, value in (analysis.get("meta") or {}).items()
                 if key == "error" or key.endswith("_error")
             }
+            response_symbol = "XAU/USD" if used == "spot" else symbol
             payload = {
                 "ok": not analysis_errors,
-                "symbol": symbol if used != "spot" else "XAU/USD",
+                "symbol": response_symbol,
                 "interval": interval,
                 "source": used,
                 "fetched_at": analysis["meta"].get("fetched_at"),
                 "meta": {
                     **analysis["meta"],
-                    "symbol": symbol if used != "spot" else "XAU/USD",
+                    "symbol": response_symbol,
                     "interval": interval,
                     "source": used,
                     "data_quality": data_quality,
@@ -180,7 +257,7 @@ class handler(BaseHTTPRequestHandler):
                 payload["error"] = next(iter(analysis_errors.values()))
 
             if backtest_requested:
-                from lib.backtest import run_backtest  # noqa: E402
+                from lib.strategy_backtest import run_backtest  # noqa: E402
 
                 started = time.monotonic()
                 payload["backtests"] = run_backtest(

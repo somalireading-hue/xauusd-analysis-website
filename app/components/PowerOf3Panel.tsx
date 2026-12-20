@@ -1,0 +1,589 @@
+import { LineStyle } from "lightweight-charts"
+
+import CandleChart, {
+  type ChartMarker,
+  type ChartPriceLine,
+  type ChartTheme,
+  type ChartVerticalLine,
+  type TrendLineSpec,
+  type ZoneSpec,
+} from "@/app/components/CandleChart"
+import { tailBars } from "@/lib/indicators"
+import {
+  formatPo3Time,
+  PO3_TIMEZONES,
+  type PowerOf3Result,
+  type PowerOf3Session,
+} from "@/lib/powerOf3"
+
+const PO3_THEME: ChartTheme = {
+  background: { type: "solid", color: "#070b14" },
+  textColor: "#8fa0b8",
+  gridColor: "rgba(148, 163, 184, 0.065)",
+  borderColor: "#1b2636",
+  crosshairColor: "rgba(245, 197, 66, 0.32)",
+  upColor: "#2dd4bf",
+  downColor: "#fb7185",
+  upBorder: "#0f9488",
+  downBorder: "#be1239",
+  upWick: "#2dd4bf",
+  downWick: "#fb7185",
+  priceLineColor: "#f5c542",
+}
+
+const TIMEZONE_LABELS: Record<string, string> = {
+  UTC: "UTC",
+  "America/New_York": "New York (DST)",
+  "Africa/Nairobi": "Nairobi (UTC+3)",
+  "Europe/London": "London (DST)",
+}
+
+const STATUS_LABELS: Record<PowerOf3Session["status"], string> = {
+  waiting: "WAITING",
+  watching: "WATCHING",
+  ready: "SETUP READY",
+  entered: "ENTRY MARKED",
+  distributing: "D CONFIRMED",
+  invalidated: "INVALIDATED",
+  "no-trade": "NO TRADE",
+  "bias-conflict": "BIAS CONFLICT",
+}
+
+function money(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) ? "—" : value.toFixed(2)
+}
+
+function clock(time: number | null | undefined, timeZone: string): string {
+  if (!time) return "—"
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(new Date(time * 1000))
+  } catch {
+    return "—"
+  }
+}
+
+function hourOptions() {
+  return Array.from({ length: 24 }, (_, hour) => (
+    <option key={hour} value={hour}>
+      {String(hour).padStart(2, "0")}:00
+    </option>
+  ))
+}
+
+interface Props {
+  result: PowerOf3Result
+  /** Interval used by the rest of the dashboard; preserved by the settings form. */
+  selectedInterval: string
+  settingsError?: string | null
+}
+
+export default function PowerOf3Panel({ result, selectedInterval, settingsError }: Props) {
+  const { settings } = result
+  const chartData = tailBars(result.candles, 180)
+  const firstTime = chartData[0]?.time ?? 0
+  const lastTime = chartData[chartData.length - 1]?.time ?? 0
+  const intervalSeconds = Math.max(60, result.intervalMinutes * 60)
+
+  const visibleSessions = result.sessions
+    .filter((session) => {
+      const times = [
+        session.openTime,
+        session.entryWindowTime,
+        session.accumulation?.startTime,
+        session.accumulation?.endTime,
+        session.manipulation?.time,
+        session.manipulation?.extremeTime,
+        session.manipulation?.reclaimTime,
+        session.pendingManipulation?.time,
+        session.trade?.time,
+        session.distribution?.time,
+      ].filter((time): time is number => typeof time === "number" && time > 0)
+      return session.openTime <= lastTime && Math.max(...times) >= firstTime
+    })
+    .slice(-8)
+
+  // Session eligibility, not array position in the visible chart tail, chooses
+  // the card. Future/weekend cache groups never reach result.sessions.
+  const latestSession = result.sessions[result.sessions.length - 1] ?? visibleSessions[visibleSessions.length - 1] ?? null
+  const levelSession = latestSession?.trade ? latestSession : null
+  const recentLabelSessions = result.sessions.slice(-2)
+  let currentLabelsVisible = false
+  let currentLabelPriority = 1
+  const markers = new Map<number, ChartMarker>()
+  const markerPriority = new Map<number, number>()
+  const zones: ZoneSpec[] = []
+  const trendLines: TrendLineSpec[] = []
+  const verticalLines: ChartVerticalLine[] = []
+  const priceLines: ChartPriceLine[] = []
+
+  const addMarker = (marker: ChartMarker, priority: number) => {
+    if (marker.time < firstTime || marker.time > lastTime) return
+    const currentPriority = markerPriority.get(marker.time) ?? -1
+    if (priority < currentPriority) return
+    markers.set(marker.time, {
+      ...marker,
+      // Older sessions keep their shapes but collapse text labels. The two
+      // latest sessions retain full-opacity text subject to collision layout.
+      text: currentLabelsVisible ? marker.text : undefined,
+      labelPriority: priority + currentLabelPriority,
+    })
+    markerPriority.set(marker.time, priority)
+  }
+
+  const addTrendLine = (line: TrendLineSpec) => {
+    if (![line.fromTime, line.fromPrice, line.toTime, line.toPrice].every(Number.isFinite)) return
+    if (line.toTime <= line.fromTime) return
+    const label = currentLabelsVisible ? line.label : undefined
+    trendLines.push({
+      ...line,
+      label,
+      ...(label ? { labelOpacity: 1, labelPriority: currentLabelPriority } : {}),
+    })
+  }
+
+  for (const session of visibleSessions) {
+    const recentIndex = recentLabelSessions.findIndex((item) => item.key === session.key)
+    currentLabelsVisible = recentIndex >= 0
+    currentLabelPriority = recentIndex >= 0 ? 100 - recentIndex * 10 : 1
+    const bullish = session.bias === "bullish"
+    const biasColor = bullish ? "#2dd4bf" : "#fb7185"
+    const accumulation = session.accumulation
+    const manipulation = session.manipulation
+    const pendingManipulation = session.pendingManipulation
+    const chartManipulation = manipulation ?? pendingManipulation
+    const trade = session.trade
+    const distribution = session.distribution
+
+    addMarker(
+      {
+        time: session.openTime,
+        position: "belowBar",
+        shape: "circle",
+        color: "#94a3b8",
+        text: "O",
+        size: 0.7,
+      },
+      10,
+    )
+
+    if (session.entryWindowTime) {
+      verticalLines.push({
+        time: session.entryWindowTime,
+        title: currentLabelsVisible ? `${String(settings.entryHour).padStart(2, "0")}:00` : undefined,
+        labelPriority: currentLabelPriority,
+        color: trade ? "#f5c542" : "#64748b",
+        dashed: true,
+        width: trade ? 1.4 : 1,
+      })
+    }
+
+    if (accumulation) {
+      zones.push({
+        from: accumulation.startTime,
+        to: Math.min(lastTime, chartManipulation?.time ?? accumulation.endTime + intervalSeconds),
+        top: accumulation.high,
+        bottom: accumulation.low,
+        color: "rgba(96, 165, 250, 0.20)",
+        layers: 1,
+      })
+      addMarker(
+        {
+          time: accumulation.startTime,
+          position: "belowBar",
+          shape: "square",
+          color: "#60a5fa",
+          text: "A",
+          size: 0.8,
+        },
+        20,
+      )
+      addTrendLine({
+        fromTime: accumulation.startTime,
+        fromPrice: accumulation.high,
+        toTime: Math.min(lastTime, accumulation.endTime + intervalSeconds),
+        toPrice: accumulation.high,
+        color: "rgba(96, 165, 250, 0.65)",
+        dashed: true,
+      })
+      addTrendLine({
+        fromTime: accumulation.startTime,
+        fromPrice: accumulation.low,
+        toTime: Math.min(lastTime, accumulation.endTime + intervalSeconds),
+        toPrice: accumulation.low,
+        color: "rgba(96, 165, 250, 0.65)",
+        dashed: true,
+      })
+    }
+
+    addTrendLine({
+      fromTime: session.openTime,
+      fromPrice: session.openPrice,
+      toTime: Math.min(lastTime, session.entryWindowTime ?? lastTime),
+      toPrice: session.openPrice,
+      color: "rgba(148, 163, 184, 0.48)",
+      dashed: true,
+    })
+
+    if (chartManipulation) {
+      const pending = !manipulation
+      addMarker(
+        {
+          time: chartManipulation.time,
+          position: "inBar",
+          shape: "circle",
+          color: pending ? "#94a3b8" : "#f59e0b",
+          text: `${pending ? "M?" : "M"} · ${bullish ? "L" : "H"}`,
+          size: 0.95,
+        },
+        pending ? 45 : 65,
+      )
+      addTrendLine({
+        fromTime: session.openTime,
+        fromPrice: session.openPrice,
+        toTime: chartManipulation.extremeTime,
+        toPrice: chartManipulation.price,
+        color: pending ? "#94a3b8" : "#f59e0b",
+        dashed: true,
+        width: 1.5,
+      })
+    }
+
+    if (manipulation && pendingManipulation && pendingManipulation.time !== manipulation.time) {
+      addMarker(
+        {
+          time: pendingManipulation.time,
+          position: "inBar",
+          shape: "circle",
+          color: "#94a3b8",
+          text: "M?",
+          size: 0.95,
+        },
+        45,
+      )
+    }
+
+    const pendingReclaim = manipulation?.pendingReclaim ?? pendingManipulation?.pendingReclaim
+    const reclaim = manipulation?.reclaimTime != null
+      ? { time: manipulation.reclaimTime, price: manipulation.reclaimPrice, pending: false }
+      : pendingReclaim
+        ? { time: pendingReclaim.time, price: pendingReclaim.price, pending: true }
+        : null
+    if (reclaim) {
+      addMarker(
+        {
+          time: reclaim.time,
+          position: bullish ? "aboveBar" : "belowBar",
+          shape: "square",
+          color: reclaim.pending ? "#94a3b8" : "#f5c542",
+          text: reclaim.pending ? "R?" : "R",
+          size: 0.75,
+        },
+        50,
+      )
+    }
+
+    if (trade) {
+      const isLatestLevels = levelSession?.key === session.key
+      const entryText = `${bullish ? "LONG" : "SHORT"}${distribution?.time === trade.time ? " · D" : ""}`
+      addMarker(
+        {
+          time: trade.time,
+          position: bullish ? "belowBar" : "aboveBar",
+          shape: bullish ? "arrowUp" : "arrowDown",
+          color: biasColor,
+          text: entryText,
+          size: 1.25,
+        },
+        100,
+      )
+
+      if (manipulation) {
+        addTrendLine({
+          fromTime: manipulation.extremeTime,
+          fromPrice: manipulation.price,
+          toTime: trade.time,
+          toPrice: trade.price,
+          color: biasColor,
+          dashed: true,
+          width: 2,
+        })
+      }
+
+      if (isLatestLevels) {
+        // Values and direction are in the current-trade card. Axis tags are
+        // disabled because nearby prices otherwise overprint one another.
+        priceLines.push(
+          {
+            price: trade.price,
+            color: biasColor,
+            lineStyle: LineStyle.Solid,
+            title: bullish ? "PO3 LONG" : "PO3 SHORT",
+            axisLabelVisible: false,
+          },
+          { price: trade.stop, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "PO3 STOP", axisLabelVisible: false },
+        )
+        if (trade.target != null) {
+          priceLines.push({
+            price: trade.target,
+            color: "#f5c542",
+            lineStyle: LineStyle.Dotted,
+            title: "RANGE TARGET",
+            axisLabelVisible: false,
+          })
+        }
+      } else {
+        const lineEnd = Math.min(lastTime, trade.time + intervalSeconds * 6)
+        addTrendLine({
+          fromTime: trade.time,
+          fromPrice: trade.price,
+          toTime: lineEnd,
+          toPrice: trade.price,
+          color: biasColor,
+          dashed: false,
+          width: 1.5,
+        })
+        addTrendLine({
+          fromTime: trade.time,
+          fromPrice: trade.stop,
+          toTime: lineEnd,
+          toPrice: trade.stop,
+          color: "#ff5f7e",
+          dashed: true,
+        })
+        if (trade.target != null) {
+          addTrendLine({
+            fromTime: trade.time,
+            fromPrice: trade.target,
+            toTime: lineEnd,
+            toPrice: trade.target,
+            color: "#f5c542",
+            dashed: true,
+          })
+        }
+      }
+    }
+
+    if (distribution && distribution.time !== trade?.time) {
+      addMarker(
+        {
+          time: distribution.time,
+          position: bullish ? "aboveBar" : "belowBar",
+          shape: "circle",
+          color: biasColor,
+          text: "D",
+          size: 0.9,
+        },
+        60,
+      )
+    }
+    if (distribution && trade && distribution.time > trade.time) {
+      addTrendLine({
+        fromTime: trade.time,
+        fromPrice: trade.price,
+        toTime: distribution.time,
+        toPrice: distribution.price,
+        color: biasColor,
+        dashed: false,
+        width: 2,
+      })
+    }
+  }
+
+  const phaseVisual = (kind: "A" | "M" | "D") => {
+    const status = latestSession?.phases[kind].status
+    if (status === "confirmed" || status === "reclaimed") return "done"
+    if (status === "bias-conflict") return "conflict"
+    if (status === "active" || status === "awaiting-reclaim") return "active"
+    return "idle"
+  }
+
+  const tableSessions = [...visibleSessions].reverse().slice(0, 6)
+  const intervalLabel = result.intervalMinutes === 60 ? "1H" : `${result.intervalMinutes}M`
+  const latestManipulation = latestSession?.manipulation ?? latestSession?.pendingManipulation ?? null
+  const latestPendingReclaim = latestSession?.manipulation?.pendingReclaim ?? latestSession?.pendingManipulation?.pendingReclaim ?? null
+
+  return (
+    <section className="pane po3-panel" id="power-of-3" aria-labelledby="po3-title">
+      <div className="pane-head po3-head">
+        <span className="pane-tag">PO3</span>
+        <h2 className="pane-title" id="po3-title">10 AM Power of 3 · Trade Map</h2>
+        <span className="pane-hint">O &gt; L &gt; H · O &gt; H &gt; L</span>
+        <span className="po3-engine-badge">{intervalLabel} ENGINE · {result.tradeCount} MARKED</span>
+      </div>
+
+      <form className="po3-controls" method="get" action="/">
+        <input type="hidden" name="interval" value={selectedInterval} />
+        <label>
+          <span>Timezone</span>
+          <select name="po3tz" defaultValue={settings.timeZone}>
+            {PO3_TIMEZONES.map((zone) => <option key={zone} value={zone}>{TIMEZONE_LABELS[zone] ?? zone}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Session open</span>
+          <select name="po3open" defaultValue={settings.sessionOpenHour}>{hourOptions()}</select>
+        </label>
+        <label>
+          <span>Entry window</span>
+          <select name="po3entry" defaultValue={settings.entryHour}>{hourOptions()}</select>
+        </label>
+        <label className="po3-number-label">
+          <span>Bias candles</span>
+          <input type="number" name="po3bias" min={1} max={8} defaultValue={settings.biasBars} />
+        </label>
+        <label className="po3-number-label">
+          <span>Accum. candles</span>
+          <input type="number" name="po3acc" min={3} max={10} defaultValue={settings.accumulationBars} />
+        </label>
+        <button type="submit">Apply rules</button>
+      </form>
+
+      {settingsError ? <div className="po3-settings-error" role="alert">{settingsError}. Invalid values were replaced with safe defaults.</div> : null}
+
+      <div className="po3-body">
+        <div className="po3-chart-wrap">
+          <CandleChart
+            title="Power of 3 — accumulation, manipulation and marked entries"
+            data={chartData}
+            markers={[...markers.values()].sort((a, b) => a.time - b.time)}
+            zones={zones}
+            trendLines={trendLines}
+            verticalLines={verticalLines}
+            lines={priceLines}
+            theme={PO3_THEME}
+            height={560}
+            lastValueVisible={false}
+            preserveEdgeSpace
+          />
+          <div className="po3-chart-legend" aria-label="Chart marker legend">
+            <span><i className="legend-o" />O open</span>
+            <span><i className="legend-a" />A accumulation</span>
+            <span><i className="legend-m" />M manipulation · M? pending</span>
+            <span><i className="legend-r" />R reclaim · R? pending</span>
+            <span><i className="legend-entry" />entry marker</span>
+            <span><i className="legend-entry-line" />entry line</span>
+            <span><i className="legend-stop" />stop line</span>
+            <span><i className="legend-target" />target line</span>
+            <span><i className="legend-d" />D distribution</span>
+          </div>
+        </div>
+
+        <aside className="po3-side">
+          <div className="po3-state-card">
+            <div className="po3-card-title">
+              <span>LATEST SESSION</span>
+              <strong>{latestSession?.key ?? "—"}</strong>
+            </div>
+            {latestSession ? (
+              <>
+                <div className="po3-bias-line">
+                  <span className={`po3-bias ${latestSession.bias}`}>{latestSession.bias.toUpperCase()}</span>
+                  <span className={`po3-status status-${latestSession.status}`}>{STATUS_LABELS[latestSession.status]}</span>
+                </div>
+                <div className={`po3-path ${latestSession.bias}`}>{latestSession.expectedPath.replace(/→/g, ">")}</div>
+                <div className="po3-phases">
+                  {(["A", "M", "D"] as const).map((kind) => {
+                    const state = latestSession.phases[kind]
+                    return (
+                      <div key={kind} className={`po3-phase phase-${phaseVisual(kind)}`} title={state.reason}>
+                        <i>{kind}</i>
+                        <span>{kind === "A" ? "Accum." : kind === "M" ? "Manip." : "Distrib."}</span>
+                        <small>{state.status.replace(/-/g, " ")}</small>
+                      </div>
+                    )
+                  })}
+                </div>
+                <p className="po3-reason">{latestSession.reason}</p>
+                <dl className="po3-facts">
+                  <div><dt>Open</dt><dd>{money(latestSession.openPrice)} · {clock(latestSession.openTime, settings.timeZone)}</dd></div>
+                  <div><dt>Candles</dt><dd>{latestSession.closedCandleCount} closed · {latestSession.formingCandleCount} forming</dd></div>
+                  <div><dt>Data snapshot</dt><dd>{formatPo3Time(result.asOf / 1000, settings.timeZone)}</dd></div>
+                  <div><dt>A range</dt><dd>{latestSession.accumulation ? `${money(latestSession.accumulation.low)} – ${money(latestSession.accumulation.high)}` : "Not confirmed"}</dd></div>
+                  <div><dt>M sweep</dt><dd>{latestManipulation ? `${money(latestManipulation.sweepPrice)} · ${clock(latestManipulation.time, settings.timeZone)}${latestSession.manipulation ? "" : " · pending"}` : "Not set"}</dd></div>
+                  {latestSession.manipulation && latestSession.pendingManipulation ? <div><dt>Forming sweep</dt><dd>{`${money(latestSession.pendingManipulation.sweepPrice)} · ${clock(latestSession.pendingManipulation.time, settings.timeZone)} · pending`}</dd></div> : null}
+                  <div><dt>Reclaim</dt><dd>{latestSession.manipulation?.reclaimTime != null ? `${money(latestSession.manipulation.reclaimPrice)} · ${clock(latestSession.manipulation.reclaimTime, settings.timeZone)}` : latestPendingReclaim ? `${money(latestPendingReclaim.price)} · forming / pending` : latestSession.manipulation ? `Awaiting close · ${money(latestSession.manipulation.reclaimLevel)}` : "Not evaluated"}</dd></div>
+                  {latestSession.manipulation && latestSession.manipulation.extremeTime !== latestSession.manipulation.time ? <div><dt>Sweep extreme</dt><dd>{`${money(latestSession.manipulation.price)} · ${clock(latestSession.manipulation.extremeTime, settings.timeZone)}`}</dd></div> : null}
+                  <div><dt>Sweep stop</dt><dd>{money(latestSession.manipulation?.stop)}</dd></div>
+                  {!latestSession.conflicts.length ? <div><dt>Bias conflicts</dt><dd>None</dd></div> : null}
+                </dl>
+                {latestSession.conflicts.length ? (
+                  <details className="po3-conflict">
+                    <summary>{latestSession.conflicts.length} bias conflict{latestSession.conflicts.length === 1 ? "" : "s"} · inspect</summary>
+                    <p role="status">{latestSession.conflicts[latestSession.conflicts.length - 1].reason}</p>
+                  </details>
+                ) : null}
+              </>
+            ) : (
+              <p className="po3-reason">No complete session open is present in the cached 1H candles. Run a scan to populate the chart.</p>
+            )}
+          </div>
+
+          <div className={`po3-trade-card ${levelSession?.trade?.direction ?? "empty"}`}>
+            <div className="po3-card-title">
+              <span>CURRENT TRADE LEVELS</span>
+              <strong>{levelSession?.key ?? "—"}</strong>
+            </div>
+            {levelSession?.trade ? (
+              <>
+                <div className="po3-trade-direction">
+                  <strong className="po3-direction-label">
+                    <i className={`po3-direction-icon ${levelSession.trade.direction}`} aria-hidden="true" />
+                    {levelSession.trade.direction === "bullish" ? "LONG" : "SHORT"}
+                  </strong>
+                  <span>{clock(levelSession.trade.time, settings.timeZone)}</span>
+                </div>
+                <dl className="po3-level-grid">
+                  <div><dt>Entry</dt><dd>{money(levelSession.trade.price)}</dd></div>
+                  <div><dt>Stop</dt><dd>{money(levelSession.trade.stop)}</dd></div>
+                  <div><dt>Range target</dt><dd>{money(levelSession.trade.target)}</dd></div>
+                  <div><dt>Risk</dt><dd>{money(levelSession.trade.risk)}</dd></div>
+                </dl>
+                <p className="po3-signal-note">
+                  Signal known {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}
+                </p>
+              </>
+            ) : (
+              <p className="po3-reason">No current-session entry. {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."}</p>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      <div className="po3-table-wrap">
+        <table className="po3-session-table">
+          <thead><tr><th>Session</th><th>Bias</th><th>Accumulation</th><th>Manipulation</th><th>Reclaim</th><th>Entry</th><th>Sweep stop</th><th>State</th></tr></thead>
+          <tbody>
+            {tableSessions.map((session) => {
+              const manipulation = session.manipulation ?? session.pendingManipulation
+              return (
+                <tr key={session.key}>
+                  <td>{session.key}</td>
+                  <td className={session.bias}>{session.bias === "waiting" ? "—" : session.bias.toUpperCase()}</td>
+                  <td>{session.accumulation ? `${money(session.accumulation.low)} – ${money(session.accumulation.high)}` : "Not confirmed"}</td>
+                  <td>{manipulation ? `${money(manipulation.sweepPrice)} · ${clock(manipulation.time, settings.timeZone)}${session.manipulation ? "" : " · pending"}` : session.conflicts.length ? "Bias conflict" : "Not set"}</td>
+                  <td>{session.manipulation?.reclaimTime != null ? `${money(session.manipulation.reclaimPrice)} · ${clock(session.manipulation.reclaimTime, settings.timeZone)}` : session.manipulation ? "Awaiting close" : session.pendingManipulation?.pendingReclaim ? "Forming / pending" : "—"}</td>
+                  <td className={session.trade?.direction ?? ""}>
+                    {session.trade ? `${session.trade.direction === "bullish" ? "LONG" : "SHORT"} ${money(session.trade.price)} · ${clock(session.trade.time, settings.timeZone)}` : "No entry"}
+                  </td>
+                  <td>{money(session.manipulation?.stop)}</td>
+                  <td><span className={`po3-table-status status-${session.status}`}>{STATUS_LABELS[session.status]}</span></td>
+                </tr>
+              )
+            })}
+            {!tableSessions.length ? <tr><td colSpan={8} className="po3-table-empty">No complete sessions in the visible cache window.</td></tr> : null}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="pane-foot po3-foot">
+        <strong>Rules:</strong> {settings.biasBars}-candle opening drive from {String(settings.sessionOpenHour).padStart(2, "0")}:00 sets bias · {settings.accumulationBars} closed overlapping bars, width {settings.minAccumulationAtr}–{settings.maxAccumulationAtr}×ATR(14), no missing candles · first expected-side wick break records M immediately · reclaim is separate · {String(settings.entryHour).padStart(2, "0")}:00 gates entry only · stop = sweep extreme ± {settings.stopBufferAtr}×ATR.
+        <span>Closed-candle signals and next-open entries. Forming sweeps/reclaims are pending. Counter-bias breaks are conflicts, not entries. Labels are limited to the latest two sessions; older labels and collisions are collapsed. Rules-based historical markers, not orders or profitability claims.</span>
+      </div>
+    </section>
+  )
+}

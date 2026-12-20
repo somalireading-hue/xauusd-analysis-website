@@ -4,8 +4,10 @@ import { randomUUID } from "node:crypto"
 import type { CandleRow, StrategySetup } from "./types"
 import { hasCompatibleCandleSources, validateCachedCandles } from "./candle-quality"
 import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
+import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 
 export const SYMBOL = "GC=F"
+export const SPOT_SYMBOL = MARKET_SYMBOL
 export const INTERVALS = ["1h", "4h"] as const
 
 const FETCH_TIMEOUT_MS = 45_000
@@ -58,9 +60,65 @@ export interface ServicePayload {
   wave_direction?: string
 }
 
+/** Fail closed rather than storing futures rows under a spot symbol. */
+export function validateSpotPayload(payload: { symbol?: unknown; source?: unknown }): string | null {
+  if (payload.symbol === MARKET_SYMBOL && payload.source === MARKET_SOURCE) return null
+  return `spot verification failed: expected ${MARKET_SYMBOL}/${MARKET_SOURCE}, received ${String(payload.symbol)}/${String(payload.source)}; no rows written`
+}
+
+export interface ServiceCandle {
+  time: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+/** Validate and normalize spot candle opens before the first cache mutation. */
+export function normalizeSpotCandles(
+  input: unknown,
+  now = Date.now(),
+): { candles: ServiceCandle[]; error: string | null } {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { candles: [], error: "spot candle validation failed: no candles returned; no rows written" }
+  }
+  const candles: ServiceCandle[] = []
+  const seen = new Set<number>()
+  for (let index = 0; index < input.length; index++) {
+    const candle = input[index] as Partial<ServiceCandle> | null
+    const fail = (reason: string) => ({
+      candles: [],
+      error: `spot candle validation failed at row ${index}: ${reason}; no rows written`,
+    })
+    if (!candle || typeof candle.time !== "string" || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(candle.time.trim())) {
+      return fail("timestamp must include an explicit Z or numeric UTC offset")
+    }
+    const timeMs = Date.parse(candle.time)
+    if (!Number.isFinite(timeMs)) return fail("timestamp is invalid")
+    if (timeMs > now) return fail(`candle opens in the future (${new Date(timeMs).toISOString()})`)
+    if (seen.has(timeMs)) return fail("duplicate candle timestamp")
+    seen.add(timeMs)
+    const values = [candle.open, candle.high, candle.low, candle.close]
+    if (!values.every((value) => typeof value === "number" && Number.isFinite(value) && value > 0)) {
+      return fail("OHLC values must be finite positive numbers")
+    }
+    const { open, high, low, close } = candle as ServiceCandle
+    if (high < Math.max(open, close, low) || low > Math.min(open, close, high)) {
+      return fail("OHLC values are inconsistent")
+    }
+    if (candle.volume != null && (!Number.isFinite(candle.volume) || candle.volume < 0)) {
+      return fail("volume must be a finite non-negative number")
+    }
+    candles.push({ time: new Date(timeMs).toISOString(), open, high, low, close, volume: candle.volume ?? 0 })
+  }
+  return { candles, error: null }
+}
+
 export interface RunResult {
   interval: string
   status: "ok" | "skipped" | "error"
+  symbol?: string
   rows?: number
   source?: string
   error?: string
@@ -264,7 +322,7 @@ export function validateServicePayload(payload: ServicePayload, interval: string
   return { candles, setups, quality: serviceQuality }
 }
 
-async function runInterval(
+async function runFuturesInterval(
   supabase: any,
   interval: string,
   force: boolean,
@@ -433,15 +491,190 @@ async function runInterval(
   }
 }
 
+async function runSpotInterval(
+  supabase: any,
+  interval: string,
+  force = false,
+  adminKey?: string,
+): Promise<RunResult> {
+  const started = Date.now()
+  const serviceUrl = process.env.PYTHON_SERVICE_URL
+  try {
+    const { data: cache, error: cacheError } = await supabase
+      .from("cache_meta")
+      .select("symbol, last_fetched_at, rows, source")
+      .eq("symbol", SPOT_SYMBOL)
+      .eq("interval", interval)
+      .maybeSingle()
+    if (cacheError) return { interval, status: "error", symbol: SPOT_SYMBOL, error: `Spot cache check failed: ${cacheError.message}` }
+
+    if (cache?.last_fetched_at && cache.source === MARKET_SOURCE && (cache.rows ?? 0) > 0) {
+      const ageMs = Date.now() - new Date(cache.last_fetched_at).getTime()
+      if (!force && ageMs >= 0 && ageMs < 30 * 60 * 1000) {
+        return { interval, status: "skipped", symbol: SPOT_SYMBOL, rows: cache.rows, source: cache.source, note: "fresh spot snapshot" }
+      }
+      if (force && ageMs >= 0 && ageMs < 20_000) {
+        return { interval, status: "skipped", symbol: SPOT_SYMBOL, rows: cache.rows, source: cache.source, note: "spot cooldown" }
+      }
+    }
+    if (!serviceUrl) return { interval, status: "error", symbol: SPOT_SYMBOL, error: "PYTHON_SERVICE_URL is not set" }
+
+    const bypass = process.env.SERVICE_BYPASS_SECRET
+    const response = await fetch(`${serviceUrl.replace(/\/+$/, "")}/api/analyze`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(adminKey ? { "x-strategy-admin-key": adminKey } : {}),
+        ...(bypass ? { "x-vercel-protection-bypass": bypass } : {}),
+      },
+      body: JSON.stringify({
+        symbol: SPOT_SYMBOL,
+        interval,
+        period: "1mo",
+        source: MARKET_SOURCE,
+        swing_length: 5,
+        candle_limit: 500,
+        swing_limit: 200,
+      }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      cache: "no-store",
+    })
+    if (!response.ok) {
+      const body = await response.text().catch(() => "")
+      return { interval, status: "error", symbol: SPOT_SYMBOL, error: `service HTTP ${response.status}: ${body.slice(0, 300)}` }
+    }
+    const payload = await response.json().catch(() => null) as any
+    if (!payload?.ok) return { interval, status: "error", symbol: SPOT_SYMBOL, error: payload?.error || "service returned no successful spot analysis" }
+    const identityError = validateSpotPayload(payload)
+    if (identityError) return { interval, status: "error", symbol: SPOT_SYMBOL, error: identityError }
+    const validated = normalizeSpotCandles(payload.candles)
+    if (validated.error) return { interval, status: "error", symbol: SPOT_SYMBOL, error: validated.error }
+
+    const nowIso = new Date().toISOString()
+    const candles = validated.candles
+    const rows = candles.map((candle) => ({
+      symbol: SPOT_SYMBOL,
+      interval,
+      time: candle.time,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      volume: candle.volume,
+      source: MARKET_SOURCE,
+      fetched_at: nowIso,
+    }))
+    if (rows.length) {
+      const { error } = await supabase.from("candles").upsert(rows, { onConflict: "symbol,interval,time" })
+      if (error) return { interval, status: "error", symbol: SPOT_SYMBOL, error: `candles: ${error.message}` }
+    }
+
+    const tables = [
+      "smc_swings", "bos_choch_events", "order_blocks", "fvgs",
+      "liquidity_zones", "previous_high_low", "wave_swings", "signals",
+    ]
+    for (const table of tables) {
+      await supabase.from(table).delete().eq("symbol", SPOT_SYMBOL).eq("interval", interval)
+    }
+    const insert = async (table: string, values: any[]) => {
+      if (!values.length) return
+      const { error } = await supabase.from(table).insert(values)
+      if (error) throw new Error(`${table}: ${error.message}`)
+    }
+    await insert("smc_swings", (payload.swings ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, direction: row.direction, level: row.level, fetched_at: nowIso,
+    })))
+    await insert("bos_choch_events", (payload.bos_choch ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, event: row.event, direction: row.direction, level: row.level, fetched_at: nowIso,
+    })))
+    await insert("order_blocks", (payload.order_blocks ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, type: row.type, top: row.top, bottom: row.bottom,
+      ob_volume: row.ob_volume, percentage: row.percentage, active: row.active ?? true, fetched_at: nowIso,
+    })))
+    await insert("fvgs", (payload.fvgs ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, direction: row.direction, top: row.top, bottom: row.bottom,
+      mitigated: row.mitigated_index != null, fetched_at: nowIso,
+    })))
+    await insert("liquidity_zones", (payload.liquidity_zones ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, direction: row.direction, level: row.level,
+      swept: Boolean(row.swept), fetched_at: nowIso,
+    })))
+    await insert("previous_high_low", (payload.previous_high_low ?? []).filter((row: any) => row?.time && (row.previous_high != null || row.previous_low != null)).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, previous_high: row.previous_high, previous_low: row.previous_low,
+      broken_high: Boolean(row.broken_high), broken_low: Boolean(row.broken_low), fetched_at: nowIso,
+    })))
+    await insert("wave_swings", (payload.waves ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, direction: row.direction, price: row.price, rsi: row.rsi,
+      exhaustion: Boolean(row.exhaustion), fetched_at: nowIso,
+    })))
+    await insert("signals", (payload.signals ?? []).filter((row: any) => row?.time).map((row: any) => ({
+      symbol: SPOT_SYMBOL, interval, time: row.time, type: row.type, direction: row.direction,
+      message: row.message, confluence: row.confluence, fetched_at: nowIso,
+    })))
+
+    const { error: runError } = await supabase.from("scan_runs").insert({
+      symbol: SPOT_SYMBOL,
+      interval,
+      status: "ok",
+      data_rows: candles.length,
+      source: MARKET_SOURCE,
+      momentum: payload.momentum ?? null,
+      wave_direction: payload.wave_direction ?? null,
+      exhaustion: payload.exhaustion ?? null,
+      latest_close: payload.meta?.latest_close ?? candles[candles.length - 1]?.close ?? null,
+      started_at: new Date(started).toISOString(),
+      finished_at: nowIso,
+    })
+    if (runError) return { interval, status: "error", symbol: SPOT_SYMBOL, error: `scan_runs: ${runError.message}`, rows: candles.length }
+    await supabase.from("cache_meta").upsert({
+      symbol: SPOT_SYMBOL,
+      interval,
+      last_fetched_at: nowIso,
+      rows: candles.length,
+      source: MARKET_SOURCE,
+    })
+    return { interval, status: "ok", symbol: SPOT_SYMBOL, rows: candles.length, source: MARKET_SOURCE }
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    await supabase.from("scan_runs").insert({
+      symbol: SPOT_SYMBOL,
+      interval,
+      status: "error",
+      data_rows: 0,
+      source: MARKET_SOURCE,
+      error: message.slice(0, 500),
+      started_at: new Date(started).toISOString(),
+      finished_at: new Date().toISOString(),
+    }).then(undefined, () => undefined)
+    return { interval, status: "error", symbol: SPOT_SYMBOL, error: message.slice(0, 500) }
+  }
+}
+
 export interface RunOptions {
   /** Explicit user-triggered refresh; still honors a 20-second cooldown. */
   force?: boolean
   /** Optional dedicated admin credential forwarded only to the server-side service call. */
   adminKey?: string
+  /** Select the storage identity explicitly. GC=F remains the backward-compatible default. */
+  market?: "futures" | "spot"
 }
 
 export async function runScan(supabase: any, options: RunOptions = {}): Promise<RunResult[]> {
-  return Promise.all(INTERVALS.map((interval) => runInterval(supabase, interval, options.force ?? false, options.adminKey)))
+  const market = options.market ?? "futures"
+  return Promise.all(INTERVALS.map((interval) => market === "spot"
+    ? runSpotInterval(supabase, interval, options.force ?? false, options.adminKey)
+    : runFuturesInterval(supabase, interval, options.force ?? false, options.adminKey)))
+}
+
+/** Explicit spot convenience API for callers that do not need the futures scanner. */
+export async function runSpotScan(supabase: any, options: Omit<RunOptions, "market"> = {}): Promise<RunResult[]> {
+  return runScan(supabase, { ...options, market: "spot" })
+}
+
+/** The legacy interval name is retained for integrations; new code should select
+ *  runScan's explicit market option. */
+export async function runInterval(supabase: any, interval: string, force = false, adminKey?: string): Promise<RunResult> {
+  return runFuturesInterval(supabase, interval, force, adminKey)
 }
 
 export function scanSummary(results: RunResult[]) {

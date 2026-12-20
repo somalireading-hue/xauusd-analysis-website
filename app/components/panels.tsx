@@ -1,6 +1,7 @@
 import type { DashboardData, IndicatorSummary, ScanRunRow, SignalRow } from "@/lib/types"
 import { hhmm } from "@/lib/indicators"
 import { currentStrategySetup, DEFAULT_STRATEGY_ID } from "@/lib/strategies"
+import { MARKET_SOURCE, MARKET_SYMBOL, SPOT_FEED_LABEL } from "@/lib/market"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -177,14 +178,30 @@ export function ConfluenceLights({ data }: { data: DashboardData }) {
   )
 }
 
-/** Feed badge — shows which data feed actually wrote the last scan. */
+/** Spot badge — only a verified XAU/USD spot scan earns the spot label. */
 export function FeedBadge({ data }: { data: DashboardData }) {
+  const source = data.scan?.source?.toLowerCase()
+  const ok = data.symbol === MARKET_SYMBOL && source === MARKET_SOURCE && data.scan?.status === "ok"
+  return (
+    <span
+      className={`feed-badge ${ok ? "is-ok" : "is-dim"}`}
+      title={ok ? "verified Twelve Data XAU/USD spot" : `spot feed unverified: ${data.scan?.source ?? "no successful spot scan"}`}
+    >
+      <i />
+      {ok ? SPOT_FEED_LABEL : "SPOT FEED UNVERIFIED"}
+    </span>
+  )
+}
+
+/** Futures badge for the independent GC=F strategy snapshot. Unknown or mixed
+ *  sources remain unverified and can never authorize a strategy plan. */
+export function FuturesFeedBadge({ data }: { data: DashboardData }) {
   const source = data.scan?.source?.toLowerCase() ?? "unknown"
   const kind = source === "futures" ? "futures" : ["spot", "ctrader", "ctrader_spot"].includes(source) ? "spot" : "unknown"
   const label = kind === "spot" ? "TwelveData Spot" : kind === "futures" ? "GC=F Futures" : "Feed unverified"
-  const ok = data.scan?.status === "ok" && kind === "futures"
+  const ok = data.symbol === "GC=F" && data.scan?.status === "ok" && kind === "futures"
   return (
-    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last scan source: ${data.scan?.source ?? "unknown"}`}>
+    <span className={`feed-badge ${ok ? "is-ok" : "is-dim"}`} title={`last futures scan source: ${data.scan?.source ?? "unknown"}`}>
       <i />
       {label}
     </span>
@@ -291,9 +308,9 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
   const emaAlign = run?.momentum?.ema_spread ?? 0
   const engaged = run?.momentum?.state ?? "NEUTRAL"
   const structure = data.bos[0]?.direction ?? "neutral"
-  const tradeSetup = currentStrategySetup(data, DEFAULT_STRATEGY_ID)
+  const tradeSetup = data.symbol === "GC=F" ? currentStrategySetup(data, DEFAULT_STRATEGY_ID) : null
   const tradeDirection = tradeSetup?.direction?.toUpperCase()
-  const signal = tradeSetup?.valid && tradeDirection ? `VALID · ${tradeDirection}` : `NO TRADE · ${score}/3`
+  const signal = tradeSetup?.valid && tradeDirection ? `VALID · ${tradeDirection}` : data.symbol === "GC=F" ? `NO TRADE · ${score}/3` : `SPOT · ${score}/3`
 
   const rows = [
     { label: "EMA ALIGN", value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −" },
@@ -347,25 +364,60 @@ export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string;
 
 import type { RiskPlan } from "@/lib/risk"
 
-/** ATR + validated entry / stop / targets — full-width strip above the panes. */
+/** ATR volatility is always independent of PO3. A validated GC=F strategy
+ *  plan is shown only when its own authorization succeeded; legacy/spot plans
+ *  never expose generic entry, stop, or target levels. */
 export function RiskMap({ plan }: { plan: RiskPlan | null }) {
   if (!plan) return null
+  const fmt = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? "—" : value.toFixed(2)
 
-  const biasCls = plan.valid && plan.bias === "BEARISH" ? "bear" : plan.valid && plan.bias === "BULLISH" ? "bull" : "neutral"
-  const fmt = (v: number | null) => (v == null ? "—" : v.toFixed(2))
+  if (plan.valid !== true) {
+    return (
+      <section className="risk-strip" role="region" aria-label="ATR volatility reference, independent of PO3">
+        <div className="risk-strip-head">
+          <span className="risk-kicker">ATR(14) volatility · not a trade signal</span>
+          <span className="risk-atr">{fmt(plan.atr)}</span>
+          <span className="risk-atr-pct">{fmt(plan.atrPct)}% of price</span>
+          <span className="risk-bias neutral">INDEPENDENT OF PO3</span>
+        </div>
+        <div className="risk-cells">
+          <div className="risk-cell">
+            <span className="risk-label">Reference price</span>
+            <span className="risk-value">{fmt(plan.entry)}</span>
+            <span className="risk-sub">last close · not an entry</span>
+          </div>
+          <div className="risk-cell">
+            <span className="risk-label">1.5×ATR distance</span>
+            <span className="risk-value">{fmt(plan.risk)}</span>
+            <span className="risk-sub">{fmt(plan.riskPct)}% of price · volatility only</span>
+          </div>
+          <div className="risk-cell">
+            <span className="risk-label">PO3 entry / stop</span>
+            <span className="risk-value">PO3 panel only</span>
+            <span className="risk-sub">no generic ATR entry, SL or TP</span>
+          </div>
+        </div>
+        <p className="risk-note">
+          This strip measures volatility and does not infer direction or a trade. PO3 entries require its own closed-candle M + reclaim rules and use the sweep extreme ±0.1×ATR for the stop.
+          {plan.reason ? ` ${plan.reason}` : ""}
+        </p>
+      </section>
+    )
+  }
 
+  const biasCls = plan.bias === "BEARISH" ? "bear" : plan.bias === "BULLISH" ? "bull" : "neutral"
   return (
     <section className="risk-strip" role="region" aria-label="Validated paper trade plan">
       <div className="risk-strip-head">
         <span className="risk-kicker">Risk · ATR(14)</span>
         <span className="risk-atr">{plan.atr > 0 ? plan.atr.toFixed(2) : "—"}</span>
         <span className="risk-atr-pct">{plan.atr > 0 ? `${plan.atrPct.toFixed(2)}% of price` : "ATR unavailable"}</span>
-        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.valid ? plan.bias : "NO TRADE"}</span>
+        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.bias}</span>
       </div>
       <div className="risk-account-line">
         Account 04 · {plan.strategyName} · {plan.confluenceScore}/3 confluence
       </div>
-      {plan.valid && plan.entry != null ? (
+      {plan.entry != null ? (
         <div className="risk-cells">
           <div className="risk-cell">
             <span className="risk-label">Entry</span>
@@ -375,9 +427,7 @@ export function RiskMap({ plan }: { plan: RiskPlan | null }) {
           <div className="risk-cell risk-cell-stop">
             <span className="risk-label">Stop · 1.5 ATR</span>
             <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
-            <span className="risk-sub">
-              {plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}
-            </span>
+            <span className="risk-sub">{plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}</span>
           </div>
           {[
             { t: "TP1", l: plan.tp1, note: "1× risk" },

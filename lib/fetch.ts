@@ -1,9 +1,11 @@
 import { getAnonClient } from "./supabase"
 import { readFuturesCandles } from "./candle-store"
 import { STRATEGIES } from "./strategies"
+import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import type {
   DashboardData,
   ScanRunRow,
+  CandleRow,
   SwingRow,
   BosRow,
   OrderBlockRow,
@@ -17,44 +19,83 @@ import type {
   PaperAccountRow,
 } from "./types"
 
-const SYMBOL = "GC=F"
+export const FUTURES_SYMBOL = "GC=F"
+export const FUTURES_SOURCE = "futures"
+export type DashboardMarket = "spot" | "futures"
 
-const EMPTY: DashboardData = {
-  configured: false,
-  symbol: SYMBOL,
-  interval: "1h",
-  candles: [],
-  swings: [],
-  bos: [],
-  orderBlocks: [],
-  fvgs: [],
-  liquidity: [],
-  waves: [],
-  signals: [],
-  previousHighLow: [],
-  scan: null,
-  backtests: [],
-  paperPositions: [],
-  paperAccounts: [],
-  error: null,
+/** Time of the cached snapshot, used instead of a later render's wall clock. */
+export function dashboardSnapshotMs(
+  data: Pick<DashboardData, "candles" | "scan">,
+  fallback = Date.now(),
+): number {
+  const times = data.candles
+    .map((candle) => Date.parse(candle.fetched_at ?? ""))
+    .filter((value) => Number.isFinite(value) && value > 0)
+  if (data.scan?.status === "ok" && data.scan.data_rows > 0) {
+    const parsed = Date.parse(data.scan.finished_at ?? data.scan.created_at ?? "")
+    if (Number.isFinite(parsed) && parsed > 0) times.push(parsed)
+  }
+  if (!times.length) return fallback
+  // A bad future fetched_at must not move the engine's asOf into the future.
+  return Math.min(Math.max(...times), fallback)
+}
+
+function emptyData(interval: string, market: DashboardMarket): DashboardData {
+  return {
+    configured: false,
+    symbol: market === "spot" ? MARKET_SYMBOL : FUTURES_SYMBOL,
+    interval,
+    candles: [],
+    swings: [],
+    bos: [],
+    orderBlocks: [],
+    fvgs: [],
+    liquidity: [],
+    waves: [],
+    signals: [],
+    previousHighLow: [],
+    scan: null,
+    backtests: [],
+    paperPositions: [],
+    paperAccounts: [],
+    error: null,
+  }
 }
 
 async function query<T>(
   supabase: any,
   table: string,
+  symbol: string,
   interval: string,
   limit: number,
   select: string,
+  source?: string,
 ): Promise<{ rows: T[]; error: string | null }> {
-  const { data, error } = await supabase
+  let request = supabase
     .from(table)
     .select(select)
-    .eq("symbol", SYMBOL)
+    .eq("symbol", symbol)
     .eq("interval", interval)
+  if (source) request = request.eq("source", source)
+  const { data, error } = await request
     .order("time", { ascending: false })
     .limit(limit)
   if (error) return { rows: [], error: error.message }
   return { rows: (data as T[]) ?? [], error: null }
+}
+
+function latestRunRequest(supabase: any, symbol: string, interval: string, source?: string) {
+  let request = supabase
+    .from("scan_runs")
+    .select("*")
+    .eq("symbol", symbol)
+    .eq("interval", interval)
+  if (source) request = request.eq("source", source)
+  return request
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } }))
 }
 
 export function selectLatestBacktestRun(rows: StrategyBacktestRow[]): {
@@ -83,10 +124,55 @@ export function selectLatestBacktestRun(rows: StrategyBacktestRow[]): {
   }
 }
 
-export async function getDashboardData(interval = "1h"): Promise<DashboardData> {
-  const supabase = getAnonClient()
-  if (!supabase) return { ...EMPTY, interval }
+async function getSpotDashboardData(supabase: any, interval: string): Promise<DashboardData> {
+  const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] = await Promise.all([
+    query<CandleRow>(supabase, "candles", MARKET_SYMBOL, interval, 200, "*", MARKET_SOURCE),
+    query<SwingRow>(supabase, "smc_swings", MARKET_SYMBOL, interval, 30, "*"),
+    query<BosRow>(supabase, "bos_choch_events", MARKET_SYMBOL, interval, 12, "*"),
+    query<OrderBlockRow>(supabase, "order_blocks", MARKET_SYMBOL, interval, 12, "*"),
+    query<FvgRow>(supabase, "fvgs", MARKET_SYMBOL, interval, 12, "*"),
+    query<LiquidityRow>(supabase, "liquidity_zones", MARKET_SYMBOL, interval, 15, "*"),
+    query<WaveRow>(supabase, "wave_swings", MARKET_SYMBOL, interval, 15, "*"),
+    query<SignalRow>(supabase, "signals", MARKET_SYMBOL, interval, 30, "*"),
+    query<PreviousHighLowRow>(supabase, "previous_high_low", MARKET_SYMBOL, interval, 5, "*"),
+    latestRunRequest(supabase, MARKET_SYMBOL, interval, MARKET_SOURCE),
+  ])
 
+  // Enforce the identity again in the client; a mocked or compromised client
+  // cannot turn another instrument into the spot chart.
+  const rows = candlesRes.rows.filter((candle) =>
+    candle.symbol === MARKET_SYMBOL && candle.source === MARKET_SOURCE,
+  )
+  const candles = [...rows].reverse()
+  const runs = (runsRes.data as ScanRunRow[]) ?? []
+  const scan = runs.length ? runs[0] : null
+  const identityError = candlesRes.rows.length !== rows.length
+    ? "Spot candle query returned a row with a different symbol/source"
+    : null
+
+  return {
+    configured: true,
+    symbol: MARKET_SYMBOL,
+    interval,
+    candles,
+    swings: swingsRes.rows,
+    bos: bosRes.rows,
+    orderBlocks: obRes.rows,
+    fvgs: fvgRes.rows,
+    liquidity: liqRes.rows,
+    waves: waveRes.rows,
+    signals: sigRes.rows,
+    previousHighLow: pdhRes.rows,
+    scan,
+    backtests: [],
+    paperPositions: [],
+    paperAccounts: [],
+    error: candlesRes.error || swingsRes.error || bosRes.error || obRes.error || fvgRes.error ||
+      liqRes.error || waveRes.error || sigRes.error || pdhRes.error || runsRes.error?.message || identityError || null,
+  }
+}
+
+async function getFuturesDashboardData(supabase: any, interval: string): Promise<DashboardData> {
   const [
     candlesRes,
     swingsRes,
@@ -102,50 +188,42 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
     paperRes,
     paperAccountsRes,
   ] = await Promise.all([
-    readFuturesCandles(supabase, SYMBOL, interval),
-    query<SwingRow>(supabase, "smc_swings", interval, 50, "*"),
-    query<BosRow>(supabase, "bos_choch_events", interval, 20, "*"),
-    query<OrderBlockRow>(supabase, "order_blocks", interval, 20, "*"),
-    query<FvgRow>(supabase, "fvgs", interval, 20, "*"),
-    query<LiquidityRow>(supabase, "liquidity_zones", interval, 30, "*"),
-    query<WaveRow>(supabase, "wave_swings", interval, 30, "*"),
-    query<SignalRow>(supabase, "signals", interval, 30, "*"),
-    query<PreviousHighLowRow>(supabase, "previous_high_low", interval, 5, "*"),
-    supabase
-      .from("scan_runs")
-      .select("*")
-      .eq("symbol", SYMBOL)
-      .eq("interval", interval)
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .limit(1)
-      .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),
+    readFuturesCandles(supabase, FUTURES_SYMBOL, interval),
+    query<SwingRow>(supabase, "smc_swings", FUTURES_SYMBOL, interval, 50, "*"),
+    query<BosRow>(supabase, "bos_choch_events", FUTURES_SYMBOL, interval, 20, "*"),
+    query<OrderBlockRow>(supabase, "order_blocks", FUTURES_SYMBOL, interval, 20, "*"),
+    query<FvgRow>(supabase, "fvgs", FUTURES_SYMBOL, interval, 20, "*"),
+    query<LiquidityRow>(supabase, "liquidity_zones", FUTURES_SYMBOL, interval, 30, "*"),
+    query<WaveRow>(supabase, "wave_swings", FUTURES_SYMBOL, interval, 30, "*"),
+    query<SignalRow>(supabase, "signals", FUTURES_SYMBOL, interval, 30, "*"),
+    query<PreviousHighLowRow>(supabase, "previous_high_low", FUTURES_SYMBOL, interval, 5, "*"),
+    latestRunRequest(supabase, FUTURES_SYMBOL, interval),
     supabase
       .from("strategy_backtests")
       .select("*")
-      .eq("symbol", SYMBOL)
+      .eq("symbol", FUTURES_SYMBOL)
       .eq("interval", interval)
       .order("run_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(90)
-      .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),
+      .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } })),
     supabase
       .from("paper_positions")
       .select("*")
-      .eq("symbol", SYMBOL)
+      .eq("symbol", FUTURES_SYMBOL)
       .eq("interval", interval)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(500)
-      .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),
+      .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } })),
     supabase
       .from("paper_accounts")
       .select("symbol, interval, strategy_id, realized_equity, closed_trades, updated_at")
-      .eq("symbol", SYMBOL)
+      .eq("symbol", FUTURES_SYMBOL)
       .eq("interval", interval)
       .order("strategy_id", { ascending: true })
       .limit(9)
-      .then((r) => r, (e) => ({ data: null, error: { message: String(e) } })),
+      .then((result: any) => result, (error: any) => ({ data: null, error: { message: String(error) } })),
   ])
 
   const quality = candlesRes.quality
@@ -153,8 +231,6 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
   if (quality?.invalid) qualityErrors.push(`${quality.invalid} invalid/non-futures candle rows`)
   if (quality?.duplicates) qualityErrors.push(`${quality.duplicates} duplicate candle timestamps`)
   if (quality?.excludedFuture) qualityErrors.push(`${quality.excludedFuture} future-opening candles`)
-  // The shared reader returns ascending, fully elapsed, futures-only bars.
-  const candles = candlesRes.candles
 
   let scan: ScanRunRow | null = null
   let runError: string | null = null
@@ -162,34 +238,21 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
   else {
     const rows = (runsRes.data as ScanRunRow[]) ?? []
     scan = rows.length ? rows[0] : null
-    if (scan && scan.source !== "futures") {
+    if (scan && scan.source !== FUTURES_SOURCE) {
       runError = `Latest scan source ${String(scan.source)} is not futures; its setups cannot authorize a plan`
     }
   }
   const latestBacktests = selectLatestBacktestRun((backtestsRes.data as StrategyBacktestRow[]) ?? [])
-
-  const firstError =
-    candlesRes.error ||
-    swingsRes.error ||
-    bosRes.error ||
-    obRes.error ||
-    fvgRes.error ||
-    liqRes.error ||
-    waveRes.error ||
-    sigRes.error ||
-    pdhRes.error ||
-    runError ||
-    backtestsRes.error?.message ||
-    latestBacktests.error ||
-    paperRes.error?.message ||
-    paperAccountsRes.error?.message ||
+  const firstError = candlesRes.error || swingsRes.error || bosRes.error || obRes.error || fvgRes.error ||
+    liqRes.error || waveRes.error || sigRes.error || pdhRes.error || runError ||
+    backtestsRes.error?.message || latestBacktests.error || paperRes.error?.message || paperAccountsRes.error?.message ||
     (qualityErrors.length ? `Candle quality: ${qualityErrors.join(", ")}; forming rows excluded` : null)
 
   return {
     configured: true,
-    symbol: SYMBOL,
+    symbol: FUTURES_SYMBOL,
     interval,
-    candles,
+    candles: candlesRes.candles,
     swings: swingsRes.rows,
     bos: bosRes.rows,
     orderBlocks: obRes.rows,
@@ -204,4 +267,17 @@ export async function getDashboardData(interval = "1h"): Promise<DashboardData> 
     paperAccounts: (paperAccountsRes.data as PaperAccountRow[]) ?? [],
     error: firstError,
   }
+}
+
+/**
+ * Read one explicitly identified market snapshot. The default remains GC=F for
+ * compatibility with the original scanner; dashboard callers should pass the
+ * market they intend to render rather than relying on a feed fallback.
+ */
+export async function getDashboardData(interval = "1h", market: DashboardMarket = "futures"): Promise<DashboardData> {
+  const supabase = getAnonClient()
+  if (!supabase) return emptyData(interval, market)
+  return market === "spot"
+    ? getSpotDashboardData(supabase, interval)
+    : getFuturesDashboardData(supabase, interval)
 }

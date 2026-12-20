@@ -2,13 +2,14 @@
   "name": "xauusd-analysis-website",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Cloud-native XAU/USD Smart Money Concepts scanner and chart viewer (Next.js + Supabase + Vercel)",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --tsconfig tsconfig.test.json --test lib/*.test.ts lib/*.test.tsx tests/*.test.ts"
   },
   "dependencies": {
     "@fontsource/fira-code": "^5.3.1",

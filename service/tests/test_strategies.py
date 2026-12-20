@@ -10,8 +10,8 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("SMC_CREDIT", "0")
 
-import lib.backtest as backtest_module  # noqa: E402
-from lib.backtest import run_backtest  # noqa: E402
+import lib.strategy_backtest as backtest_module  # noqa: E402
+from lib.strategy_backtest import run_backtest  # noqa: E402
 from lib.feeds import drop_future_candles  # noqa: E402
 from lib.signals import build_signals  # noqa: E402
 from lib.strategy_rules import (  # noqa: E402

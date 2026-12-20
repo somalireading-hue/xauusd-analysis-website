@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import datetime
 import os
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+
+SPOT_SYMBOL = "XAU/USD"
+SPOT_SOURCE = "spot"
+UTC = datetime.timezone.utc
 
 INTERVAL_SECONDS = {"1h": 3_600, "4h": 14_400, "1d": 86_400, "1wk": 604_800}
 
@@ -188,38 +193,102 @@ def fetch_futures_candles(symbol="GC=F", interval="1h", period="1mo"):
         return None
 
 
-def fetch_spot_candles(symbol="XAU/USD", interval="1h", period="1mo"):
-    """Fetch spot XAU/USD candles from Twelve Data when explicitly configured."""
+def parse_provider_timestamp(value, timezone_name, now=None):
+    """Return an aware UTC candle-open timestamp without guessing naive zones."""
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("provider candle has an empty datetime")
+    timestamp = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if timestamp.tzinfo is None:
+        if not timezone_name:
+            raise ValueError(f"naive provider datetime {raw!r} has no explicit timezone")
+        zone = UTC if timezone_name == "UTC" else ZoneInfo(timezone_name)
+        timestamp = timestamp.replace(tzinfo=zone)
+    timestamp = timestamp.astimezone(UTC)
+    current = now or datetime.datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    current = current.astimezone(UTC)
+    if timestamp > current:
+        raise ValueError(f"provider candle opens in the future: {timestamp.isoformat()} > {current.isoformat()}")
+    return timestamp
+
+
+def spot_frame_time_error(frame, now=None):
+    """Reject naive or future spot candle opens before analysis/persistence."""
+    if frame is None or "time" not in frame.columns or frame["time"].empty:
+        return "spot candle timestamps are missing"
+    current = now or datetime.datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    for value in frame["time"]:
+        if not isinstance(value, (datetime.datetime, pd.Timestamp)) or value.tzinfo is None:
+            return f"spot candle timestamp is naive: {value!r}; no analysis returned"
+        timestamp = value.to_pydatetime() if isinstance(value, pd.Timestamp) else value
+        if timestamp.astimezone(UTC) > current.astimezone(UTC):
+            return f"spot candle opens in the future: {timestamp.isoformat()}; no analysis returned"
+    return None
+
+
+def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
+    """Fetch verified spot XAU/USD candles from Twelve Data.
+
+    The provider symbol, explicit timezone, aware timestamps, and future opens
+    are checked before a frame is returned. No futures substitution occurs here.
+    """
+    if str(symbol).upper() != SPOT_SYMBOL:
+        raise ValueError("the spot feed only supports XAU/USD")
     api_key = os.getenv("TWELVE_DATA_API_KEY")
     if not api_key:
         return None
     try:
         import requests
 
-        mapped_interval = {"1h": "1h", "4h": "4h", "1d": "1day", "1wk": "1week"}.get(interval, "1h")
+        interval_value = {
+            "1h": "1h", "4h": "4h", "1d": "1day", "1wk": "1week",
+        }.get(interval, "1h")
+        intraday = interval in {"1h", "4h"}
         response = requests.get(
             "https://api.twelvedata.com/time_series",
-            params={"symbol": symbol, "interval": mapped_interval, "outputsize": 5000, "apikey": api_key},
+            params={
+                "symbol": SPOT_SYMBOL,
+                "interval": interval_value,
+                "outputsize": 5000,
+                "apikey": api_key,
+                **({"timezone": "UTC"} if intraday else {}),
+            },
             timeout=30,
         )
         response.raise_for_status()
-        values = response.json().get("values")
+        payload = response.json()
+        meta = payload.get("meta") or {}
+        returned_symbol = str(meta.get("symbol") or payload.get("symbol") or "").upper()
+        if returned_symbol != SPOT_SYMBOL:
+            print(f"[feeds] rejected non-spot Twelve Data response: {returned_symbol or 'missing symbol'}")
+            return None
+        values = payload.get("values")
         if not values:
             return None
         rows = []
+        fetched_at = datetime.datetime.now(UTC)
+        output_timezone = "UTC" if intraday else str(meta.get("exchange_timezone") or "")
         for item in values:
-            rows.append(
-                {
-                    "time": datetime.datetime.fromisoformat(item["datetime"].replace("Z", "+00:00")),
-                    "open": float(item["open"]),
-                    "high": float(item["high"]),
-                    "low": float(item["low"]),
-                    "close": float(item["close"]),
-                    "volume": float(item.get("volume", 0) or 0),
-                }
-            )
-        return _frame_from_yf(pd.DataFrame(rows)) if rows else None
-    except Exception as exc:  # noqa: BLE001
+            rows.append({
+                "time": parse_provider_timestamp(item["datetime"], output_timezone, now=fetched_at),
+                "open": float(item["open"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "close": float(item["close"]),
+                "volume": float(item.get("volume", 0) or 0),
+            })
+        if not rows:
+            return None
+        out = pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
+        out.attrs["symbol"] = SPOT_SYMBOL
+        out.attrs["source"] = SPOT_SOURCE
+        out.attrs["provider"] = "twelvedata"
+        return out
+    except Exception as exc:  # noqa: BLE001 - network boundary fails soft
         print(f"[feeds] twelvedata spot fetch failed: {exc}")
         return None
 

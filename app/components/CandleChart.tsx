@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef } from "react"
+import { collapseLabelCollisions, collapseMarkerLabels, layoutChartLabels, type ChartLabelCandidate } from "@/lib/chartLabels"
 import {
   createChart,
   createSeriesMarkers,
@@ -33,6 +34,8 @@ export interface ChartMarker {
   color: string
   text?: string
   size?: number
+  /** Used only for client-side label collision handling. */
+  labelPriority?: number
 }
 
 export interface ChartPriceLine {
@@ -40,6 +43,8 @@ export interface ChartPriceLine {
   color?: string
   title?: string
   lineStyle?: LineStyle
+  /** Default true; PO3 disables axis tags because its values are in the trade card. */
+  axisLabelVisible?: boolean
 }
 
 export interface ZoneSpec {
@@ -76,6 +81,22 @@ export interface TrendLineSpec {
   toPrice: number
   color?: string
   /** 1 = solid-ish, 2 = dashed */
+  dashed?: boolean
+  width?: number
+  /** Optional canvas label drawn at the start of the line. */
+  label?: string
+  /** Optional canvas-label opacity. Default: 0.8. */
+  labelOpacity?: number
+  /** Higher-priority labels win collision placement. */
+  labelPriority?: number
+}
+
+export interface ChartVerticalLine {
+  time: number
+  color?: string
+  title?: string
+  /** Higher-priority titles win measured label collisions. */
+  labelPriority?: number
   dashed?: boolean
   width?: number
 }
@@ -119,11 +140,16 @@ interface Props {
   emas?: ChartEMA[]
   ribbon?: RibbonSpec | null
   trendLines?: TrendLineSpec[]
+  verticalLines?: ChartVerticalLine[]
   height?: number
   title?: string
   theme?: ChartTheme
   /** suppress the default last-close price line (e.g. when the caller draws an ENTRY line over it) */
   hidePriceLine?: boolean
+  /** suppress the automatic last-price axis badge when labels are managed by the caller */
+  lastValueVisible?: boolean
+  /** reserve space at both edges for the first and last time-axis labels on narrow charts */
+  preserveEdgeSpace?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -242,27 +268,115 @@ function drawContoursInto(context: CanvasRenderingContext2D, ctx: ChartCtx, cont
 function drawTrendLinesInto(context: CanvasRenderingContext2D, ctx: ChartCtx, lines: TrendLineSpec[], mediaSize: { width: number; height: number }) {
   const { chart, series } = ctx
   const scale = chart.timeScale()
-  for (const l of lines) {
+  const labelCandidates: ChartLabelCandidate[] = []
+  context.save()
+  context.font = "9px 'JetBrains Mono', monospace"
+
+  // Draw every line first, then place labels in a separate collision pass.
+  lines.forEach((line, index) => {
     try {
-      const x1 = scale.timeToCoordinate(l.fromTime as Time)
-      const x2 = scale.timeToCoordinate(l.toTime as Time)
-      if (x1 == null || x2 == null) continue
-      const y1 = series.priceToCoordinate(l.fromPrice)
-      const y2 = series.priceToCoordinate(l.toPrice)
-      if (y1 == null || y2 == null) continue
+      const x1 = scale.timeToCoordinate(line.fromTime as Time)
+      const x2 = scale.timeToCoordinate(line.toTime as Time)
+      if (x1 == null || x2 == null) return
+      const y1 = series.priceToCoordinate(line.fromPrice)
+      const y2 = series.priceToCoordinate(line.toPrice)
+      if (y1 == null || y2 == null) return
       context.save()
-      context.strokeStyle = l.color ?? "rgba(96, 165, 250, 0.55)"
-      context.lineWidth = l.width ?? 1
-      if (l.dashed !== false) context.setLineDash([7, 6])
+      context.strokeStyle = line.color ?? "rgba(96, 165, 250, 0.55)"
+      context.lineWidth = line.width ?? 1
+      if (line.dashed !== false) context.setLineDash([7, 6])
       context.beginPath()
       context.moveTo(Math.max(0, Math.min(x1, mediaSize.width)), Math.max(0, Math.min(y1, mediaSize.height)))
       context.lineTo(Math.max(0, Math.min(x2, mediaSize.width)), Math.max(0, Math.min(y2, mediaSize.height)))
       context.stroke()
       context.restore()
+
+      if (line.label) {
+        const width = context.measureText(line.label).width + 8
+        const height = 13
+        labelCandidates.push({
+          index,
+          text: line.label,
+          x: x1 + 4,
+          y: y1 - height - 5,
+          width,
+          height,
+          opacity: line.labelOpacity,
+          priority: line.labelPriority,
+        })
+      }
     } catch {
-      // ignore
+      // A single off-scale line must not suppress the remaining overlays.
     }
+  })
+
+  const placed = layoutChartLabels(labelCandidates, mediaSize)
+  for (const label of placed) {
+    const line = lines[label.index]
+    context.save()
+    context.globalAlpha = label.opacity
+    context.fillStyle = "rgba(5, 8, 14, 0.88)"
+    context.fillRect(label.x, label.y, label.width, label.height)
+    context.fillStyle = line.color ?? "rgba(226, 232, 240, 0.8)"
+    context.textBaseline = "middle"
+    context.fillText(label.text, label.x + 4, label.y + label.height / 2)
+    context.restore()
   }
+  context.restore()
+}
+
+function drawVerticalLinesInto(
+  context: CanvasRenderingContext2D,
+  ctx: ChartCtx,
+  lines: ChartVerticalLine[],
+  mediaSize: { width: number; height: number },
+) {
+  const scale = ctx.chart.timeScale()
+  const labelCandidates: ChartLabelCandidate[] = []
+  context.save()
+  context.font = "9px 'JetBrains Mono', monospace"
+  lines.forEach((line, index) => {
+    try {
+      const rawX = scale.timeToCoordinate(line.time as Time)
+      if (rawX == null) return
+      const x = Math.max(0, Math.min(rawX, mediaSize.width))
+      context.save()
+      context.strokeStyle = line.color ?? "rgba(148, 163, 184, 0.28)"
+      context.lineWidth = line.width ?? 1
+      if (line.dashed !== false) context.setLineDash([4, 5])
+      context.beginPath()
+      context.moveTo(x, 0)
+      context.lineTo(x, mediaSize.height)
+      context.stroke()
+      context.restore()
+      if (line.title) {
+        labelCandidates.push({
+          index,
+          text: line.title,
+          x: rawX + 3,
+          y: 3,
+          width: context.measureText(line.title).width + 8,
+          height: 15,
+          opacity: 1,
+          priority: line.labelPriority,
+        })
+      }
+    } catch {
+      // A single off-scale line must not suppress the remaining overlays.
+    }
+  })
+  for (const label of collapseLabelCollisions(labelCandidates, mediaSize)) {
+    const line = lines[label.index]
+    context.save()
+    context.globalAlpha = label.opacity
+    context.fillStyle = "rgba(5, 8, 14, 0.82)"
+    context.fillRect(label.x, label.y, label.width, label.height)
+    context.fillStyle = line.color ?? "#94a3b8"
+    context.textBaseline = "middle"
+    context.fillText(label.text, label.x + 4, label.y + label.height / 2)
+    context.restore()
+  }
+  context.restore()
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,6 +388,7 @@ class ZonePane implements IPrimitivePaneView {
     private zones: ZoneSpec[],
     private contours: ContourSpec[],
     private trendLines: TrendLineSpec[],
+    private verticalLines: ChartVerticalLine[],
     private getCtx: () => ChartCtx | null,
   ) {}
 
@@ -292,6 +407,7 @@ class ZonePane implements IPrimitivePaneView {
             drawZonesInto(context, ctx, this.zones, mediaSize)
             drawContoursInto(context, ctx, this.contours, mediaSize)
             drawTrendLinesInto(context, ctx, this.trendLines, mediaSize)
+            drawVerticalLinesInto(context, ctx, this.verticalLines, mediaSize)
           })
         } catch {
           // ignore
@@ -305,8 +421,13 @@ class ZonePrimitive implements ISeriesPrimitive<Time> {
   private ctx: ChartCtx | null = null
   private pane: ZonePane
 
-  constructor(zones: ZoneSpec[] = [], contours: ContourSpec[] = [], trendLines: TrendLineSpec[] = []) {
-    this.pane = new ZonePane(zones, contours, trendLines, () => this.ctx)
+  constructor(
+    zones: ZoneSpec[] = [],
+    contours: ContourSpec[] = [],
+    trendLines: TrendLineSpec[] = [],
+    verticalLines: ChartVerticalLine[] = [],
+  ) {
+    this.pane = new ZonePane(zones, contours, trendLines, verticalLines, () => this.ctx)
   }
 
   attached(param: { chart: IChartApi; series: any }) {
@@ -418,10 +539,13 @@ export default function CandleChart({
   emas = [],
   ribbon = null,
   trendLines = [],
+  verticalLines = [],
   height = 300,
   title,
   theme,
   hidePriceLine = false,
+  lastValueVisible = true,
+  preserveEdgeSpace = false,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -432,6 +556,13 @@ export default function CandleChart({
     const container = ref.current
     const t = theme ?? {}
     const background = t.background ?? { type: "solid" as const, color: "#0d1420" }
+    const edgeOffsetForWidth = (width: number) => {
+      if (!preserveEdgeSpace) return 0
+      const count = Math.max(1, data.length)
+      const pixelsPerBar = Math.max(1, width - 72) / count
+      const maxOffset = Math.max(1, Math.floor(count * 0.2))
+      return Math.min(maxOffset, Math.max(1, Math.ceil(48 / pixelsPerBar)))
+    }
 
     const chart = createChart(container, {
       width: container.clientWidth,
@@ -458,6 +589,7 @@ export default function CandleChart({
         borderColor: t.borderColor ?? "#1e293b",
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: edgeOffsetForWidth(container.clientWidth),
       },
       handleScroll: true,
       handleScale: true,
@@ -474,8 +606,8 @@ export default function CandleChart({
       priceLineColor: t.priceLineColor ?? "#f5c542",
       priceLineStyle: LineStyle.Dotted,
       priceLineVisible: !hidePriceLine,
-      // ENTRY replaces both the default price line and its last-price axis badge.
-      lastValueVisible: !hidePriceLine,
+      // A caller-managed ENTRY/PO3 line must also suppress the default axis badge.
+      lastValueVisible: lastValueVisible && !hidePriceLine,
     })
 
     const cleanData = dedupeBars(
@@ -522,9 +654,9 @@ export default function CandleChart({
         // ignore
       }
     }
-    if (zones.length || contours.length || trendLines.length) {
+    if (zones.length || contours.length || trendLines.length || verticalLines.length) {
       try {
-        const zp = new ZonePrimitive(zones, contours, trendLines)
+        const zp = new ZonePrimitive(zones, contours, trendLines, verticalLines)
         primitives.push(zp)
         series.attachPrimitive(zp)
       } catch {
@@ -532,7 +664,7 @@ export default function CandleChart({
       }
     }
 
-    const cleanMarkers = dedupeMarkers(markers)
+    const cleanMarkers = dedupeMarkers(markers, cleanData, container.clientWidth)
     const markerPlugin = cleanMarkers.length ? createSeriesMarkers(series, cleanMarkers) : null
 
     const seenLines = new Set<number>()
@@ -544,16 +676,26 @@ export default function CandleChart({
         color: line.color ?? "#f5c542",
         lineStyle: line.lineStyle ?? LineStyle.Dashed,
         lineWidth: 1,
-        axisLabelVisible: true,
+        axisLabelVisible: line.axisLabelVisible ?? true,
         title: line.title ?? "",
       })
     }
 
-    chart.timeScale().fitContent()
+    const fitTimeRange = (width: number) => {
+      if (!preserveEdgeSpace) {
+        chart.timeScale().fitContent()
+        return
+      }
+      const offset = edgeOffsetForWidth(width)
+      chart.timeScale().setVisibleLogicalRange({ from: -offset, to: cleanData.length - 1 + offset })
+    }
+    fitTimeRange(container.clientWidth)
 
     const observer = new ResizeObserver(() => {
       const w = container.clientWidth
-      if (w > 0) chart.applyOptions({ width: w })
+      if (w <= 0) return
+      chart.applyOptions({ width: w, timeScale: { rightOffset: edgeOffsetForWidth(w) } })
+      fitTimeRange(w)
     })
     observer.observe(container)
 
@@ -571,7 +713,7 @@ export default function CandleChart({
       chartRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(theme), height, hidePriceLine])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace])
 
   if (data.length === 0) {
     return (
@@ -600,20 +742,26 @@ function dedupeBars(bars: ChartCandle[]): ChartCandle[] {
   return out
 }
 
-function dedupeMarkers(markers: ChartMarker[]): SeriesMarker<UTCTimestamp>[] {
+function dedupeMarkers(markers: ChartMarker[], bars: ChartCandle[], width: number): SeriesMarker<UTCTimestamp>[] {
   const seen = new Set<number>()
-  const out: SeriesMarker<UTCTimestamp>[] = []
-  for (const m of markers) {
-    if (!isFinite(m.time) || seen.has(m.time)) continue
-    seen.add(m.time)
-    out.push({
-      time: m.time as UTCTimestamp,
-      position: m.position,
-      shape: m.shape,
-      color: m.color,
-      ...(m.text ? { text: m.text } : {}),
-      ...(m.size ? { size: m.size } : {}),
-    } as SeriesMarker<UTCTimestamp>)
+  const unique: ChartMarker[] = []
+  for (const marker of markers) {
+    if (!isFinite(marker.time) || seen.has(marker.time)) continue
+    seen.add(marker.time)
+    unique.push(marker)
   }
-  return out.sort((a, b) => a.time - b.time)
+  const differences = bars.slice(1).map((bar, index) => bar.time - bars[index].time).filter((value) => value > 0).sort((a, b) => a - b)
+  const intervalSeconds = differences.length ? differences[Math.floor(differences.length / 2)] : 3600
+  const domain = bars.length ? { firstTime: bars[0].time, lastTime: bars[bars.length - 1].time } : undefined
+  // Reserve the right price scale and collapse edge labels conservatively on narrow screens.
+  const pixelsPerBar = Math.max(1, width - 72) / Math.max(1, bars.length)
+  const collapsed = collapseMarkerLabels(unique, intervalSeconds, pixelsPerBar, domain)
+  return collapsed.map((marker) => ({
+    time: marker.time as UTCTimestamp,
+    position: marker.position,
+    shape: marker.shape,
+    color: marker.color,
+    ...(marker.text ? { text: marker.text } : {}),
+    ...(marker.size ? { size: marker.size } : {}),
+  } as SeriesMarker<UTCTimestamp>)).sort((a, b) => Number(a.time) - Number(b.time))
 }
