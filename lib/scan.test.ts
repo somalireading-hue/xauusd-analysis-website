@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
-import { runScan, validateSpotPayload } from "./scan"
+import { normalizeSpotCandles, runScan, validateSpotPayload } from "./scan"
 
 test("spot cache validation accepts only canonical XAU/USD spot identity", () => {
   assert.equal(validateSpotPayload({ symbol: MARKET_SYMBOL, source: MARKET_SOURCE }), null)
@@ -13,6 +13,27 @@ test("spot cache validation accepts only canonical XAU/USD spot identity", () =>
     {},
   ]) {
     assert.match(validateSpotPayload(payload) ?? "", /spot verification failed/)
+  }
+})
+
+test("spot candle validation normalizes explicit offsets and rejects naive or future opens", () => {
+  const now = Date.parse("2026-12-18T19:02:04Z")
+  const valid = normalizeSpotCandles([
+    { time: "2026-12-18T14:00:00-05:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 },
+  ], now)
+  assert.equal(valid.error, null)
+  assert.equal(valid.candles[0].time, "2026-12-18T19:00:00.000Z")
+
+  for (const [candle, pattern] of [
+    [{ time: "2026-12-18 18:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }, /explicit Z|numeric UTC offset/],
+    [{ time: "2026-12-19T06:00:00Z", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }, /opens in the future/],
+    [{ time: "2026-12-18T19:02:04.001Z", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }, /opens in the future/],
+    [{ time: "2026-12-18T18:00:00Z", open: 2, high: 1, low: 0.5, close: 1.5, volume: 10 }, /inconsistent/],
+  ] as const) {
+    const result = normalizeSpotCandles([candle], now)
+    assert.match(result.error ?? "", pattern)
+    assert.match(result.error ?? "", /no rows written/)
+    assert.deepEqual(result.candles, [])
   }
 })
 
@@ -59,6 +80,42 @@ test("a misidentified service response cannot write futures rows as spot", async
     assert.ok(requests.every((request) => request.body.symbol === "XAU/USD" && request.body.source === "spot"))
     assert.deepEqual(writes, [])
     assert.ok(tables.every((table) => table === "cache_meta" || table === "scan_runs"))
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalServiceUrl === undefined) delete process.env.PYTHON_SERVICE_URL
+    else process.env.PYTHON_SERVICE_URL = originalServiceUrl
+  }
+})
+
+test("a naive service candle cannot reach any Supabase write", async () => {
+  const originalFetch = globalThis.fetch
+  const originalServiceUrl = process.env.PYTHON_SERVICE_URL
+  const writes: string[] = []
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    symbol: MARKET_SYMBOL,
+    source: MARKET_SOURCE,
+    candles: [{ time: "2020-01-02 00:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } })
+  const supabase = {
+    from(table: string) {
+      const builder: any = {
+        select: () => builder,
+        eq: () => builder,
+        maybeSingle: async () => ({ data: null }),
+        insert: () => { writes.push(`${table}:insert`); return Promise.resolve({ error: null }) },
+        upsert: () => { writes.push(`${table}:upsert`); return Promise.resolve({ error: null }) },
+        delete: () => { writes.push(`${table}:delete`); return builder },
+      }
+      return builder
+    },
+  }
+
+  try {
+    process.env.PYTHON_SERVICE_URL = "https://service.example"
+    const results = await runScan(supabase)
+    assert.ok(results.every((result) => result.status === "error" && result.error?.includes("no rows written")))
+    assert.deepEqual(writes, [])
   } finally {
     globalThis.fetch = originalFetch
     if (originalServiceUrl === undefined) delete process.env.PYTHON_SERVICE_URL

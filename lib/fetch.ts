@@ -16,6 +16,23 @@ import type {
 
 const SYMBOL = MARKET_SYMBOL
 
+/** Time of the cached snapshot, used instead of a later render's wall clock. */
+export function dashboardSnapshotMs(
+  data: Pick<DashboardData, "candles" | "scan">,
+  fallback = Date.now(),
+): number {
+  const times = data.candles
+    .map((candle) => Date.parse(candle.fetched_at ?? ""))
+    .filter((value) => Number.isFinite(value) && value > 0)
+  if (data.scan?.status === "ok" && data.scan.data_rows > 0) {
+    const parsed = Date.parse(data.scan.finished_at ?? data.scan.created_at ?? "")
+    if (Number.isFinite(parsed) && parsed > 0) times.push(parsed)
+  }
+  if (!times.length) return fallback
+  // A bad future fetched_at must not move the engine's asOf into the future.
+  return Math.min(Math.max(...times), fallback)
+}
+
 const EMPTY: DashboardData = {
   configured: false,
   symbol: SYMBOL,

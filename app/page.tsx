@@ -26,7 +26,7 @@ import SpotTicker from "@/app/components/SpotTicker"
 import SignalLog from "@/app/components/SignalLog"
 import RefreshButton from "@/app/components/RefreshButton"
 import PowerOf3Panel from "@/app/components/PowerOf3Panel"
-import { getDashboardData } from "@/lib/fetch"
+import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
@@ -424,7 +424,10 @@ export default async function Page({
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h"),
   ])
   const po3Data = interval === "1h" ? data : separatePo3Data!
-  const po3Result = analyzePowerOf3(validChartCandles(po3Data), po3Settings.options)
+  const po3Result = analyzePowerOf3(validChartCandles(po3Data), {
+    ...po3Settings.options,
+    asOf: dashboardSnapshotMs(po3Data),
+  })
   const po3Query = new URLSearchParams({
     po3tz: po3Result.settings.timeZone,
     po3open: String(po3Result.settings.sessionOpenHour),
@@ -480,17 +483,6 @@ export default async function Page({
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
-  // ATR-referenced risk levels drawn as price lines over the Signal Engine chart —
-  // a live "ui over the price": ENTRY (gold, dotted), SL (rose, dashed), TP1-3 (teal, dashed)
-  const signalRiskLines: ChartPriceLine[] = []
-  if (riskPlan) {
-    if (riskPlan.stop) signalRiskLines.push({ price: riskPlan.stop.price, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "SL" })
-    if (riskPlan.tp1) signalRiskLines.push({ price: riskPlan.tp1.price, color: "#2dd4bf", lineStyle: LineStyle.Dashed, title: "TP1" })
-    if (riskPlan.tp2) signalRiskLines.push({ price: riskPlan.tp2.price, color: "#47e8c1", lineStyle: LineStyle.Dashed, title: "TP2" })
-    if (riskPlan.tp3) signalRiskLines.push({ price: riskPlan.tp3.price, color: "#7ee8d0", lineStyle: LineStyle.Dashed, title: "TP3" })
-    if (riskPlan.entry != null) signalRiskLines.push({ price: riskPlan.entry, color: "#f5c542", lineStyle: LineStyle.Dotted, title: "ENTRY" })
-  }
-
   return (
     <div className="ops-shell">
       <header className="ops-header">
@@ -528,7 +520,6 @@ export default async function Page({
       <RiskMap plan={riskPlan} />
 
       <PowerOf3Panel
-        candles={validChartCandles(po3Data)}
         result={po3Result}
         selectedInterval={interval}
         settingsError={po3Settings.error}
@@ -635,7 +626,6 @@ export default async function Page({
                 data={chartData}
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
-                lines={signalRiskLines}
                 theme={SIGNALS_THEME}
                 height={220}
                 hidePriceLine

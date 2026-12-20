@@ -1072,7 +1072,7 @@ body {
 .pane-signals .signal-log { max-height: 250px; padding: 10px 12px; }
 
 /* ================================================================== */
-/*  Risk / ATR strip                                                   */
+/*  ATR volatility reference (not a trade plan)                       */
 /* ================================================================== */
 
 .risk-strip {
@@ -1120,7 +1120,7 @@ body {
 
 .risk-cells {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -1170,19 +1170,14 @@ body {
   .footer-row { flex-direction: column; gap: 6px; align-items: center; text-align: center; }
   .footer-row span { letter-spacing: 0.08em; font-size: 8.5px; line-height: 1.5; }
 
-  /* Risk strip — compact: ENTRY/STOP on row 1, TP1/TP2/TP3 on row 2 */
+  /* ATR reference — compact, with no directional entry/SL/TP cells. */
   .risk-strip { padding: 11px 12px 10px; gap: 9px; }
   .risk-strip-head { gap: 8px; margin-bottom: 8px; }
   .risk-kicker { font-size: 9px; letter-spacing: 0.18em; }
   .risk-atr { font-size: 21px; }
   .risk-atr-pct { font-size: 10px; }
   .risk-bias { font-size: 9px; padding: 3px 10px; }
-  .risk-cells { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
-  .risk-cells > .risk-cell:nth-child(1) { grid-column: span 3; }
-  .risk-cells > .risk-cell:nth-child(2) { grid-column: span 3; }
-  .risk-cells > .risk-cell:nth-child(3) { grid-column: span 2; }
-  .risk-cells > .risk-cell:nth-child(4) { grid-column: span 2; }
-  .risk-cells > .risk-cell:nth-child(5) { grid-column: span 2; }
+  .risk-cells { grid-template-columns: 1fr; gap: 8px; }
   .risk-cell { padding: 8px 9px; gap: 3px; }
   .risk-label { font-size: 8px; letter-spacing: 0.1em; }
   .risk-value { font-size: 14.5px; }
@@ -1384,7 +1379,17 @@ body {
 .po3-chart-legend .legend-o { background: #94a3b8; border-radius: 50%; }
 .po3-chart-legend .legend-a { background: #60a5fa; }
 .po3-chart-legend .legend-m { background: #f59e0b; border-radius: 50%; }
-.po3-chart-legend .legend-entry { width: auto; height: auto; background: none; color: #2dd4bf; font-size: 11px; }
+.po3-chart-legend .legend-r { background: #f5c542; }
+.po3-chart-legend .legend-entry { position: relative; width: 15px; height: 13px; background: none; border-radius: 0; }
+.po3-chart-legend .legend-entry::before,
+.po3-chart-legend .legend-entry::after { content: ""; position: absolute; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; }
+.po3-chart-legend .legend-entry::before { left: 0; top: 0; border-bottom: 6px solid #2dd4bf; }
+.po3-chart-legend .legend-entry::after { right: 0; bottom: 0; border-top: 6px solid #fb7185; }
+.po3-chart-legend .legend-entry-line,
+.po3-chart-legend .legend-stop,
+.po3-chart-legend .legend-target { width: 14px; height: 0; border-top: 2px solid #2dd4bf; border-radius: 0; }
+.po3-chart-legend .legend-stop { border-top-color: #ff5f7e; border-top-style: dashed; }
+.po3-chart-legend .legend-target { border-top-color: #f5c542; border-top-style: dotted; }
 .po3-chart-legend .legend-d { background: #2dd4bf; border-radius: 50%; }
 
 .po3-side { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -1439,7 +1444,8 @@ body {
 .status-watching { color: #fbbf24 !important; border-color: rgba(245, 158, 11, 0.32) !important; }
 .status-entered,
 .status-distributing { color: #5eead4 !important; border-color: rgba(45, 212, 191, 0.35) !important; }
-.status-invalidated { color: #fda4af !important; border-color: rgba(251, 113, 133, 0.35) !important; }
+.status-invalidated,
+.status-bias-conflict { color: #fda4af !important; border-color: rgba(251, 113, 133, 0.35) !important; }
 .status-no-trade { color: #7d8ba0 !important; }
 .po3-path { margin: 10px 0; font-size: 14px; font-weight: 800; letter-spacing: 0.04em; }
 .po3-path.bullish { color: #5eead4; }
@@ -1475,7 +1481,13 @@ body {
 .po3-phase.phase-done i { color: #07110f; border-color: #2dd4bf; background: #2dd4bf; }
 .po3-phase.phase-active { color: #fbbf24; border-color: rgba(245, 158, 11, 0.28); }
 .po3-phase.phase-active i { color: #fbbf24; border-color: #f59e0b; box-shadow: 0 0 12px rgba(245, 158, 11, 0.16); }
+.po3-phase.phase-conflict { color: #fda4af; border-color: rgba(251, 113, 133, 0.35); }
+.po3-phase.phase-conflict i { color: #fda4af; border-color: #fb7185; }
+.po3-phase small { max-width: 100%; color: inherit; font-size: 6.5px; line-height: 1.25; text-align: center; overflow-wrap: anywhere; }
 .po3-reason { margin: 10px 0 0; color: #8292a8; font-size: 9.5px; line-height: 1.55; }
+.po3-conflict { margin: 8px 0 0; padding: 7px; border-left: 2px solid #fb7185; background: rgba(251, 113, 133, 0.06); color: #fda4af; font-size: 8.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.po3-conflict summary { cursor: pointer; font-weight: 700; }
+.po3-conflict p { margin: 7px 0 0; }
 .po3-facts { margin: 10px 0 0; }
 .po3-facts > div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.07); }
 .po3-facts > div:last-child { border-bottom: 0; }
@@ -1485,6 +1497,10 @@ body {
 .bullish .po3-trade-direction { color: #5eead4; }
 .bearish .po3-trade-direction { color: #fda4af; }
 .po3-trade-direction span { color: #8291a6; font-size: 10px; font-weight: 500; }
+.po3-direction-label { display: inline-flex; align-items: center; gap: 7px; font: inherit; }
+.po3-direction-icon { display: inline-block; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; }
+.po3-direction-icon.bullish { border-bottom: 8px solid currentColor; }
+.po3-direction-icon.bearish { border-top: 8px solid currentColor; }
 .po3-level-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0 0; }
 .po3-level-grid > div { padding: 7px; border: 1px solid rgba(148, 163, 184, 0.1); border-radius: 7px; background: rgba(5, 9, 16, 0.45); }
 .po3-level-grid dt { color: #64748b; font-size: 7.5px; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -1492,7 +1508,7 @@ body {
 .po3-signal-note { margin: 9px 0 0; color: #65768c; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
 
 .po3-table-wrap { overflow-x: auto; border-top: 1px solid #1a2534; border-bottom: 1px solid #1a2534; }
-.po3-session-table { width: 100%; min-width: 920px; border-collapse: collapse; font-family: var(--font-mono); }
+.po3-session-table { width: 100%; min-width: 1080px; border-collapse: collapse; font-family: var(--font-mono); }
 .po3-session-table th {
   padding: 8px 12px;
   background: rgba(7, 11, 18, 0.8);

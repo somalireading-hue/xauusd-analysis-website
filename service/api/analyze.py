@@ -96,6 +96,18 @@ class handler(BaseHTTPRequestHandler):
                 )
                 return
 
+            time_error = feeds.spot_frame_time_error(df) if df is not None else None
+            if time_error:
+                self._send_json(
+                    200,
+                    {
+                        "ok": False,
+                        "error": time_error,
+                        "meta": {"symbol": "XAU/USD", "interval": interval, "source": "spot", "data_rows": 0},
+                    },
+                )
+                return
+
             if df is None or len(df) < 30:
                 self._send_json(
                     200,

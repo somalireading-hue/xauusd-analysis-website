@@ -1,5 +1,6 @@
 """Market-identity tests: futures must never be accepted or labeled as spot."""
 
+import datetime
 import importlib
 import io
 import json
@@ -21,7 +22,7 @@ analyze_api = importlib.import_module("api.analyze")
 def _values():
     return [
         {
-            "datetime": "2026-12-18 00:00:00",
+            "datetime": "2020-01-02 00:00:00",
             "open": "4000",
             "high": "4002",
             "low": "3999",
@@ -31,10 +32,14 @@ def _values():
     ]
 
 
-def _response(symbol):
+def _response(symbol, values=None):
     response = Mock()
     response.raise_for_status.return_value = None
-    response.json.return_value = {"meta": {"symbol": symbol}, "values": _values(), "status": "ok"}
+    response.json.return_value = {
+        "meta": {"symbol": symbol, "exchange_timezone": "America/New_York"},
+        "values": values if values is not None else _values(),
+        "status": "ok",
+    }
     return response
 
 
@@ -49,6 +54,30 @@ def test_spot_feed_marks_verified_identity():
         assert frame is not None
         assert frame.attrs == {"symbol": "XAU/USD", "source": "spot", "provider": "twelvedata"}
         assert get.call_args.kwargs["params"]["symbol"] == "XAU/USD"
+        assert get.call_args.kwargs["params"]["timezone"] == "UTC"
+        assert frame["time"].iloc[0].tzinfo is not None
+        assert frame["time"].iloc[0].isoformat() == "2020-01-02T00:00:00+00:00"
+
+
+def test_provider_timestamp_honors_explicit_offsets_and_rejects_future_opens():
+    now = datetime.datetime(2026, 12, 18, 19, 2, tzinfo=datetime.timezone.utc)
+    parsed = feeds.parse_provider_timestamp("2026-12-18T14:00:00-05:00", "UTC", now=now)
+    assert parsed.isoformat() == "2026-12-18T19:00:00+00:00"
+    with pytest.raises(ValueError, match="opens in the future"):
+        feeds.parse_provider_timestamp("2026-12-19 06:00:00", "UTC", now=now)
+    with pytest.raises(ValueError, match="opens in the future"):
+        feeds.parse_provider_timestamp("2026-12-18T19:02:00.000001+00:00", "UTC", now=now)
+    with pytest.raises(ValueError, match="no explicit timezone"):
+        feeds.parse_provider_timestamp("2026-12-18 18:00:00", "", now=now)
+
+
+def test_spot_feed_rejects_a_future_batch_instead_of_returning_partial_rows():
+    future = _values()
+    future[0]["datetime"] = "2999-12-19 06:00:00"
+    with patch.dict(os.environ, {"TWELVE_DATA_API_KEY": "test"}), patch(
+        "requests.get", return_value=_response("XAU/USD", future)
+    ):
+        assert feeds.fetch_spot_candles() is None
 
 
 def test_spot_feed_rejects_futures_request():
@@ -92,4 +121,36 @@ def test_analyze_rejects_unverified_frame_identity():
         assert sent["status"] == 200
         assert sent["payload"]["ok"] is False
         assert "identity verification failed" in sent["payload"]["error"]
+        analyze.assert_not_called()
+
+
+def test_analyze_rejects_naive_frame_timestamps_before_analysis():
+    frame = pd.DataFrame({
+        "time": [datetime.datetime(2020, 1, 2)] * 30,
+        "close": range(30),
+    })
+    frame.attrs.update(symbol="XAU/USD", source="spot")
+    with patch.object(analyze_api.feeds, "fetch_spot_candles", return_value=frame), patch.object(
+        analyze_api, "analyze"
+    ) as analyze:
+        sent = _post({"symbol": "XAU/USD", "source": "spot"})
+        assert sent["status"] == 200
+        assert sent["payload"]["ok"] is False
+        assert "timestamp is naive" in sent["payload"]["error"]
+        analyze.assert_not_called()
+
+
+def test_analyze_rejects_future_frame_timestamps_before_analysis():
+    frame = pd.DataFrame({
+        "time": [datetime.datetime(2999, 1, 2, tzinfo=datetime.timezone.utc)] * 30,
+        "close": range(30),
+    })
+    frame.attrs.update(symbol="XAU/USD", source="spot")
+    with patch.object(analyze_api.feeds, "fetch_spot_candles", return_value=frame), patch.object(
+        analyze_api, "analyze"
+    ) as analyze:
+        sent = _post({"symbol": "XAU/USD", "source": "spot"})
+        assert sent["status"] == 200
+        assert sent["payload"]["ok"] is False
+        assert "opens in the future" in sent["payload"]["error"]
         analyze.assert_not_called()

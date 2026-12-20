@@ -32,7 +32,7 @@ interface ServicePayload {
   symbol?: string
   source?: string
   meta?: Record<string, unknown>
-  candles?: Array<{ time: string; open: number; high: number; low: number; close: number; volume: number }>
+  candles?: ServiceCandle[]
   swings?: Array<{ time: string | null; direction: "high" | "low"; level: number }>
   bos_choch?: Array<{ time: string | null; event: "BOS" | "CHOCH"; direction: "bullish" | "bearish"; level: number | null }>
   order_blocks?: Array<{ time: string | null; type: "bullish" | "bearish"; top: number | null; bottom: number | null; ob_volume: number | null; percentage: number | null }>
@@ -51,6 +51,65 @@ interface ServicePayload {
 export function validateSpotPayload(payload: { symbol?: unknown; source?: unknown }): string | null {
   if (payload.symbol === MARKET_SYMBOL && payload.source === MARKET_SOURCE) return null
   return `spot verification failed: expected ${MARKET_SYMBOL}/${MARKET_SOURCE}, received ${String(payload.symbol)}/${String(payload.source)}; no rows written`
+}
+
+export interface ServiceCandle {
+  time: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+/**
+ * Validate and normalize candle opens before the first cache mutation. Naive
+ * timestamps are rejected instead of being silently relabeled as UTC.
+ */
+export function normalizeSpotCandles(
+  input: unknown,
+  now = Date.now(),
+): { candles: ServiceCandle[]; error: string | null } {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { candles: [], error: "spot candle validation failed: no candles returned; no rows written" }
+  }
+  const candles: ServiceCandle[] = []
+  const seen = new Set<number>()
+  for (let index = 0; index < input.length; index++) {
+    const candle = input[index] as Partial<ServiceCandle> | null
+    const fail = (reason: string) => ({
+      candles: [],
+      error: `spot candle validation failed at row ${index}: ${reason}; no rows written`,
+    })
+    if (!candle || typeof candle.time !== "string" || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(candle.time.trim())) {
+      return fail("timestamp must include an explicit Z or numeric UTC offset")
+    }
+    const timeMs = Date.parse(candle.time)
+    if (!Number.isFinite(timeMs)) return fail("timestamp is invalid")
+    if (timeMs > now) return fail(`candle opens in the future (${new Date(timeMs).toISOString()})`)
+    if (seen.has(timeMs)) return fail("duplicate candle timestamp")
+    seen.add(timeMs)
+    const values = [candle.open, candle.high, candle.low, candle.close]
+    if (!values.every((value) => typeof value === "number" && Number.isFinite(value) && value > 0)) {
+      return fail("OHLC values must be finite positive numbers")
+    }
+    const { open, high, low, close } = candle as ServiceCandle
+    if (high < Math.max(open, close, low) || low > Math.min(open, close, high)) {
+      return fail("OHLC values are inconsistent")
+    }
+    if (candle.volume != null && (!Number.isFinite(candle.volume) || candle.volume < 0)) {
+      return fail("volume must be a finite non-negative number")
+    }
+    candles.push({
+      time: new Date(timeMs).toISOString(),
+      open,
+      high,
+      low,
+      close,
+      volume: candle.volume ?? 0,
+    })
+  }
+  return { candles, error: null }
 }
 
 export interface RunResult {
@@ -124,8 +183,10 @@ async function runInterval(supabase: any, interval: string, force = false): Prom
     const identityError = validateSpotPayload(payload)
     if (identityError) return { interval, status: "error", error: identityError }
 
+    const validatedCandles = normalizeSpotCandles(payload.candles)
+    if (validatedCandles.error) return { interval, status: "error", error: validatedCandles.error }
     const nowIso = new Date().toISOString()
-    const candles = (payload.candles ?? []).filter((c) => c && c.time)
+    const candles = validatedCandles.candles
 
     // candles — upsert (unique symbol,interval,time)
     if (candles.length) {

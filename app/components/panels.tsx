@@ -347,50 +347,37 @@ export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string;
 
 import type { RiskPlan } from "@/lib/risk"
 
-/** ATR + entry / stop / targets — full-width strip above the panes. */
+/** ATR volatility reference only. Directional PO3 levels live in PowerOf3Panel. */
 export function RiskMap({ plan }: { plan: RiskPlan | null }) {
   if (!plan) return null
 
-  const biasCls = plan.bias === "BEARISH" ? "bear" : plan.bias === "BULLISH" ? "bull" : "neutral"
-  const fmt = (v: number | null) => (v == null ? "—" : v.toFixed(2))
-
   return (
-    <section className="risk-strip" role="region" aria-label="Risk and ATR reference">
+    <section className="risk-strip" role="region" aria-label="ATR volatility reference, independent of PO3">
       <div className="risk-strip-head">
-        <span className="risk-kicker">Risk · ATR(14)</span>
+        <span className="risk-kicker">ATR(14) volatility · not a trade signal</span>
         <span className="risk-atr">{plan.atr.toFixed(2)}</span>
         <span className="risk-atr-pct">{plan.atrPct.toFixed(2)}% of price</span>
-        <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.bias}</span>
+        <span className="risk-bias neutral">INDEPENDENT OF PO3</span>
       </div>
       <div className="risk-cells">
         <div className="risk-cell">
-          <span className="risk-label">Entry</span>
+          <span className="risk-label">Reference price</span>
           <span className="risk-value">{plan.entry.toFixed(2)}</span>
-          <span className="risk-sub">last close</span>
+          <span className="risk-sub">last close · not an entry</span>
         </div>
-        <div className="risk-cell risk-cell-stop">
-          <span className="risk-label">Stop · 1.5 ATR</span>
-          <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
-          <span className="risk-sub">
-            {plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}
-          </span>
+        <div className="risk-cell">
+          <span className="risk-label">1.5×ATR distance</span>
+          <span className="risk-value">{plan.risk.toFixed(2)}</span>
+          <span className="risk-sub">{plan.riskPct.toFixed(2)}% of price · volatility only</span>
         </div>
-        {[
-          { t: "TP1", l: plan.tp1, note: "1× risk" },
-          { t: "TP2", l: plan.tp2, note: "2× risk" },
-          { t: "TP3", l: plan.tp3, note: "3× risk" },
-        ].map(({ t, l, note }) => (
-          <div key={t} className="risk-cell risk-cell-tp">
-            <span className="risk-label">{t}</span>
-            <span className="risk-value">{fmt(l?.price ?? null)}</span>
-            <span className="risk-sub">
-              {l ? `${note} · R:R 1:${l.rr}` : "direction unresolved"}
-            </span>
-          </div>
-        ))}
+        <div className="risk-cell">
+          <span className="risk-label">PO3 entry / stop</span>
+          <span className="risk-value">PO3 panel only</span>
+          <span className="risk-sub">no generic ATR entry, SL or TP</span>
+        </div>
       </div>
       <p className="risk-note">
-        ATR-referenced levels (stop 1.5×ATR, targets in risk multiples) — size the trade yourself. Not an order.
+        This strip measures volatility and does not infer direction or a trade. PO3 entries require its own closed-candle M + reclaim rules and use the sweep extreme ±0.1×ATR for the stop.
       </p>
     </section>
   )
