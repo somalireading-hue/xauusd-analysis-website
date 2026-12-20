@@ -23,8 +23,7 @@ import {
   RiskMap,
   FuturesFeedBadge,
 } from "@/app/components/panels"
-import SpotTicker from "@/app/components/SpotTicker"
-import CurrentQuotes from "@/app/components/CurrentQuotes"
+import LivePrices from "@/app/components/LivePrices"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
@@ -433,29 +432,8 @@ export default async function Page({
   const riskPlan = strategyRiskPlan ?? computeRiskPlan(data)
   const strategyAdminConfigured = Boolean(process.env.STRATEGY_ADMIN_KEY)
 
-  const valid = data.candles.filter(
-    (c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close),
-  )
   const chartData = tailBars(validChartCandles(data), MAX_BARS)
   const lastTime = latestChartTime(chartData)
-
-  // spot ticker
-  const lastCandle = valid[valid.length - 1]
-  const prevCandle = valid[valid.length - 2]
-  const spot = lastCandle ? lastCandle.close : null
-  const prevSpot = prevCandle ? prevCandle.close : null
-  const lastSync = data.scan?.finished_at ?? data.scan?.created_at ?? null
-  const syncClock = (() => {
-    if (!lastSync) return null
-    try {
-      const d = new Date(lastSync)
-      const h = String(d.getUTCHours()).padStart(2, "0")
-      const m = String(d.getUTCMinutes()).padStart(2, "0")
-      return `SYNC ${h}:${m}Z`
-    } catch {
-      return null
-    }
-  })()
 
   // waves EMAs + ribbon
   const { ema20: wEma20, ema50: wEma50, ribbon: waveRibbon } = waveEmas(chartData)
@@ -488,8 +466,7 @@ export default async function Page({
         </div>
         <div className="header-cluster">
           <div className="price-cluster">
-            <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
-            <CurrentQuotes initialData={currentQuotes} />
+            <LivePrices initialData={currentQuotes} />
           </div>
           <div className="header-controls">
             <FeedBadge data={data} />

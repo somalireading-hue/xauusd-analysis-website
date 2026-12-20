@@ -9,7 +9,7 @@ import {
 
 const REFRESH_MS = 60_000
 
-function utcClock(value: string): string {
+export function utcClock(value: string): string {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return "TIME UNKNOWN"
   const hours = String(date.getUTCHours()).padStart(2, "0")
@@ -73,7 +73,7 @@ function QuoteCard({ quote }: { quote: CurrentQuote }) {
   )
 }
 
-export default function CurrentQuotes({ initialData }: { initialData: CurrentQuotesPayload }) {
+export function useCurrentQuotes(initialData: CurrentQuotesPayload) {
   const [data, setData] = useState(initialData)
   const [refreshFailed, setRefreshFailed] = useState(false)
 
@@ -93,6 +93,10 @@ export default function CurrentQuotes({ initialData }: { initialData: CurrentQuo
         if (active) setRefreshFailed(true)
       }
     }
+
+    // Refresh immediately as well as on the interval so the ticker does not
+    // remain on the server-rendered value after the page opens.
+    void refresh()
     const timer = window.setInterval(refresh, REFRESH_MS)
     return () => {
       active = false
@@ -100,12 +104,16 @@ export default function CurrentQuotes({ initialData }: { initialData: CurrentQuo
     }
   }, [])
 
+  return { data, refreshFailed }
+}
+
+export function CurrentQuotesView({ data, refreshFailed }: { data: CurrentQuotesPayload; refreshFailed: boolean }) {
   return (
     <section className="current-quotes" aria-label="Current gold prices">
       <div className="current-quotes-head">
         <span>CURRENT GOLD PRICES</span>
         <span role="status">
-          {refreshFailed ? "REFRESH FAILED · LAST CHECK SHOWN" : "LATEST AVAILABLE · NOT CHARTED"}
+          {refreshFailed ? "REFRESH FAILED · LAST CHECK SHOWN" : "LIVE QUOTES · CACHED CHARTS"}
         </span>
       </div>
       <div className="current-quotes-grid">
@@ -113,4 +121,9 @@ export default function CurrentQuotes({ initialData }: { initialData: CurrentQuo
       </div>
     </section>
   )
+}
+
+export default function CurrentQuotes({ initialData }: { initialData: CurrentQuotesPayload }) {
+  const { data, refreshFailed } = useCurrentQuotes(initialData)
+  return <CurrentQuotesView data={data} refreshFailed={refreshFailed} />
 }
