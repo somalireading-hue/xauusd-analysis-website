@@ -282,3 +282,42 @@ def test_yfinance_also_rejects_future_bar_open(monkeypatch):
     monkeypatch.setattr(feeds, "_utc_now", lambda: pd.Timestamp("2026-12-18T17:48:00Z"))
 
     assert feeds.fetch_futures_candles() is None
+
+
+def _yfinance_frame(multiindex=False):
+    index = pd.date_range(
+        "2026-12-18T00:00:00Z", periods=3, freq="h", tz="UTC", name="Datetime",
+    )
+    if multiindex:
+        columns = pd.MultiIndex.from_product(
+            [["Open", "High", "Low", "Close", "Volume"], ["GC=F"]],
+        )
+    else:
+        columns = ["Open", "High", "Low", "Close", "Volume"]
+    return pd.DataFrame(
+        [[100.0, 101.0, 99.0, 100.5, 1000]] * 3,
+        index=index,
+        columns=columns,
+    )
+
+
+def test_yfinance_frame_normalizes_title_case_and_multiindex():
+    for multiindex in (False, True):
+        result = feeds._frame_from_yf(_yfinance_frame(multiindex))
+        assert result is not None
+        assert list(result.columns) == ["time", "open", "high", "low", "close", "volume"]
+        assert result["close"].tolist() == [100.5, 100.5, 100.5]
+        assert str(result["time"].dt.tz) == "UTC"
+
+
+def test_yfinance_fetch_accepts_multiindex_and_preserves_identity(monkeypatch):
+    frame = _yfinance_frame(multiindex=True)
+    fake_yfinance = SimpleNamespace(download=lambda *args, **kwargs: frame)
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yfinance)
+    monkeypatch.setattr(feeds, "_utc_now", lambda: pd.Timestamp("2026-12-18T05:00:00Z"))
+
+    result = feeds.fetch_futures_candles(period="5d")
+
+    assert result is not None
+    assert result.shape == (3, 6)
+    assert result.attrs == {"symbol": "GC=F", "source": "futures", "provider": "yfinance"}

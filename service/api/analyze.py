@@ -141,7 +141,18 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _is_quotes_request(self):
+        # Vercel's configured Python entrypoint receives every request path.
+        # Delegate quote routes without changing their public contract.
+        path = getattr(self, "path", "") or ""
+        return path.split("?", 1)[0].rstrip("/") == "/api/quotes"
+
     def do_GET(self):
+        if self._is_quotes_request():
+            from api.quotes import handler as quotes_handler
+
+            quotes_handler.do_GET(self)
+            return
         self._send_json(
             200,
             {"ok": True, "service": "xauusd-smc-service", "endpoint": "POST /api/analyze"},
@@ -157,6 +168,11 @@ class handler(BaseHTTPRequestHandler):
         return True, 200, ""
 
     def do_POST(self):
+        if self._is_quotes_request():
+            from api.quotes import handler as quotes_handler
+
+            quotes_handler.do_POST(self)
+            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length < 0 or length > MAX_BODY_BYTES:
