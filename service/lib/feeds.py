@@ -72,32 +72,33 @@ def _flatten_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _frame_from_yf(df):
+    """Normalize yfinance's single- and multi-level OHLCV layouts.
+
+    Recent yfinance versions return title-case columns and often a MultiIndex
+    even for one ticker. Normalize names before selecting columns; otherwise a
+    valid response can be mistaken for an unavailable feed.
+    """
     if df is None or len(df) == 0:
         return None
-    df = df.reset_index()
-    if "Datetime" in df.columns:
-        df = df.rename(columns={"Datetime": "time"})
-    elif "Date" in df.columns:
-        df = df.rename(columns={"Date": "time"})
-    df["time"] = pd.to_datetime(df["time"], utc=True)
-    cols = {c.lower(): c for c in df.columns}
-    rename = {
-        "open": "open",
-        "high": "high",
-        "low": "low",
-        "close": "close",
-        "volume": "volume",
-    }
-    rename = {src: dst for src, dst in rename.items() if src in cols}
-    inv = {v: k for k, v in rename.items()}
-    out = df.rename(columns=inv)
-    keep = [c for c in ["time", "open", "high", "low", "close", "volume"] if c in out.columns]
-    out = out[keep]
+    df = _flatten_columns(df).reset_index()
+    names = []
+    for column in df.columns:
+        name = str(column).strip().lower()
+        names.append("time" if name in {"datetime", "date"} else name)
+    df.columns = names
+    if df.columns.duplicated().any():
+        raise ValueError("yfinance response contains ambiguous OHLCV columns")
+    required = ["time", "open", "high", "low", "close"]
+    missing = [name for name in required if name not in df.columns]
+    if missing:
+        raise ValueError(f"yfinance response is missing columns: {', '.join(missing)}")
+    keep = required + (["volume"] if "volume" in df.columns else [])
+    out = df[keep].copy()
+    out["time"] = pd.to_datetime(out["time"], utc=True)
+    out = out.dropna(subset=required)
     if "volume" not in out.columns:
         out["volume"] = 0.0
-    out = out.dropna(subset=["time", "open", "high", "low", "close"])
-    out = out.sort_values("time").reset_index(drop=True)
-    return out
+    return out.sort_values("time").reset_index(drop=True)
 
 
 def frame_from_records(records):
