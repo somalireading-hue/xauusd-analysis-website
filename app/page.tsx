@@ -24,6 +24,7 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
+import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
@@ -455,7 +456,8 @@ export default async function Page({
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
   return (
-    <div className="ops-shell">
+    <CurrentQuoteProvider initialData={currentQuotes}>
+      <div className="ops-shell">
       <header className="ops-header">
         <div className="brand">
           <span className="brand-mark" />
@@ -520,6 +522,7 @@ export default async function Page({
               <CandleChart
                 title="HMS — Holographic Microstructure"
                 data={chartData}
+                liveSpot
                 markers={hmsMarkersData}
                 lines={hmsLinesData}
                 zones={hmsZonesData}
@@ -547,6 +550,7 @@ export default async function Page({
               <CandleChart
                 title="Liq Contour Map"
                 data={chartData}
+                liveSpot
                 markers={liqMarkersData}
                 lines={liqLinesData}
                 contours={liqContoursData}
@@ -574,6 +578,7 @@ export default async function Page({
               <CandleChart
                 title="Market Waves Pro"
                 data={chartData}
+                liveSpot
                 markers={waveMarkersData}
                 emas={waveEmasData}
                 ribbon={waveRibbon}
@@ -600,6 +605,7 @@ export default async function Page({
               <CandleChart
                 title="Signal Engine — Confluence"
                 data={chartData}
+                liveSpot
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
                 theme={SIGNALS_THEME}
@@ -641,6 +647,7 @@ export default async function Page({
           <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 {po3Result.tradeCount} marked</span>
         </div>
       </footer>
-    </div>
+      </div>
+    </CurrentQuoteProvider>
   )
 }

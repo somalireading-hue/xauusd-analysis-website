@@ -2,6 +2,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import LivePrices from "../app/components/LivePrices"
+import CandleChart from "../app/components/CandleChart"
+import { CurrentQuoteProvider } from "../app/components/CurrentQuotes"
+import { liveSpotChartPresentation } from "./liveChart"
 import type { CurrentQuotesPayload } from "./quoteModel"
 
 const fetchedAt = "2026-12-21T02:43:31Z"
@@ -62,6 +65,59 @@ test("an unavailable live spot quote never shows a cached price", () => {
 
   const html = renderToStaticMarkup(<LivePrices initialData={payload} />)
 
+  assert.match(html, /Quote identity unavailable/)
+  assert.match(html, /— —/)
+  assert.doesNotMatch(html, /\$3,668\.38/)
+})
+
+const chartCandles = [{ time: 1766000000, open: 3650, high: 3660, low: 3648, close: 3657.47 }]
+
+function renderSharedPrices(payload: CurrentQuotesPayload) {
+  return renderToStaticMarkup(
+    <CurrentQuoteProvider initialData={payload}>
+      <LivePrices initialData={payload} />
+      <CandleChart data={chartCandles} liveSpot />
+    </CurrentQuoteProvider>,
+  )
+}
+
+test("shared ticker and chart update to successive spot quotes", () => {
+  const first = renderSharedPrices(quotesPayload())
+  assert.match(first, /LIVE XAU\/USD/)
+  assert.match(first, /CLOSED XAU\/USD CANDLES/)
+  assert.match(first, /\$3,668\.38/)
+
+  const next = quotesPayload()
+  next.quotes[0].price = 3670.12
+  next.quotes[0].checkedAt = "2026-12-21T02:44:31Z"
+  const second = renderSharedPrices(next)
+  assert.match(second, /\$3,670\.12/)
+  assert.match(second, /CHECKED 02:44:31 UTC/)
+  assert.doesNotMatch(second, /\$3,668\.38/)
+})
+
+test("chart reference uses spot rather than futures and labels a failed refresh", () => {
+  const payload = quotesPayload()
+  payload.quotes[1].price = 9999
+  const clock = (value: string) => `clock:${value}`
+  const current = liveSpotChartPresentation(payload, false, clock)
+  assert.equal(current.price, 3668.38)
+  assert.equal(current.status, `CHECKED clock:${fetchedAt}`)
+
+  const stale = liveSpotChartPresentation(payload, true, clock)
+  assert.equal(stale.price, 3668.38)
+  assert.equal(stale.label, "LAST XAU/USD QUOTE")
+  assert.equal(stale.status, "REFRESH FAILED · LAST QUOTE SHOWN")
+  assert.equal(stale.stale, true)
+})
+
+test("an unavailable spot quote leaves the chart reference empty", () => {
+  const payload = quotesPayload()
+  payload.ok = false
+  payload.quotes[0] = { ...payload.quotes[0], price: null, error: "Quote identity unavailable" }
+  const html = renderSharedPrices(payload)
+
+  assert.match(html, /LIVE XAU\/USD/)
   assert.match(html, /Quote identity unavailable/)
   assert.match(html, /— —/)
   assert.doesNotMatch(html, /\$3,668\.38/)

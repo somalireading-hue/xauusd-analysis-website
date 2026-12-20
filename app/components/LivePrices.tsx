@@ -3,12 +3,18 @@
 import { useEffect, useRef } from "react"
 import type { CurrentQuotesPayload } from "@/lib/quoteModel"
 import SpotTicker from "./SpotTicker"
-import { CurrentQuotesView, useCurrentQuotes, utcClock } from "./CurrentQuotes"
+import {
+  CurrentQuotesView,
+  useCurrentQuotes,
+  useOptionalCurrentQuoteState,
+  utcClock,
+  type CurrentQuoteState,
+} from "./CurrentQuotes"
 
-/** Keep the live ticker and current-quote cards on one refresh cycle. */
-export default function LivePrices({ initialData }: { initialData: CurrentQuotesPayload }) {
-  const { data, refreshFailed } = useCurrentQuotes(initialData)
-  const spot = data.quotes.find((quote) => quote.kind === "spot")
+function LivePricesView({ data, refreshFailed }: CurrentQuoteState) {
+  const spot = data.quotes.find((quote) =>
+    quote.kind === "spot" && quote.symbol === "XAU/USD" && quote.provider === "Twelve Data"
+  )
   const latest = spot?.price ?? null
   const previousSpot = useRef<number | null>(null)
 
@@ -38,4 +44,17 @@ export default function LivePrices({ initialData }: { initialData: CurrentQuotes
       <CurrentQuotesView data={data} refreshFailed={refreshFailed} />
     </>
   )
+}
+
+function StandaloneLivePrices({ initialData }: { initialData: CurrentQuotesPayload }) {
+  const state = useCurrentQuotes(initialData)
+  return <LivePricesView {...state} />
+}
+
+/** Keep the live ticker and current-quote cards on one refresh cycle. */
+export default function LivePrices({ initialData }: { initialData: CurrentQuotesPayload }) {
+  const shared = useOptionalCurrentQuoteState()
+  return shared
+    ? <LivePricesView {...shared} />
+    : <StandaloneLivePrices initialData={initialData} />
 }

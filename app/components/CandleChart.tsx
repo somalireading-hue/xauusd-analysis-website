@@ -11,6 +11,7 @@ import {
   LineStyle,
   type IChartApi,
   type ISeriesPrimitive,
+  type IPriceLine,
   type IPrimitivePaneView,
   type UTCTimestamp,
   type CandlestickData,
@@ -19,6 +20,8 @@ import {
 } from "lightweight-charts"
 
 import { dedupeMarkers, type ChartMarker } from "@/lib/chartMarkers"
+import { liveSpotChartPresentation } from "@/lib/liveChart"
+import { useOptionalCurrentQuoteState, utcClock } from "./CurrentQuotes"
 export type { ChartMarker } from "@/lib/chartMarkers"
 
 export interface ChartCandle {
@@ -143,6 +146,8 @@ interface Props {
   preserveEdgeSpace?: boolean
   /** pixels reserved after the last bar so latest-bar marker labels are not clipped */
   rightOffsetPixels?: number
+  /** Add the shared normalized XAU/USD spot quote as a separate live reference line. */
+  liveSpot?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -523,6 +528,50 @@ class RibbonPrimitive implements ISeriesPrimitive<Time> {
 /* Chart                                                               */
 /* ------------------------------------------------------------------ */
 
+/** Update only the live reference when a quote arrives; never rebuild the chart. */
+function syncLivePriceLine(
+  chart: IChartApi,
+  series: any,
+  existing: IPriceLine | null,
+  price: number | null,
+  label: string,
+  bars: ChartCandle[],
+): IPriceLine | null {
+  if (price == null) {
+    if (existing) series.removePriceLine(existing)
+    return null
+  }
+
+  const line = existing ?? series.createPriceLine({
+    price,
+    color: "#00f0ff",
+    lineWidth: 2,
+    lineStyle: LineStyle.Solid,
+    axisLabelVisible: true,
+    title: label,
+  })
+  line.applyOptions({ price, title: label })
+
+  // Keep a current quote outside the candle range visible without resetting
+  // a time range the user has already chosen.
+  const priceScale = chart.priceScale("right")
+  const visible = priceScale.getVisibleRange()
+  if (!visible) {
+    const prices = [...bars.flatMap((bar) => [bar.open, bar.high, bar.low, bar.close]), price]
+    const low = Math.min(...prices)
+    const high = Math.max(...prices)
+    const margin = Math.max((high - low) * 0.05, high * 0.001)
+    priceScale.setVisibleRange({ from: low - margin, to: high + margin })
+  } else if (price < visible.from || price > visible.to) {
+    const margin = Math.max((visible.to - visible.from) * 0.05, price * 0.001)
+    priceScale.setVisibleRange({
+      from: Math.min(visible.from, price - margin),
+      to: Math.max(visible.to, price + margin),
+    })
+  }
+  return line
+}
+
 export default function CandleChart({
   data,
   markers = [],
@@ -540,9 +589,30 @@ export default function CandleChart({
   lastValueVisible = true,
   preserveEdgeSpace = false,
   rightOffsetPixels = 0,
+  liveSpot = false,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
+  const seriesRef = useRef<any>(null)
+  const cleanDataRef = useRef<ChartCandle[]>([])
+  const livePriceLineRef = useRef<IPriceLine | null>(null)
+  const quoteState = useOptionalCurrentQuoteState()
+  const live = liveSpotChartPresentation(quoteState?.data, quoteState?.refreshFailed ?? false, utcClock)
+  const livePrice = liveSpot ? live.price : null
+  const livePriceLabel = live.label
+  const livePriceStatus = liveSpot ? live.status : null
+  const livePriceBadge = liveSpot ? (
+    <div
+      className={`chart-live-price${live.stale ? " is-stale" : ""}${live.unavailable ? " is-unavailable" : ""}`}
+      role="status"
+      aria-label="XAU/USD spot quote shown on chart"
+    >
+      {data.length > 0 ? <span className="chart-candle-state">CLOSED XAU/USD CANDLES</span> : null}
+      <span>{livePriceLabel}</span>
+      <strong>{livePrice == null ? "— —" : `$${livePrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</strong>
+      <span>{livePriceStatus}</span>
+    </div>
+  ) : null
 
   useEffect(() => {
     if (!ref.current || data.length === 0) return
@@ -601,16 +671,19 @@ export default function CandleChart({
       wickDownColor: t.downWick ?? t.downColor ?? "#fb7185",
       priceLineColor: t.priceLineColor ?? "#f5c542",
       priceLineStyle: LineStyle.Dotted,
-      priceLineVisible: !hidePriceLine,
-      // A caller-managed ENTRY/PO3 line must also suppress the default axis badge.
-      lastValueVisible: lastValueVisible && !hidePriceLine,
+      priceLineVisible: !hidePriceLine && !liveSpot,
+      // Live-spot charts use the explicitly labeled live reference instead of
+      // an unlabeled cached-last-close axis badge.
+      lastValueVisible: lastValueVisible && !hidePriceLine && !liveSpot,
     })
+    seriesRef.current = series
 
     const cleanData = dedupeBars(
       data.filter(
         (d) => d && isFinite(d.open) && isFinite(d.high) && isFinite(d.low) && isFinite(d.close) && d.time > 0,
       ),
     )
+    cleanDataRef.current = cleanData
     series.setData(
       cleanData.map((d) => ({
         time: d.time as UTCTimestamp,
@@ -687,6 +760,16 @@ export default function CandleChart({
     }
     fitTimeRange(container.clientWidth)
 
+    // This is a horizontal reference, not a fabricated forming candle.
+    livePriceLineRef.current = syncLivePriceLine(
+      chart,
+      series,
+      livePriceLineRef.current,
+      livePrice,
+      livePriceLabel,
+      cleanData,
+    )
+
     const observer = new ResizeObserver(() => {
       const w = container.clientWidth
       if (w <= 0) return
@@ -712,14 +795,30 @@ export default function CandleChart({
       }
       chart.remove()
       chartRef.current = null
+      seriesRef.current = null
+      cleanDataRef.current = []
+      livePriceLineRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels])
+  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels, liveSpot])
+
+  useEffect(() => {
+    if (!liveSpot || !chartRef.current || !seriesRef.current) return
+    livePriceLineRef.current = syncLivePriceLine(
+      chartRef.current,
+      seriesRef.current,
+      livePriceLineRef.current,
+      livePrice,
+      livePriceLabel,
+      cleanDataRef.current,
+    )
+  }, [liveSpot, livePrice, livePriceLabel])
 
   if (data.length === 0) {
     return (
       <div className="chart-empty" style={{ height }}>
         <p>No candles yet — press <strong>Run scan</strong> in the header, or let the daily cron rescan.</p>
+        {livePriceBadge}
       </div>
     )
   }
@@ -728,6 +827,7 @@ export default function CandleChart({
     <figure className="chart-figure">
       {title ? <figcaption>{title}</figcaption> : null}
       <div ref={ref} className="chart-container" style={{ height }} />
+      {livePriceBadge}
     </figure>
   )
 }

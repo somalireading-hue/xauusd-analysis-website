@@ -595,6 +595,30 @@ body {
 
 .chart-container canvas { display: block; outline: none; }
 
+.chart-live-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 10px;
+  margin: 8px 2px 0;
+  color: #8fa0b8;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.chart-live-price strong {
+  color: #00f0ff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chart-live-price > span:last-child { color: #64748b; }
+.chart-live-price .chart-candle-state { color: #64748b; }
+.chart-live-price.is-stale strong,
+.chart-live-price.is-stale > span:last-child { color: #f5c542; }
+.chart-live-price.is-unavailable strong { color: #64748b; }
+
 .chart-empty {
   display: flex;
   align-items: center;

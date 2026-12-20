@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
 import {
   normalizeCurrentQuotes,
   type CurrentQuote,
@@ -8,6 +8,18 @@ import {
 } from "@/lib/quoteModel"
 
 const REFRESH_MS = 60_000
+
+export interface CurrentQuoteState {
+  data: CurrentQuotesPayload
+  refreshFailed: boolean
+}
+
+const CurrentQuoteContext = createContext<CurrentQuoteState | null>(null)
+
+/** Optional so standalone charts and the ticker can also be tested/rendered. */
+export function useOptionalCurrentQuoteState(): CurrentQuoteState | null {
+  return useContext(CurrentQuoteContext)
+}
 
 export function utcClock(value: string): string {
   const date = new Date(value)
@@ -105,6 +117,18 @@ export function useCurrentQuotes(initialData: CurrentQuotesPayload) {
   }, [])
 
   return { data, refreshFailed }
+}
+
+/** One quote refresh cycle shared by the header, ticker, and spot charts. */
+export function CurrentQuoteProvider({
+  initialData,
+  children,
+}: {
+  initialData: CurrentQuotesPayload
+  children: ReactNode
+}) {
+  const state = useCurrentQuotes(initialData)
+  return <CurrentQuoteContext.Provider value={state}>{children}</CurrentQuoteContext.Provider>
 }
 
 export function CurrentQuotesView({ data, refreshFailed }: { data: CurrentQuotesPayload; refreshFailed: boolean }) {
