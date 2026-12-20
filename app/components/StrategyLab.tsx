@@ -1,0 +1,294 @@
+"use client"
+
+import { useMemo, useState } from "react"
+import { useRouter } from "next/navigation"
+import type { BacktestTrade, PaperAccountRow, PaperPositionRow, StrategyBacktestRow } from "@/lib/types"
+import {
+  DEFAULT_STRATEGY_ID,
+  MIN_RANK_TRADES,
+  RISK_PCT,
+  SLIPPAGE_PCT,
+  STARTING_EQUITY,
+  STOP_ATRS,
+  STRATEGIES,
+  TARGET_R,
+  invalidBacktestReason,
+} from "@/lib/strategies"
+import { unrealizedPaperPnl } from "@/lib/paper"
+import { AdminKeyCancelledError, fetchWithStrategyAdmin } from "@/lib/admin-client"
+
+interface Props {
+  interval: string
+  backtests: StrategyBacktestRow[]
+  positions: PaperPositionRow[]
+  paperAccounts: PaperAccountRow[]
+  configured: boolean
+  adminConfigured: boolean
+}
+
+const money = (value: number | null | undefined, digits = 2) =>
+  value == null || !Number.isFinite(value)
+    ? "—"
+    : `${value > 0 ? "+" : value < 0 ? "−" : ""}$${Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+
+const number = (value: number | null | undefined, digits = 2) =>
+  value == null || !Number.isFinite(value) ? "—" : value.toFixed(digits)
+
+const dateTime = (value: string | null | undefined) => {
+  if (!value) return "—"
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return "—"
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+    hour12: false,
+  }).format(date)
+}
+
+function ProfitFactor({ row }: { row: StrategyBacktestRow }) {
+  const summary = row.summary
+  if (summary.gross_loss === 0 && summary.gross_profit > 0) return <>∞</>
+  return <>{summary.profit_factor == null ? "—" : summary.profit_factor.toFixed(2)}</>
+}
+
+function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
+  const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time)))
+  return (
+    <div className="strategy-table-scroll">
+      <table className="strategy-table">
+        <thead>
+          <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th></tr>
+        </thead>
+        <tbody>
+          {ordered.slice(0, 150).map((trade) => (
+            <tr key={trade.setup_key}>
+              <td><span>{dateTime(trade.signal_time)}</span><small>→ {dateTime(trade.entry_time)}</small></td>
+              <td><span className={`direction-pill ${trade.direction}`}>{trade.direction.toUpperCase()}</span></td>
+              <td><span>{number(trade.entry_price)}</span><small>S {number(trade.stop_price)} · T {number(trade.target_price)}</small></td>
+              <td><span>{trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`}</span><small>{trade.exit_reason ?? `${number(trade.quantity, 6)} XAU`}</small></td>
+              <td><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
+              <td className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
+              <td className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {ordered.length > 150 ? <p className="strategy-table-note">Showing the latest 150 of {ordered.length} trades.</p> : null}
+    </div>
+  )
+}
+
+function PaperPositionRows({ positions }: { positions: PaperPositionRow[] }) {
+  return (
+    <div className="strategy-table-scroll">
+      <table className="strategy-table paper-table">
+        <thead>
+          <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th></tr>
+        </thead>
+        <tbody>
+          {positions.slice(0, 150).map((position) => {
+            const openPnl = unrealizedPaperPnl(position)
+            const pnl = position.status === "closed" ? position.pnl : position.status === "open" ? openPnl : null
+            const r = position.pnl_r ?? (position.status === "open" && position.entry_price != null && position.quantity != null && position.mark_price != null
+              ? (position.direction === "bullish" ? 1 : -1) * (position.mark_price - position.entry_price) / (position.stop_atrs * position.atr)
+              : null)
+            return (
+              <tr key={position.id ?? position.setup_key}>
+                <td><span>A{String(STRATEGIES.find((s) => s.id === position.strategy_id)?.account ?? "?").padStart(2, "0")}</span><small>{position.strategy_name}</small></td>
+                <td><span>{dateTime(position.signal_time)}</span><small className={position.direction}>{position.direction.toUpperCase()}</small></td>
+              <td><span className={`status-pill ${position.status}`}>{position.status.toUpperCase()}</span></td>
+                <td><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}</small></td>
+                <td><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
+                <td className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
+                <td className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export default function StrategyLab({ interval, backtests, positions, paperAccounts, configured, adminConfigured }: Props) {
+  const router = useRouter()
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
+  const [selectedId, setSelectedId] = useState(STRATEGIES[0].id)
+  const [tab, setTab] = useState<"backtest" | "paper">("backtest")
+
+  const accounts = useMemo(() => STRATEGIES.map((spec) => ({
+    spec,
+    row: backtests.find((row) => row.strategy_id === spec.id),
+  })), [backtests])
+
+  const totalPnl = (row: StrategyBacktestRow | undefined) =>
+    (row?.summary.net_pnl ?? 0) + (row?.summary.open_unrealized_pnl ?? 0)
+  const eligible = (row: StrategyBacktestRow | undefined) =>
+    Boolean(row?.summary.rank_eligible && !invalidBacktestReason(row))
+  const ranked = useMemo(() => [...accounts].sort((a, b) => {
+    const aEligible = eligible(a.row)
+    const bEligible = eligible(b.row)
+    if (aEligible !== bEligible) return aEligible ? -1 : 1
+    if (aEligible && bEligible) return totalPnl(b.row) - totalPnl(a.row)
+    return a.spec.account - b.spec.account
+  }), [accounts])
+
+  const leader = ranked.find((account) => eligible(account.row) && totalPnl(account.row) > 0)
+  const selected = accounts.find((account) => account.spec.id === selectedId) ?? accounts[0]
+  const sortedRuns = backtests.map((row) => row.run_at).sort()
+  const latestRun = sortedRuns[sortedRuns.length - 1]
+  const analysisErrors = Math.max(0, ...backtests.map((row) => row.analysis_errors ?? 0))
+  const excludedFuture = Math.max(0, ...backtests.map((row) => row.excluded_future_candles ?? 0))
+  const invalidQuality = backtests.filter((row) => invalidBacktestReason(row) === "invalid candle quality").length
+  const openPaper = positions.filter((position) => position.status === "open").length
+  const pendingPaper = positions.filter((position) => position.status === "pending").length
+  const expiredPaper = positions.filter((position) => position.status === "expired").length
+  const paperSummaries = STRATEGIES.map((spec) => {
+    const account = paperAccounts.find((row) => row.strategy_id === spec.id)
+    const openPnl = positions
+      .filter((position) => position.strategy_id === spec.id && position.status === "open")
+      .reduce((sum, position) => sum + unrealizedPaperPnl(position), 0)
+    return { spec, account, openPnl }
+  })
+
+  async function runBacktest() {
+    if (busy) return
+    setBusy(true)
+    setFeedback(null)
+    try {
+      const response = await fetchWithStrategyAdmin("/api/backtest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interval }),
+      })
+      const result = await response.json().catch(() => null)
+      if (!response.ok || !result?.ok) {
+        setFeedback({ error: true, message: result?.error ?? `Backtest failed (HTTP ${response.status})` })
+      } else if (result.excludedFuture > 0 || (result.analysisErrors ?? 0) > 0) {
+        // The runner fails closed before persistence for these conditions. Keep
+        // this branch for older/ incompatible runners, but never claim a save.
+        setFeedback({ error: true, message: `Backtest was not accepted (${result.excludedFuture ?? 0} future rows, ${result.analysisErrors ?? 0} analysis errors). No new result should be treated as saved; correct the data and rerun.` })
+      } else {
+        setFeedback({ error: false, message: `✓ ${result.accounts} accounts · ${result.closedTrades} closed trades · ${result.seconds}s · ${result.excludedIncomplete ?? 0} forming row(s) excluded` })
+      }
+    } catch (cause) {
+      setFeedback({
+        error: !(cause instanceof AdminKeyCancelledError),
+        message: cause instanceof AdminKeyCancelledError ? cause.message : String(cause),
+      })
+    } finally {
+      setBusy(false)
+      router.refresh()
+    }
+  }
+
+  return (
+    <section className="strategy-lab" id="strategy-lab" aria-labelledby="strategy-lab-title">
+      <div className="strategy-lab-head">
+        <div>
+          <span className="strategy-kicker">09 VIRTUAL ACCOUNTS // RULE LAB</span>
+          <h2 id="strategy-lab-title">Which rules actually make money?</h2>
+          <p>Same candles, same 2R exit model, different entry filters. Backtests and ongoing paper positions are kept separate.</p>
+        </div>
+        <button type="button" className="backtest-button" onClick={runBacktest} disabled={busy || !configured || !adminConfigured}>
+          {busy ? "Testing 9 accounts…" : "Run 9-account backtest"}
+        </button>
+      </div>
+
+      <div className="backtest-assumptions">
+        <span>${STARTING_EQUITY.toLocaleString()} start</span><span>{RISK_PCT * 100}% equity risk</span><span>{STOP_ATRS}× ATR stop</span><span>{TARGET_R}R target</span><span>next-open entry</span><span>{SLIPPAGE_PCT * 100}% slippage / fill</span><span>stop-first ambiguity</span><span>rank: total P&amp;L · 5+ closed</span><span>drawdown includes open</span>
+      </div>
+
+      {feedback ? <div className={`backtest-feedback ${feedback.error ? "error" : "ok"}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</div> : null}
+      {!configured ? <div className="strategy-empty">Configure Supabase to run and store virtual strategy results.</div> : null}
+      {configured && !adminConfigured ? <div className="strategy-empty">Set STRATEGY_ADMIN_KEY on the website and Python service to enable manual backtests.</div> : null}
+      {analysisErrors > 0 ? <div className="backtest-feedback error" role="alert">{analysisErrors} analysis prefixes failed. Affected legacy accounts are excluded from ranking; new runs with analysis errors are not saved.</div> : null}
+      {excludedFuture > 0 ? <div className="backtest-feedback error" role="alert">Legacy result rejected: {excludedFuture} future-dated candle(s) were reported. It is excluded from ranking; new runs fail before persistence until the feed and cache are corrected.</div> : null}
+      {invalidQuality > 0 ? <div className="backtest-feedback error" role="alert">{invalidQuality} legacy account(s) have invalid, duplicate, future, or truncated candle quality and are excluded from ranking.</div> : null}
+
+      {latestRun ? (
+        <div className="backtest-meta">
+          <span>Run {dateTime(latestRun)} UTC</span>
+          <span>{backtests[0]?.candle_count ?? 0} candles · {interval.toUpperCase()}</span>
+          <span>{dateTime(backtests[0]?.first_candle)} → {dateTime(backtests[0]?.last_candle)}</span>
+        </div>
+      ) : null}
+
+      <div className="leader-banner" data-empty={!leader}>
+        {leader ? (
+          <><strong>Hypothetical backtest leader: A{String(leader.spec.account).padStart(2, "0")} · {leader.spec.name}</strong><span>{money(totalPnl(leader.row))} total · {money(leader.row?.summary.net_pnl)} realized + {money(leader.row?.summary.open_unrealized_pnl)} open · {leader.row?.summary.closed_trades} closed</span></>
+        ) : (
+          <><strong>No eligible profitable backtest leader yet</strong><span>An account needs at least {MIN_RANK_TRADES} closed trades, positive total P&amp;L and no analysis errors. Zero-trade and tiny-sample accounts are not crowned.</span></>
+        )}
+      </div>
+
+      <div className="strategy-grid">
+        {ranked.map(({ spec, row }, index) => {
+          const summary = row?.summary
+          const isEligible = eligible(row)
+          const invalidReason = invalidBacktestReason(row)
+          return (
+            <article key={spec.id} className={`strategy-card ${selectedId === spec.id ? "is-selected" : ""} ${leader?.spec.id === spec.id ? "is-leader" : ""}`}>
+              <div className="strategy-card-head">
+                <span className="account-badge">A{String(spec.account).padStart(2, "0")}</span>
+                {isEligible ? <span className="rank-badge">#{index + 1}</span> : <span className="sample-badge">{invalidReason ? "INVALID / ERROR" : `SAMPLE < ${MIN_RANK_TRADES}`}</span>}
+              </div>
+              <h3>{spec.name}{spec.id === DEFAULT_STRATEGY_ID ? <span className="default-badge">PLAN RULE</span> : null}</h3>
+              <p>{spec.description}</p>
+              <div className="strategy-metrics">
+                <div><span>Realized P&amp;L</span><strong className={(summary?.net_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.net_pnl) : "—"}</strong></div>
+                <div><span>Open P&amp;L</span><strong className={(summary?.open_unrealized_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.open_unrealized_pnl) : "—"}</strong></div>
+                <div><span>Total P&amp;L</span><strong className={totalPnl(row) >= 0 ? "positive" : "negative"}>{row ? money(totalPnl(row)) : "—"}</strong></div>
+                <div><span>Total return</span><strong>{row ? `${number(summary?.total_return_pct ?? summary?.return_pct)}%` : "—"}</strong></div>
+                <div><span>Closed / open</span><strong>{row ? `${summary?.closed_trades} / ${summary?.open_trades}` : "—"}</strong></div>
+                <div><span>Win rate</span><strong>{row ? `${number(summary?.win_rate)}%` : "—"}</strong></div>
+                <div><span>Profit factor</span><strong>{row ? <ProfitFactor row={row} /> : "—"}</strong></div>
+                <div title={summary?.drawdown_basis ?? "Includes open mark-to-market P&L"}><span>Max DD · incl. open</span><strong>{row ? `${number(summary?.max_drawdown_pct)}%` : "—"}</strong></div>
+              </div>
+              <button type="button" className="strategy-card-select" disabled={!row} onClick={() => { setSelectedId(spec.id); setTab("backtest") }}>
+                {row ? "View backtest positions" : "Not backtested yet"}
+              </button>
+            </article>
+          )
+        })}
+      </div>
+
+      <div className="strategy-history">
+        <div className="strategy-tabs" role="tablist" aria-label="Position history">
+          <button type="button" role="tab" aria-selected={tab === "backtest"} className={tab === "backtest" ? "active" : ""} onClick={() => setTab("backtest")}>Backtest positions</button>
+          <button type="button" role="tab" aria-selected={tab === "paper"} className={tab === "paper" ? "active" : ""} onClick={() => setTab("paper")}>Ongoing paper journal <span>{positions.length}</span></button>
+        </div>
+
+        {tab === "backtest" ? (
+          <div role="tabpanel">
+            <div className="history-head"><div><strong>A{String(selected.spec.account).padStart(2, "0")} · {selected.spec.name}</strong><span>Hypothetical positions from the cached walk-forward backtest</span></div><span>{selected.row?.trades.length ?? 0} trades</span></div>
+            {selected.row?.trades.length ? <BacktestTradeRows trades={selected.row.trades} /> : <div className="strategy-empty">No activated positions for this account in the cached range. Run a backtest, or choose another account; zero trades is a result, not fabricated history.</div>}
+          </div>
+        ) : (
+          <div role="tabpanel">
+            <div className="history-head"><div><strong>Ongoing virtual paper journal</strong><span>Scan-sampled setups; pending rows activate only on the immediate next candle</span></div><span>{openPaper} open · {pendingPaper} pending · {expiredPaper} expired</span></div>
+            <div className="paper-account-grid" aria-label="Persistent paper account equity">
+              {paperSummaries.map(({ spec, account, openPnl }) => {
+                const realized = account ? account.realized_equity - STARTING_EQUITY : null
+                return (
+                  <div className="paper-account-card" key={spec.id}>
+                    <span>A{String(spec.account).padStart(2, "0")} · {spec.name}</span>
+                    <strong className={(realized ?? 0) >= 0 ? "positive" : "negative"}>{account ? money(realized) : "—"} realized</strong>
+                    <small>{account ? `${money(openPnl)} open · ${account.closed_trades} closed` : "No persistent account state yet"}</small>
+                  </div>
+                )
+              })}
+            </div>
+            {positions.length ? <PaperPositionRows positions={positions} /> : <div className="strategy-empty">No ongoing paper positions yet. They will appear here after new scans; older overwritten signal rows are not presented as executed history.</div>}
+          </div>
+        )}
+      </div>
+
+      <p className="strategy-disclaimer">Virtual paper accounts only. No brokerage orders are placed. Backtests are hypothetical, include the assumptions above, and do not predict future returns. Rankings use total hypothetical P&amp;L (realized + open), require five closed trades and no analysis errors. The ongoing journal is scan-sampled, not tick-continuous; persistent realized equity and open mark-to-market P&amp;L remain separate.</p>
+    </section>
+  )
+}

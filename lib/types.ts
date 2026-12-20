@@ -12,6 +12,7 @@ export interface CandleRow {
   close: number
   volume: number
   source?: string
+  provider?: string
   fetched_at?: string
 }
 
@@ -32,6 +33,7 @@ export interface BosRow {
   event: "BOS" | "CHOCH"
   direction: "bullish" | "bearish"
   level: number | null
+  origin_time?: string | null
 }
 
 export interface OrderBlockRow {
@@ -66,6 +68,7 @@ export interface LiquidityRow {
   direction: "high" | "low"
   level: number
   swept: boolean
+  origin_time?: string | null
 }
 
 export interface WaveRow {
@@ -88,6 +91,173 @@ export interface SignalRow {
   direction: "bullish" | "bearish" | null
   message: string
   confluence: { scan?: boolean; sweep?: boolean; signal?: boolean } | null
+  event_id?: string | null
+  event_time?: string | null
+  /** Explicit directional agreement; presence flags alone are not agreement. */
+  agreement?: boolean | null
+}
+
+export interface StrategySpec {
+  id: string
+  account: number
+  name: string
+  description: string
+  min_confluence: number
+  momentum: boolean
+  ema: boolean
+  rsi: boolean
+  pullback: boolean
+}
+
+export interface StrategySetup {
+  strategy_id: string
+  strategy_name: string
+  account: number
+  valid: boolean
+  reason: string
+  direction: "bullish" | "bearish" | null
+  signal_time: string | null
+  setup_key: string
+  signal_fingerprint: string
+  confluence: { scan?: boolean; sweep?: boolean; signal?: boolean }
+  confluence_score: number
+  momentum: string
+  rsi: number | null
+  ema20: number | null
+  ema50: number | null
+  atr: number | null
+  entry_reference: number | null
+  stop_atrs: number
+  target_r: number
+  rules?: StrategySpec
+}
+
+export interface BacktestTrade {
+  strategy_id: string
+  strategy_name: string
+  setup_key: string
+  signal_fingerprint: string
+  signal_time: string | null
+  direction: "bullish" | "bearish"
+  status: "open" | "closed"
+  confluence: { scan?: boolean; sweep?: boolean; signal?: boolean }
+  confluence_score: number
+  momentum: string
+  rsi: number | null
+  atr: number
+  stop_atrs: number
+  target_r: number
+  entry_time: string | null
+  entry_price: number
+  stop_price: number
+  target_price: number
+  quantity: number
+  equity_before: number
+  risk_amount: number
+  last_evaluated_time: string | null
+  mark_price: number | null
+  unrealized_pnl: number
+  unrealized_r: number
+  exit_time: string | null
+  exit_price: number | null
+  exit_reason: string | null
+  pnl: number | null
+  pnl_r: number | null
+}
+
+export interface BacktestSummary {
+  starting_equity: number
+  realized_equity: number
+  final_equity: number
+  net_pnl: number
+  return_pct: number
+  open_unrealized_pnl: number
+  total_pnl: number
+  total_return_pct: number
+  closed_trades: number
+  open_trades: number
+  wins: number
+  losses: number
+  breakeven: number
+  unactivated_setups?: number
+  win_rate: number
+  gross_profit: number
+  gross_loss: number
+  profit_factor: number | null
+  expectancy_r: number
+  max_drawdown_pct: number
+  drawdown_basis?: string
+  rank_eligible: boolean
+}
+
+export interface StrategyBacktestRow {
+  id?: number
+  run_id?: string
+  symbol: string
+  interval: string
+  source?: string
+  provider?: string
+  strategy_id: string
+  strategy_name: string
+  account?: number
+  rules: StrategySpec
+  summary: BacktestSummary
+  trades: BacktestTrade[]
+  assumptions: Record<string, unknown>
+  run_at: string
+  candle_count: number
+  first_candle: string | null
+  last_candle: string | null
+  evaluated_prefixes?: number
+  analysis_errors?: number
+  excluded_future_candles?: number
+  excluded_incomplete_candles?: number
+  error?: string | null
+}
+
+export interface PaperPositionRow {
+  id?: number
+  symbol: string
+  interval: string
+  source?: string
+  strategy_id: string
+  strategy_name: string
+  setup_key: string
+  signal_fingerprint: string
+  signal_time: string
+  direction: "bullish" | "bearish"
+  status: "pending" | "open" | "closed" | "expired"
+  confluence: { scan?: boolean; sweep?: boolean; signal?: boolean }
+  rules: StrategySpec | Record<string, unknown>
+  atr: number
+  stop_atrs: number
+  target_r: number
+  entry_time: string | null
+  entry_price: number | null
+  stop_price: number | null
+  target_price: number | null
+  quantity: number | null
+  equity_before: number | null
+  risk_amount: number | null
+  last_evaluated_time: string | null
+  mark_price: number | null
+  exit_time: string | null
+  exit_price: number | null
+  exit_reason: string | null
+  pnl: number | null
+  pnl_r: number | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface PaperAccountRow {
+  symbol: string
+  interval: string
+  source?: string
+  strategy_id: string
+  realized_equity: number
+  closed_trades: number
+  updated_at: string
 }
 
 export interface ScanRunRow {
@@ -105,6 +275,9 @@ export interface ScanRunRow {
   wave_direction: string | null
   exhaustion: { exhausted: boolean; reason: string; trend?: string } | null
   latest_close: number | null
+  strategy_setups: StrategySetup[] | null
+  data_quality?: Record<string, unknown> | null
+  operation_run_id?: string | null
 }
 
 export interface PreviousHighLowRow {
@@ -132,6 +305,9 @@ export interface DashboardData {
   signals: SignalRow[]
   previousHighLow: PreviousHighLowRow[]
   scan: ScanRunRow | null
+  backtests: StrategyBacktestRow[]
+  paperPositions: PaperPositionRow[]
+  paperAccounts: PaperAccountRow[]
   /** latest rows of each table, most recent first (the chart wants asc) */
   error: string | null
 }

@@ -1,165 +1,156 @@
-# XAU/USD Smart Money Concepts Scanner — cloud-native
+# XAU/USD Smart Money Concepts Scanner
 
-Runs the **XAU/USD Smart Money Concepts (SMC)** scanner and chart viewer in the
-cloud: **Next.js on Vercel** (dashboard) + **Supabase** (PostgreSQL cache + signal
-log) + a **Python SMC service** (Vercel serverless, `smartmoneyconcepts`).
+Cloud-native dashboard and analysis service for gold market structure. The
+repository contains a Next.js dashboard, a compute-only Python service, and
+Supabase migrations. It does not place brokerage orders or represent real-money
+positions.
 
-No local device is required 24/7 — a Vercel Cron Job fetches 1H and 4H candles,
-runs the market-structure analysis, and writes the results to Supabase every
-~hour. The dashboard reads the cached state, so it loads instantly for the bot
-and the browser without burning API credits.
+## Consolidated architecture
 
-## Architecture
-
-```
-                 ┌──────────────────────────────────────────────┐
-                 │  Vercel (Next.js)  xauusd-analysis-website  │
-                 │                                              │
-  Vercel cron ──▶ │  /api/cron/scan-xauusd                      │
-  (hourly)       │      │                                     │
-                 │      │ HTTP POST /api/analyze              │
-                 │      ▼                                     │
-                 │  ┌────────────────────────────┐            │
-                 │  │ Python service              │            │
-                 │  │ (smartmoneyconcepts)        │            │
-                 │  │ swings → BOS/CHOCH → OB/FVG│            │
-                 │  │ → liquidity → waves →       │            │
-                 │  │   confluence signals        │            │
-                 │  └────────────────────────────┘            │
-                 │      │ shared Supabase client (service role)│
-                 │      ▼                                     │
-                 │  Supabase ── candles · swings · BOS/CHOCH · │
-                 │  order_blocks · fvgs · liquidity_zones ·   │
-                 │  previous_high_low · wave_swings ·         │
-                 │  signals · scan_runs · cache_meta          │
-                 │                                             │
-                 │  Dashboard (server components) ◀────────────┤
-                 │  lightweight-charts                          │
-                 └──────────────────────────────────────────────┘
+```text
+Vercel schedule / manual scan
+        │
+        ▼
+Next.js server route ──HTTP POST──▶ Python /api/analyze
+        │                              │
+        │                              ├─ GC=F / futures (yfinance)
+        │                              └─ XAU/USD / spot (Twelve Data)
+        ▼
+Supabase: separate symbol + interval + source snapshots
+        │
+        ▼
+Server-rendered dashboard, PO3 panel, Strategy Lab, current quotes
 ```
 
-- **Dashboard** — server-rendered `app/page.tsx`, institutional dark-mode (`#0b0e14`
-  obsidian, slate `#1e293b` borders, JetBrains Mono / Fira Code), four panels:
-  **HMS** (top-left): candlesticks + translucent order-block/FVG zones + dashed
-  BOS/CHoCH level lines with labels + floating glassmorphic MICROSTRUCTURE HUD
-  (Flow / Struct / Wave / Liquid / Diverg + RSI).
-  **Liquidity Contour Map** (top-right): glowing full-width amber/blue bands over
-  swing-level clusters (stronger when unmitigated), PDH/PDL/EQH/EQL dashed lines,
-  swept-level `SWEPT` markers.
-  **Market Waves Pro** (bottom-left): dual-EMA 20/50 cyan→purple gradient ribbon,
-  momentum-swing markers, exhaustion flags, floating WAVES glass badge
-  (state / momentum / RSI / EMA slope / exhaustion risk).
-  **Signal Engine // 3-way confluence** (bottom-right): `[STRUCT]` `[LIQ]` `[WAVES]`
-  status lights + terminal log streaming SCAN/SWEEP/SIGNAL rows with neon ALERT
-  rows (glowing border) + browser toast on 3/3 agreement.
-  The header shows a live spot ticker, feed badge (`GC=F Volume` / `TwelveData`),
-  timeframe toggle (1H/4H), a manual Run Scan trigger and a full-width
-  **Risk · ATR(14)** strip — entry (last close), stop (1.5 × ATR) and
-  TP1/TP2/TP3 in risk multiples (1× / 2× / 3×), composited from the latest
-  confluence verdict and current bias. Reference levels for manual sizing — not an order.
-- **Cron** — `app/api/cron/scan-xauusd/route.ts` (Vercel Cron, hourly) calls the
-  Python service over HTTP and persists every interval's snapshot into Supabase.
-- **Python service** — zero-config Vercel Python function (`service/api/analyze.py`,
-  project root directory `service/`, framework auto-detected, no Flask/Next.js
-  preset). Compute-only — it never writes to the database.
-  **Repo note:** the service is meant to live in a standalone repo
-  (`somalireading-hue/xauusd-analysis-service`). The standalone repo exists, but
-  the integration currently has no write access to it, so the service currently
-  lives in this repo's `service/` directory (Vercel Services pattern: one repo,
-  two projects). To move it: grant the integration write access to the new repo,
-  then push the `service/` directory contents to it and re-point the service
-  project.
+- **Spot dashboard and Power of 3:** verified `XAU/USD` / `spot` candles, causal
+  session analysis, chart markers, timezone controls, and responsive labels.
+- **Futures Strategy Lab:** `GC=F` / `futures` candles, nine virtual strategy
+  accounts, authorized cached backtests, and the paper journal. Futures
+  authorization never comes from a spot snapshot.
+- **Current quotes:** independent current-only `XAU/USD` and `GC=F` cards. A
+  cached candle close is never presented as a live quote.
+- **Research audit:** causal backtest, walk-forward, feed-alignment, and
+  reproducibility tools remain separate from the operational scanner. See
+  [`docs/QUANT_AUDIT.md`](docs/QUANT_AUDIT.md); no research candidate is promoted
+  by this integration.
+
+The Python service is deployed as its own Vercel project with root directory
+`service/` (the Vercel Services pattern). It computes over HTTP and never writes
+to Supabase. Next.js server routes perform validated persistence.
+
+## Dashboard behavior
+
+- Four market-structure panes: HMS, Liquidity Contour Map, Market Waves Pro, and
+  Signal Engine. PO3 has its own 1H analysis and session table.
+- Signal rows show full UTC bar-open and scan timestamps. Distinct SCAN, SWEEP,
+  and SIGNAL events on the same bar remain visible; exact visual duplicates are
+  removed and labels are collapsed only when they would overlap.
+- Feed badges require the stored symbol, source, and successful scan status to
+  agree. Unknown or mixed identities are shown as unverified.
+- The ATR strip is volatility-only unless the futures strategy plan is explicitly
+  valid. Spot/PO3 data cannot authorize a futures entry, stop, or target.
+- The header includes a 15-minute Vercel schedule configuration in `vercel.json`;
+  database claims and candle-phase checks prevent duplicate writes. Manual scans
+  use the same authorized server-side path.
+
+## Market and API contract
+
+`POST /api/analyze` accepts `1h`, `4h`, `1d`, and `1wk` intervals. The operational
+calls always send both `symbol` and `source`:
+
+| Symbol | Source | Use |
+|---|---|---|
+| `GC=F` | `futures` | Futures analysis and strategy snapshots |
+| `XAU/USD` | `spot` | Verified spot analysis and PO3 dashboard |
+| `GC=F` | `cache` | Admin-authorized cached futures backtest only |
+
+Explicit spot requests never fall back to futures. Explicit futures requests
+never fall back to spot. A legacy request that omits both identity fields retains
+the original futures default and may return a verified spot fallback with its
+actual symbol/source; scanners reject that response because they requested an
+explicit futures identity. Cached backtests require `backtest: true`, an admin
+key, and futures-labeled candles. The service never persists anything.
+
+`GET /api/quotes` returns exactly two current-price records with provider and
+check timestamps. Provider failure is reported per instrument; no historical
+series or substitute price is returned.
+
+## Strategy lab and paper history
+
+The Strategy Lab compares nine virtual accounts on the same cached futures
+window. Walk-forward setups use only the prefix available at each signal close
+and enter at the next candle open. Forming, future, invalid, duplicate, and
+analysis-error inputs are rejected or disclosed before persistence.
+
+Actionable plans require a latest successful `GC=F` / `futures` scan, matching
+futures candles and cache metadata, nine matching setup identities, and a
+consistent closed-candle window. Backtests revalidate that evidence before and
+after claiming and before saving. Backtest positions are append-only hypothetical
+runs; the ongoing paper journal records pending → open → closed transitions.
+Neither is a brokerage execution history.
+
+## Database migrations
+
+Apply the migrations in filename order through Supabase:
+
+- `20261218000001_init.sql` through `20261218000002_scan_runs_indicator_columns.sql`
+  establish the original cache and indicator metadata.
+- `20261218000003_strategy_lab.sql` through `20261218000011_scan_phase_and_cache_cleanup.sql`
+  add strategy, paper-journal, atomic operation, reconciliation, and cadence
+  protections.
+- `20261218000012_explicit_source_identity.sql` removes implicit source defaults
+  so a legacy writer cannot silently label `GC=F` as spot (or vice versa).
+  Existing rows are not rewritten; consolidated writers send identities explicitly.
+- `20261218000013_spot_scan_atomic.sql` adds the service-role-only
+  `save_spot_scan` RPC. It requires an active `XAU/USD` claim and `source=spot`,
+  validates unique closed candles, and writes the complete spot snapshot in one
+  transaction. It does not create synthetic strategy setups or paper positions.
+
+The original init migration is unchanged, so already-applied migration history
+is not rewritten. Applying migrations and running a live scan are separate,
+authorization-requiring runtime steps.
 
 ## Environment
 
-| Variable | Where | Notes |
+| Variable | Location | Purpose |
 |---|---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | dashboard | public Supabase URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | dashboard | public, RLS read-only anon key |
-| `SUPABASE_URL` | dashboard | server-side cron writer |
-| `SUPABASE_SERVICE_ROLE_KEY` | dashboard | **sensitive** — cron writer, never exposed to the browser |
-| `CRON_SECRET` | dashboard | **sensitive** — Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` |
-| `PYTHON_SERVICE_URL` | dashboard | base URL of the Python service — **set after the service deploys** |
-| `TWELVE_DATA_API_KEY` | service (optional) | spot XAU/USD candles; without it the service returns futures-only data |
+| `NEXT_PUBLIC_SUPABASE_URL` | dashboard | Public Supabase URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | dashboard | Read-only anon key |
+| `SUPABASE_URL` | dashboard server | Server-side writer connection |
+| `SUPABASE_SERVICE_ROLE_KEY` | dashboard server | Sensitive service-role key; never browser-exposed |
+| `CRON_SECRET` | dashboard server | Schedule authentication |
+| `STRATEGY_ADMIN_KEY` | dashboard + Python service | Dedicated manual scan/backtest credential |
+| `PYTHON_SERVICE_URL` | dashboard server | Python service base URL |
+| `PYTHON_SERVICE_URL_PREVIEW` | dashboard preview only | Optional preview service override |
+| `SERVICE_BYPASS_SECRET` | dashboard server, optional | Vercel service-to-service protection bypass |
+| `TWELVE_DATA_API_KEY` | Python service, optional | Spot candles and current spot quotes; requests consume provider credits |
 
-## Deploy runbook
-
-The repo is the source of truth for both projects; pushes to the branch trigger
-auto-deployments (preview). The production deployment is triggered explicitly
-(production target from the branch) since the branch is not `main`.
-
-1. `npm run build` and `pytest service/tests -q` (or let Vercel build).
-2. Push the branch to GitHub — this creates preview deployments on both projects.
-3. Trigger production deployments of the dashboard and the Python service from
-   the branch (production target, then verify both are `READY`/`PROMOTED`).
-4. Verify the service — `GET /api/analyze` on the service URL (should return
-   `{"ok":true,...}`).
-5. Set `PYTHON_SERVICE_URL` = the service production URL on the dashboard project
-   (once set, rebuild the dashboard so it's baked in).
-6. Trigger a manual scan:
-   `curl -X GET https://<dashboard>/api/cron/scan-xauusd -H "Authorization: Bearer $CRON_SECRET"`
-   — or let the (daily) Vercel Cron do it.
-7. Open the dashboard — it reads the Supabase cache.
-
-## Development
+## Development and verification
 
 ```bash
-npm install
-npm run dev        # dashboard (needs SUPABASE_URL + anon key in .env.local)
-npm run build      # production build
-pytest service/tests -q   # Python service tests
+npm ci
+npm run typecheck
+npm test
+npm run build
+
+python -m venv .venv
+.venv/bin/pip install -r service/requirements.txt pytest
+.venv/bin/python -m pytest service/tests -q
 ```
 
-Dashboard renders a clear "Supabase is not configured" banner when the
-environment variables are missing — it never crashes.
+The JavaScript suite covers PO3, chart labels, feed identity, current quotes,
+scanner validation, atomic persistence mocks, strategy authorization, paper
+journal behavior, and backtest reconciliation. The Python suite covers feed
+parsing, closed-candle quality, API boundaries, current quotes, causal research,
+walk-forward analysis, and operational strategy backtests.
 
-## Data model (Supabase)
+## Limitations
 
-`supabase/migrations/20261218000001_init.sql` — candles, swings, BOS/CHOCH,
-order_blocks, fvgs, liquidity_zones, previous_high_low, wave_swings, signals,
-scan_runs, cache_meta (+ indexes, RLS read-only for `anon`, service-role-only
-writes). Migration `20261218000002_scan_runs_indicator_columns.sql` adds the
-momentum/wave_direction/exhaustion/latest_close columns to `scan_runs`.
-
-## What the dashboard shows (the 4 indicators)
-
-| Panel | Source | What it renders |
-|---|---|---|
-| **HMS** Holographic Microstructure | swings + BOS/CHOCH + OB + FVG | candles with structure markers, order-block/FVG price lines, floating summary (Flow / Struct / Wave / Liquid / Diverg) |
-| **Liq Contour Map** | liquidity zones + swing-high/low clusters | PDH/PDL/EQH-EQL price lines, liquidity-zone lines (swept vs unswept), sweep markers |
-| **Market Waves Pro** | wave_swings + RSI + momentum | wave-swing markers (exhaustion flagged), Wave / Momentum / RSI / Exhaustion status card |
-| **Signal Engine / Confluence Log** | signals table | SCAN / SWEEP / SIGNAL events with a **3-way confluence badge** when microstructure + liquidity + waves all agree |
-
-## Honest status / limitations
-
-- **Verified here**: production build (Next.js), the service engine (pytest, 6/6
-  against synthetic OHLCV), dashboard render (HTTP 200, all four panels, graceful
-  no-config state), Vercel projects created (dashboard + Python service, production
-  deployments READY), Supabase schema applied (+ column migration), env vars
-  provisioned.
-- **Deployed** (2026-12-18, branch `arena/9da3eca3-xauusd-analysis-website`):
-  - dashboard `xauusd-analysis-website` (Next.js, production) —
-    https://xauusd-analysis-website-somalireading-2111.vercel.app
-    (cron `0 0 * * *` registered, `PYTHON_SERVICE_URL` = the service production URL)
-  - service `xauusd-smc-service` (Python, production, root `service/`) —
-    https://xauusd-smc-service-somalireading-2111.vercel.app
-    (`POST /api/analyze`, `maxDuration: 60`, `memory: 1024`)
-- **Needs the user / the live cron to fully verify**: the first scheduled scan
-  (the cron runs once per day at 00:00 UTC; the route has a 30-minute re-fetch
-  guard, so overlapping runs are cheap no-ops) and the service fetching live yfinance candles (outbound from Vercel —
-  the sandbox has none). Trigger one immediately with:
-  `curl -X GET https://xauusd-analysis-website-somalireading-2111.vercel.app/api/cron/scan-xauusd -H "Authorization: Bearer $CRON_SECRET"`
-  — then confirm rows in Supabase (`scan_runs`, `candles`, `signals`) and that the
-  dashboard shows all four panels.
-- **Not deployable from the sandbox**: pushing the service to the standalone
-  repo `somalireading-hue/xauusd-analysis-service` is blocked by the integration
-  (403, see the repo-layout note above). Service currently lives in this repo's
-  `service/` directory.
-- The HMS summary metrics (Flow / Struct / Liquid / Diverg) are transparent
-  heuristics over the cached rows — they are honest read-outs, not
-  predictions.
-- The blueprint's exact hybrid pattern (`/api/analyze.py` inside the Next.js
-  project) is **not supported by Vercel** (framework preset takes precedence;
-  see Vercel docs "Python Functions in the /api Directory") — this repo uses
-  the documented Services pattern instead: one repo, two Vercel projects, one
-  service project with `root_directory: service`.
+- Mocked provider and database tests are not proof of live-market behavior or an
+  authenticated Preview runtime.
+- The research audit's no-promotion decision remains in force; operational SMC
+  output is not represented as causally validated trading advice.
+- A 15-minute schedule is scan-sampled, not tick-continuous. Missed closes are
+  not reconstructed as executed fills.
+- No production deployment, migration application, cache cleanup, or original
+  PR closure is performed by the integration branch itself.

@@ -22,8 +22,8 @@ export default function SpotTicker({
 
   if (latest == null) {
     return (
-      <div className="spot-ticker" aria-label="spot price">
-        <span className="spot-label">XAU/USD</span>
+      <div className="spot-ticker" aria-label="XAU/USD chart candle price">
+        <span className="spot-label">XAU/USD · CHART</span>
         <span className="spot-price">— —</span>
       </div>
     )
@@ -34,8 +34,8 @@ export default function SpotTicker({
   const up = delta >= 0
 
   return (
-    <div className="spot-ticker" data-dir={up ? "up" : "down"} data-flash={flash ?? ""} aria-label="spot price">
-      <span className="spot-label">XAU/USD</span>
+    <div className="spot-ticker" data-dir={up ? "up" : "down"} data-flash={flash ?? ""} aria-label="XAU/USD chart candle price">
+      <span className="spot-label">XAU/USD · CHART</span>
       <span className="spot-price">${latest.toFixed(2)}</span>
       <span className={`spot-delta ${up ? "up" : "down"}`}>
         {up ? "▲" : "▼"} {Math.abs(delta).toFixed(2)} ({Math.abs(pct).toFixed(2)}%)

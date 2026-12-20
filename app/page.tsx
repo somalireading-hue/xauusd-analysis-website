@@ -21,15 +21,23 @@ import {
   ConfluenceTable,
   MicrostructurePanel,
   RiskMap,
+  FuturesFeedBadge,
 } from "@/app/components/panels"
 import SpotTicker from "@/app/components/SpotTicker"
+import CurrentQuotes from "@/app/components/CurrentQuotes"
 import SignalLog from "@/app/components/SignalLog"
+import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
-import { getDashboardData } from "@/lib/fetch"
+import PowerOf3Panel from "@/app/components/PowerOf3Panel"
+import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
+import { getCurrentQuotes } from "@/lib/quotes"
+import { feedLabel } from "@/lib/feed"
+import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
+import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
 import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
@@ -42,6 +50,64 @@ function toChartCandle(c: DashboardData["candles"][number]): ChartCandle {
 
 function latestChartTime(candles: ChartCandle[]): number {
   return candles.length ? candles[candles.length - 1].time : 0
+}
+
+function validChartCandles(data: DashboardData): ChartCandle[] {
+  return data.candles
+    .filter((c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close))
+    .map(toChartCandle)
+    .filter((c) => c.time > 0)
+    .sort((a, b) => a.time - b.time)
+}
+
+interface PageSearchParams {
+  interval?: string
+  po3tz?: string
+  po3open?: string
+  po3entry?: string
+  po3bias?: string
+  po3acc?: string
+}
+
+function boundedInteger(value: string | undefined, fallback: number, min: number, max: number) {
+  if (value == null || value === "") return { value: fallback, valid: true }
+  const parsed = Number(value)
+  const valid = Number.isInteger(parsed) && parsed >= min && parsed <= max
+  return { value: valid ? parsed : fallback, valid }
+}
+
+function parsePo3Settings(params: PageSearchParams): { options: PowerOf3Options; error: string | null } {
+  const errors: string[] = []
+  const requestedZone = params.po3tz ?? "UTC"
+  const zoneValid = (PO3_TIMEZONES as readonly string[]).includes(requestedZone)
+  if (!zoneValid) errors.push("unknown timezone")
+  const open = boundedInteger(params.po3open, 0, 0, 23)
+  const entry = boundedInteger(params.po3entry, 10, 0, 23)
+  const bias = boundedInteger(params.po3bias, 3, 1, 8)
+  const accumulation = boundedInteger(params.po3acc, 4, 3, 10)
+  if (!open.valid) errors.push("session open must be a whole hour from 0–23")
+  if (!entry.valid) errors.push("entry must be a whole hour from 0–23")
+  if (!bias.valid) errors.push("bias candles must be 1–8")
+  if (!accumulation.valid) errors.push("accumulation candles must be 3–10")
+
+  let sessionOpenHour = open.value
+  let entryHour = entry.value
+  if (entryHour <= sessionOpenHour) {
+    errors.push("entry hour must be after session open")
+    sessionOpenHour = 0
+    entryHour = 10
+  }
+
+  return {
+    options: {
+      timeZone: zoneValid ? requestedZone : "UTC",
+      sessionOpenHour,
+      entryHour,
+      biasBars: bias.value,
+      accumulationBars: accumulation.value,
+    },
+    error: errors.length ? errors.join("; ") : null,
+  }
 }
 
 /* ================================================================== */
@@ -327,23 +393,6 @@ function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
   ]
 }
 
-function signalsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
-  const markers: ChartMarker[] = []
-  const seen = new Set<number>()
-  // BULL pills on swing lows, BEAR pills on swing highs
-  for (const s of data.swings.slice(0, 8)) {
-    const t = toSeconds(s.time)
-    if (!t || t > lastTime || seen.has(t)) continue
-    seen.add(t)
-    if (s.direction === "low") {
-      markers.push({ time: t, position: "belowBar", shape: "circle", color: "#2dd4bf", text: "BULL", size: 0.7 })
-    } else {
-      markers.push({ time: t, position: "aboveBar", shape: "circle", color: "#f43f5e", text: "BEAR", size: 0.7 })
-    }
-  }
-  return markers.sort((a, b) => a.time - b.time)
-}
-
 /* ================================================================== */
 /* Page                                                                */
 /* ================================================================== */
@@ -351,21 +400,43 @@ function signalsMarkers(data: DashboardData, lastTime: number): ChartMarker[] {
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ interval?: string }>
+  searchParams: Promise<PageSearchParams>
 }) {
-  const { interval: rawInterval } = await searchParams
-  const interval = rawInterval === "4h" ? "4h" : "1h"
+  const params = await searchParams
+  const interval = params.interval === "4h" ? "4h" : "1h"
+  const po3Settings = parsePo3Settings(params)
 
-  const data = await getDashboardData(interval)
+  // PO3 always uses 1H candles so its entry hour is exact. The original four
+  // panels keep their selected 1H/4H timeframe.
+  const [data, separatePo3Data, strategyData, currentQuotes] = await Promise.all([
+    getDashboardData(interval, "spot"),
+    interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
+    getDashboardData(interval, "futures"),
+    getCurrentQuotes(),
+  ])
+  const po3Data = interval === "1h" ? data : separatePo3Data!
+  const po3Result = analyzePowerOf3(validChartCandles(po3Data), {
+    ...po3Settings.options,
+    asOf: dashboardSnapshotMs(po3Data),
+  })
+  const po3Query = new URLSearchParams({
+    po3tz: po3Result.settings.timeZone,
+    po3open: String(po3Result.settings.sessionOpenHour),
+    po3entry: String(po3Result.settings.entryHour),
+    po3bias: String(po3Result.settings.biasBars),
+    po3acc: String(po3Result.settings.accumulationBars),
+  }).toString()
 
   const summary = summarize(data)
   const rsi = rsiOfLast(data)
-  const riskPlan = computeRiskPlan(data)
+  const strategyRiskPlan = computeRiskPlan(strategyData)
+  const riskPlan = strategyRiskPlan ?? computeRiskPlan(data)
+  const strategyAdminConfigured = Boolean(process.env.STRATEGY_ADMIN_KEY)
 
   const valid = data.candles.filter(
     (c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close),
   )
-  const chartData = tailBars(valid.map(toChartCandle).filter((c) => c.time > 0), MAX_BARS)
+  const chartData = tailBars(validChartCandles(data), MAX_BARS)
   const lastTime = latestChartTime(chartData)
 
   // spot ticker
@@ -401,20 +472,9 @@ export default async function Page({
   const liqLinesData = liqLines(data)
   const liqMarkersData = liqMarkers(data, lastTime)
   const waveMarkersData = waveMarkers(data, lastTime)
-  const signalsMarkersData = signalsMarkers(data, lastTime)
+  const signalsMarkersData = buildSignalMarkers(data, chartData)
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
-
-  // ATR-referenced risk levels drawn as price lines over the Signal Engine chart —
-  // a live "ui over the price": ENTRY (gold, dotted), SL (rose, dashed), TP1-3 (teal, dashed)
-  const signalRiskLines: ChartPriceLine[] = []
-  if (riskPlan) {
-    if (riskPlan.stop) signalRiskLines.push({ price: riskPlan.stop.price, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "SL" })
-    if (riskPlan.tp1) signalRiskLines.push({ price: riskPlan.tp1.price, color: "#2dd4bf", lineStyle: LineStyle.Dashed, title: "TP1" })
-    if (riskPlan.tp2) signalRiskLines.push({ price: riskPlan.tp2.price, color: "#47e8c1", lineStyle: LineStyle.Dashed, title: "TP2" })
-    if (riskPlan.tp3) signalRiskLines.push({ price: riskPlan.tp3.price, color: "#7ee8d0", lineStyle: LineStyle.Dashed, title: "TP3" })
-    if (riskPlan.entry != null) signalRiskLines.push({ price: riskPlan.entry, color: "#f5c542", lineStyle: LineStyle.Dotted, title: "ENTRY" })
-  }
 
   return (
     <div className="ops-shell">
@@ -427,14 +487,20 @@ export default async function Page({
           </div>
         </div>
         <div className="header-cluster">
-          <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
-          <FeedBadge data={data} />
-          <ScanMeta data={data} />
-          <nav className="interval-toggle" aria-label="Timeframe">
-            <a href="/?interval=1h" className={interval === "1h" ? "active" : ""}>1H</a>
-            <a href="/?interval=4h" className={interval === "4h" ? "active" : ""}>4H</a>
-          </nav>
-          <RefreshButton interval={interval} />
+          <div className="price-cluster">
+            <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
+            <CurrentQuotes initialData={currentQuotes} />
+          </div>
+          <div className="header-controls">
+            <FeedBadge data={data} />
+            <FuturesFeedBadge data={strategyData} />
+            <ScanMeta data={data} />
+            <nav className="interval-toggle" aria-label="Timeframe">
+              <a href={`/?interval=1h&${po3Query}`} className={interval === "1h" ? "active" : ""}>1H</a>
+              <a href={`/?interval=4h&${po3Query}`} className={interval === "4h" ? "active" : ""}>4H</a>
+            </nav>
+            <RefreshButton interval={interval} adminConfigured={strategyAdminConfigured} />
+          </div>
         </div>
       </header>
 
@@ -452,9 +518,15 @@ export default async function Page({
 
       <RiskMap plan={riskPlan} />
 
-      {data.error ? (
+      <PowerOf3Panel
+        result={po3Result}
+        selectedInterval={interval}
+        settingsError={po3Settings.error}
+      />
+
+      {data.error || po3Data.error ? (
         <div className="error-banner" role="alert">
-          Dashboard data issue: <code>{data.error}</code> — showing partial data.
+          Dashboard data issue: <code>{data.error ?? po3Data.error}</code> — showing partial data.
         </div>
       ) : null}
 
@@ -553,10 +625,10 @@ export default async function Page({
                 data={chartData}
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
-                lines={signalRiskLines}
                 theme={SIGNALS_THEME}
                 height={220}
                 hidePriceLine
+                rightOffsetPixels={48}
               />
             </div>
             <aside className="pane-side">
@@ -564,11 +636,23 @@ export default async function Page({
             </aside>
           </div>
           <div className="signal-feed-wrap">
-            <SignalLog signals={data.signals} />
+            <SignalLog
+              signals={data.signals}
+              scannedAt={data.scan?.finished_at ?? data.scan?.created_at}
+            />
           </div>
           <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
         </section>
       </main>
+
+      <StrategyLab
+        interval={interval}
+        backtests={strategyData.backtests}
+        positions={strategyData.paperPositions}
+        paperAccounts={strategyData.paperAccounts}
+        configured={isConfigured()}
+        adminConfigured={strategyAdminConfigured}
+      />
 
       <footer className="ops-footer">
         <div className="footer-cue" aria-hidden="true">
@@ -576,8 +660,8 @@ export default async function Page({
           <span>CONTENT ABOVE</span>
         </div>
         <div className="footer-row">
-          <span>XAU/USD · {data.symbol} futures · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()}</span>
-          <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow}</span>
+          <span>Spot {data.symbol} · last scan {feedLabel(data.scan?.source)} · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()} · research signals, not validated futures executions</span>
+          <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 {po3Result.tradeCount} marked</span>
         </div>
       </footer>
     </div>

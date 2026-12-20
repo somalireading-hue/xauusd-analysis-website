@@ -5,11 +5,21 @@
 
 import type { CandleRow } from "./types"
 
-/** Parse an ISO timestamp (assumes UTC when no tz suffix) into unix seconds. */
+export function parseTimestamp(iso: string): Date {
+  let value = iso.trim().replace(" ", "T")
+  const hasTime = /[T]\d{2}:/.test(value)
+  if (hasTime) {
+    // Supabase may return +00; ECMAScript requires +00:00 after a T separator.
+    value = value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2").replace(/([+-]\d{2})$/, "$1:00")
+  }
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)
+  return new Date(hasTime && !hasZone ? `${value}Z` : value)
+}
+
+/** Parse an ISO/Supabase timestamp (assumes UTC when no tz suffix) into seconds. */
 export function toSeconds(iso: string): number {
   if (!iso) return 0
-  const s = iso.endsWith("Z") || iso.includes("+") || iso.includes("-") ? iso : iso + "Z"
-  const t = new Date(s).getTime()
+  const t = parseTimestamp(iso).getTime()
   return Number.isFinite(t) ? Math.floor(t / 1000) : 0
 }
 
@@ -29,22 +39,12 @@ export function emaOf(candles: OhlcBar[], period: number): Array<{ time: number;
   if (!candles.length || period < 1) return []
   const closes = candles.map((c) => c.close)
   const out: Array<{ time: number; value: number }> = []
-  if (closes.length < period) {
-    for (let i = 0; i < closes.length; i++) out.push({ time: candles[i].time, value: closes[i] })
-    return out
-  }
   const alpha = 2 / (period + 1)
-  let ema = 0
+  // Match pandas ewm(span=period, adjust=False), used by the service:
+  // seed with the first close, then recurse from the second candle.
+  let ema = closes[0]
   for (let i = 0; i < candles.length; i++) {
-    if (i < period) {
-      ema += closes[i]
-      if (i === period - 1) {
-        ema = ema / period
-        out.push({ time: candles[i].time, value: ema })
-      }
-      continue
-    }
-    ema = alpha * closes[i] + (1 - alpha) * ema
+    if (i > 0) ema = alpha * closes[i] + (1 - alpha) * ema
     out.push({ time: candles[i].time, value: ema })
   }
   return out
@@ -55,15 +55,23 @@ export function tailBars(candles: OhlcBar[], max: number): OhlcBar[] {
   return candles.length > max ? candles.slice(candles.length - max) : candles
 }
 
-/** unix seconds -> "HH:MM" (UTC) for the signal terminal log. */
+/** ISO timestamp -> "HH:MM" (UTC) for compact header metadata. */
 export function hhmm(iso: string | null | undefined): string {
   if (!iso) return "—"
-  const t = new Date(iso).getTime()
+  const t = parseTimestamp(iso).getTime()
   if (!Number.isFinite(t)) return "—"
   const d = new Date(t)
   const hh = String(d.getUTCHours()).padStart(2, "0")
   const mm = String(d.getUTCMinutes()).padStart(2, "0")
   return `${hh}:${mm}`
+}
+
+/** Full bar-open/scan timestamp so a time never appears without its UTC date. */
+export function utcDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—"
+  const t = parseTimestamp(iso).getTime()
+  if (!Number.isFinite(t)) return "—"
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`
 }
 
 export type { CandleRow }
