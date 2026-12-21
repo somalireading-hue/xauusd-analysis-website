@@ -111,6 +111,9 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
   // the card. Future/weekend cache groups never reach result.sessions.
   const latestSession = result.sessions[result.sessions.length - 1] ?? visibleSessions[visibleSessions.length - 1] ?? null
   const levelSession = latestSession?.trade ? latestSession : null
+  // Keep the chart readable: the table retains the wider history, while the
+  // chart focuses on the four most recent sessions instead of eight.
+  const chartSessions = visibleSessions.slice(-4)
   const recentLabelSessions = result.sessions.slice(-2)
   let currentLabelsVisible = false
   let currentLabelPriority = 1
@@ -146,7 +149,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
     })
   }
 
-  for (const session of visibleSessions) {
+  for (const session of chartSessions) {
     const recentIndex = recentLabelSessions.findIndex((item) => item.key === session.key)
     currentLabelsVisible = recentIndex >= 0
     currentLabelPriority = recentIndex >= 0 ? 100 - recentIndex * 10 : 1
@@ -404,6 +407,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
 
   const tableSessions = [...visibleSessions].reverse().slice(0, 6)
   const intervalLabel = result.intervalMinutes === 60 ? "1H" : `${result.intervalMinutes}M`
+  const snapshotLabel = formatPo3Time(result.asOf / 1000, "UTC")
   const latestManipulation = latestSession?.manipulation ?? latestSession?.pendingManipulation ?? null
   const latestPendingReclaim = latestSession?.manipulation?.pendingReclaim ?? latestSession?.pendingManipulation?.pendingReclaim ?? null
 
@@ -444,6 +448,11 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
       </form>
 
       {settingsError ? <div className="po3-settings-error" role="alert">{settingsError}. Invalid values were replaced with safe defaults.</div> : null}
+
+      <div className="po3-analysis-context" role="status">
+        <span><strong>CLOSED-CANDLE ENGINE</strong> · snapshot {snapshotLabel} UTC</span>
+        <span>Live forming bars are separate. A new entry requires a closed candle and a fresh engine result; historical entries below are records, not live orders.</span>
+      </div>
 
       <div className="po3-body">
         <div className="po3-chart-wrap">
@@ -526,8 +535,8 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
 
           <div className={`po3-trade-card ${levelSession?.trade?.direction ?? "empty"}`}>
             <div className="po3-card-title">
-              <span>CURRENT TRADE LEVELS</span>
-              <strong>{levelSession?.key ?? "—"}</strong>
+              <span>{levelSession ? "LATEST CLOSED-CANDLE ENTRY" : "CURRENT PO3 STATUS"}</span>
+              <strong>{levelSession?.key ?? latestSession?.key ?? "—"}</strong>
             </div>
             {levelSession?.trade ? (
               <>
@@ -545,11 +554,11 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
                   <div><dt>Risk</dt><dd>{money(levelSession.trade.risk)}</dd></div>
                 </dl>
                 <p className="po3-signal-note">
-                  Signal known {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}
+                  Recorded {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}. Historical reference only; not a current entry or live order.
                 </p>
               </>
             ) : (
-              <p className="po3-reason">No current-session entry. {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."}</p>
+              <p className="po3-reason">No entry is marked in the latest cached session. {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} Live forming conditions remain pending.</p>
             )}
           </div>
         </aside>

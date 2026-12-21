@@ -39,6 +39,59 @@ export interface FormingPo3Preview {
   reason: string
 }
 
+export interface FormingStructureRead {
+  tone: "bullish" | "bearish" | "mixed" | "unavailable"
+  title: string
+  detail: string
+  official: false
+}
+
+/**
+ * Describe price relative to trend references without turning a forming bar
+ * into a directional instruction. This is deliberately a display helper:
+ * it never creates a signal, entry, stop, target, or persisted artifact.
+ */
+export function formingStructureRead(
+  price: number | null | undefined,
+  ema20: number | null | undefined,
+  ema50: number | null | undefined,
+): FormingStructureRead {
+  const values = [price, ema20, ema50]
+  if (!values.every((value) => value != null && Number.isFinite(value) && value > 0)) {
+    return {
+      tone: "unavailable",
+      title: "Structure unavailable",
+      detail: "Wait for valid provider indicators; the forming price alone does not establish a trend.",
+      official: false,
+    }
+  }
+  const current = price!
+  const fast = ema20!
+  const slow = ema50!
+  if (current > fast && current > slow) {
+    return {
+      tone: "bullish",
+      title: "Provisional bullish structure",
+      detail: "Price is above both EMA references. This is constructive but can still reverse; it is not an entry signal.",
+      official: false,
+    }
+  }
+  if (current < fast && current < slow) {
+    return {
+      tone: "bearish",
+      title: "Provisional bearish structure",
+      detail: "Price is below both EMA references. This is weak but can still reverse; it is not an entry signal.",
+      official: false,
+    }
+  }
+  return {
+    tone: "mixed",
+    title: "Mixed provisional structure",
+    detail: "Price is between the EMA references or at a reference. Trend alignment is unresolved while the candle forms.",
+    official: false,
+  }
+}
+
 function validClosedBars(
   candles: OhlcBar[],
   interval: LiveCandleInterval,

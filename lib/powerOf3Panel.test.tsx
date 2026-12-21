@@ -25,7 +25,7 @@ function panelText(result: ReturnType<typeof analyzePowerOf3>): string {
   return textOf(renderToStaticMarkup(<PowerOf3Panel result={result} selectedInterval="1h" />))
 }
 
-test("nonempty PO3 panel renders its chart, LONG trade levels and session table", () => {
+test("nonempty PO3 panel renders its chart, historical entry record and session table", () => {
   const { bars, asOf } = powerOf3Fixture()
   const result = analyzePowerOf3(bars, { asOf })
   const trade = result.sessions.find((item) => item.key === "2026-12-14")?.trade
@@ -40,7 +40,9 @@ test("nonempty PO3 panel renders its chart, LONG trade levels and session table"
   assert.match(text, /10 AM Power of 3 · Trade Map/)
   assert.match(text, /Open > Low > High/)
   assert.doesNotMatch(text, /→|▲|▼/)
-  assert.match(text, /CURRENT TRADE LEVELS/)
+  assert.match(text, /LATEST CLOSED-CANDLE ENTRY/)
+  assert.match(text, /Historical reference only; not a current entry or live order/)
+  assert.doesNotMatch(text, /CURRENT TRADE LEVELS/)
   assert.match(text, /Data snapshot/)
   assert.match(text, /LONG/)
   assert.match(text, new RegExp(trade.price.toFixed(2)))
@@ -56,8 +58,9 @@ test("forming sweep renders as pending with no confirmed M or current entry", ()
   const text = panelText(result)
   assert.match(text, /pending/i)
   assert.match(text, /Forming low wick/i)
-  assert.match(text, /No current-session entry/)
-  assert.doesNotMatch(text, /CURRENT TRADE LEVELS[\s\S]*LONG/)
+  assert.match(text, /No entry is marked in the latest cached session/)
+  assert.match(text, /CURRENT PO3 STATUS/)
+  assert.doesNotMatch(text, /LATEST CLOSED-CANDLE ENTRY/)
 })
 
 test("a later forming sweep is visible beside confirmed M without becoming an entry", () => {
@@ -78,7 +81,7 @@ test("a later forming sweep is visible beside confirmed M without becoming an en
   assert.equal(current.pendingManipulation?.sweepPrice, 99.2)
   assert.match(text, /Forming sweep/)
   assert.match(text, /99\.20/)
-  assert.match(text, /No current-session entry/)
+  assert.match(text, /No entry is marked in the latest cached session/)
 })
 
 test("unreclaimed sweep renders M and its stop but explicitly has no entry", () => {
@@ -91,7 +94,7 @@ test("unreclaimed sweep renders M and its stop but explicitly has no entry", () 
   assert.match(text, /awaiting close back above/i)
   assert.match(text, /Sweep stop/)
   assert.match(text, /99\.49/)
-  assert.match(text, /No current-session entry/)
+  assert.match(text, /No entry is marked in the latest cached session/)
   assert.match(text, /Awaiting close/)
 })
 
@@ -106,7 +109,7 @@ test("counter-bias sweep renders a visible conflict rather than a trade", () => 
   const text = panelText(result)
   assert.match(text, /BIAS CONFLICT/)
   assert.match(text, /No counter-bias entry is allowed/)
-  assert.match(text, /No current-session entry/)
+  assert.match(text, /No entry is marked in the latest cached session/)
 })
 
 test("ATR strip is volatility-only and cannot render a generic bearish trade plan", () => {
