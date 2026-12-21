@@ -337,6 +337,18 @@ def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
         return None
 
 
+def _live_candle_clock(now=None):
+    """Return an aware UTC clock for forming-candle validation."""
+    current = now or _utc_now()
+    if isinstance(current, pd.Timestamp):
+        current = current.to_pydatetime()
+    if not isinstance(current, datetime.datetime):
+        raise ValueError("live candle clock must be a datetime")
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    return current.astimezone(UTC)
+
+
 def _live_candle_error(symbol, interval, error, fetched_at=None):
     """Return an honest empty live-candle response without another feed fallback."""
     return {
@@ -368,14 +380,7 @@ def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
     if not api_key:
         return _live_candle_error(symbol, interval, "Twelve Data API key is not configured", fetched_at)
 
-    current = now or _utc_now()
-    if isinstance(current, pd.Timestamp):
-        current = current.to_pydatetime()
-    if not isinstance(current, datetime.datetime):
-        raise ValueError("live candle clock must be a datetime")
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=UTC)
-    current = current.astimezone(UTC)
+    current = _live_candle_clock(now)
 
     try:
         import requests
@@ -393,6 +398,10 @@ def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
             timeout=12,
         )
         fetched_at = _stamp()
+        # A slow response can cross a candle boundary. Validate against the
+        # response-time clock unless a test supplied an explicit clock.
+        if now is None:
+            current = _live_candle_clock()
         response.raise_for_status()
         payload = response.json()
         if payload.get("status") != "ok":

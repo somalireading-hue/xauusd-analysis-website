@@ -77,6 +77,21 @@ def test_live_candle_does_not_relabel_a_closed_latest_row():
     assert "No forming candle" in payload["error"]
 
 
+def test_live_candle_uses_response_time_when_request_crosses_interval_boundary():
+    clocks = [
+        datetime.datetime(2026, 12, 20, 23, 59, 50, tzinfo=UTC),
+        datetime.datetime(2026, 12, 21, 0, 0, 10, tzinfo=UTC),
+    ]
+    with patch.dict(os.environ, {"TWELVE_DATA_API_KEY": "test"}), patch(
+        "requests.get", return_value=_response(values=[_row("2026-12-20 23:00:00")])
+    ), patch.object(feeds, "_utc_now", side_effect=clocks) as clock:
+        payload = feeds.fetch_spot_live_candle()
+
+    assert payload["ok"] is False
+    assert payload["candle"] is None
+    assert clock.call_count == 2
+
+
 def test_live_candle_rejects_provider_identity_mismatch():
     with patch.dict(os.environ, {"TWELVE_DATA_API_KEY": "test"}), patch(
         "requests.get", return_value=_response(symbol="GC=F")
