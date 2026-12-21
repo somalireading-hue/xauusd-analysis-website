@@ -137,7 +137,7 @@ export function CurrentQuotesView({ data, refreshFailed }: { data: CurrentQuotes
       <div className="current-quotes-head">
         <span>CURRENT GOLD PRICES</span>
         <span role="status">
-          {refreshFailed ? "REFRESH FAILED · LAST CHECK SHOWN" : "LIVE QUOTES · CACHED CHARTS"}
+          {refreshFailed ? "REFRESH FAILED · LAST CHECK SHOWN" : "LIVE QUOTES · CLOSED-CANDLE ANALYSIS"}
         </span>
       </div>
       <div className="current-quotes-grid">

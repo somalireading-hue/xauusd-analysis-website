@@ -8,6 +8,10 @@
     "api/quotes.py": {
       "maxDuration": 60,
       "memory": 512
+    },
+    "api/live_candle.py": {
+      "maxDuration": 60,
+      "memory": 512
     }
   }
 }

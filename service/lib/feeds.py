@@ -337,6 +337,138 @@ def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
         return None
 
 
+def _live_candle_error(symbol, interval, error, fetched_at=None):
+    """Return an honest empty live-candle response without another feed fallback."""
+    return {
+        "ok": False,
+        "symbol": symbol,
+        "interval": interval,
+        "source": "spot",
+        "provider": "twelvedata",
+        "fetchedAt": fetched_at or _stamp(),
+        "candle": None,
+        "error": error,
+    }
+
+
+def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
+    """Return only the latest provider-supplied, still-forming XAU/USD candle.
+
+    The analysis feed deliberately filters forming candles. This separate
+    read-only path keeps that boundary intact while allowing the dashboard to
+    display an explicitly unfinished candle. A closed latest candle is not
+    relabeled as live, and an older forming candle is never substituted.
+    """
+    if symbol != SPOT_SYMBOL:
+        raise ValueError("live candles only support XAU/USD spot")
+    if interval not in {"1h", "4h"}:
+        raise ValueError("live candles support only 1h and 4h intervals")
+    api_key = os.getenv("TWELVE_DATA_API_KEY")
+    fetched_at = _stamp()
+    if not api_key:
+        return _live_candle_error(symbol, interval, "Twelve Data API key is not configured", fetched_at)
+
+    current = now or _utc_now()
+    if isinstance(current, pd.Timestamp):
+        current = current.to_pydatetime()
+    if not isinstance(current, datetime.datetime):
+        raise ValueError("live candle clock must be a datetime")
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    current = current.astimezone(UTC)
+
+    try:
+        import requests
+
+        response = requests.get(
+            "https://api.twelvedata.com/time_series",
+            params={
+                "symbol": SPOT_SYMBOL,
+                "interval": interval,
+                "outputsize": 5,
+                "apikey": api_key,
+                "order": "DESC",
+                "timezone": "UTC",
+            },
+            timeout=12,
+        )
+        fetched_at = _stamp()
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("status") != "ok":
+            raise ValueError("provider returned an error")
+        meta = payload.get("meta") or {}
+        returned_symbol = str(meta.get("symbol") or payload.get("symbol") or "").upper()
+        if returned_symbol != SPOT_SYMBOL:
+            raise ValueError("provider symbol mismatch")
+        returned_interval = str(meta.get("interval") or payload.get("interval") or "").lower()
+        if returned_interval != interval:
+            raise ValueError("provider interval mismatch")
+        values = payload.get("values")
+        if not isinstance(values, list) or not values:
+            raise ValueError("provider returned no candle")
+
+        rows = []
+        output_timezone = str(meta.get("exchange_timezone") or "UTC")
+        interval_seconds = INTERVAL_SECONDS[interval]
+        for item in values:
+            if not isinstance(item, dict):
+                raise ValueError("provider candle is not an object")
+            open_time = parse_provider_timestamp(
+                item["datetime"], output_timezone, now=current,
+                future_tolerance=PROVIDER_CLOCK_SKEW,
+            )
+            if int(open_time.timestamp()) % interval_seconds != 0:
+                raise ValueError("provider candle is not interval aligned")
+            rows.append((open_time, {
+                "open": float(item["open"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "close": float(item["close"]),
+                "volume": float(item.get("volume", 0) or 0),
+            }))
+        rows.sort(key=lambda row: row[0], reverse=True)
+        open_time, candle = rows[0]
+        if open_time > current:
+            raise ValueError("latest candle opens in the future")
+        if open_time + datetime.timedelta(seconds=interval_seconds) <= current:
+            return _live_candle_error(
+                symbol, interval, "No forming candle is currently available", fetched_at,
+            )
+
+        prices = [candle[name] for name in ("open", "high", "low", "close")]
+        open_, high, low, close = prices
+        if (not all(math.isfinite(value) and value > 0 for value in prices)
+                or high < max(open_, close, low) or low > min(open_, close, high)):
+            raise ValueError("invalid live candle OHLC")
+        if not math.isfinite(candle["volume"]) or candle["volume"] < 0:
+            raise ValueError("invalid live candle volume")
+
+        candle.update({
+            "symbol": SPOT_SYMBOL,
+            "interval": interval,
+            "source": "spot",
+            "provider": "twelvedata",
+            "time": open_time.isoformat().replace("+00:00", "Z"),
+            "status": "forming",
+            "closed": False,
+            "checkedAt": fetched_at,
+        })
+        return {
+            "ok": True,
+            "symbol": SPOT_SYMBOL,
+            "interval": interval,
+            "source": "spot",
+            "provider": "twelvedata",
+            "fetchedAt": fetched_at,
+            "candle": candle,
+            "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 - provider/network boundary
+        print(f"[feeds] twelvedata live candle failed: {type(exc).__name__}")
+        return _live_candle_error(symbol, interval, "Twelve Data live candle unavailable", fetched_at)
+
+
 def _current_unavailable(kind, symbol, provider, error):
     """An honest empty quote; never substitute a candle close or another symbol."""
     return {

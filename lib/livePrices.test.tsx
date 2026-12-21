@@ -50,7 +50,7 @@ test("live ticker and XAU/USD card share the current quote", () => {
   assert.match(html, /XAU\/USD · LIVE/)
   assert.match(html, /\$3,668\.38/)
   assert.match(html, /CHECKED 02:43:31 UTC/)
-  assert.match(html, /LIVE QUOTES · CACHED CHARTS/)
+  assert.match(html, /LIVE QUOTES · CLOSED-CANDLE ANALYSIS/)
   assert.doesNotMatch(html, /XAU\/USD · CHART/)
 })
 
