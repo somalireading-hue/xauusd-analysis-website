@@ -11,6 +11,7 @@ import {
   LIVE_CANDLE_INTERVALS,
   normalizeLiveCandle,
   unavailableLiveCandle,
+  type LiveCandleInterval,
   type LiveCandleMap,
   type LiveCandlePayload,
 } from "@/lib/liveCandleModel"
@@ -27,9 +28,13 @@ export function useOptionalLiveCandleState(): LiveCandleState | null {
   return useContext(LiveCandleContext)
 }
 
-async function fetchLiveCandle(interval: (typeof LIVE_CANDLE_INTERVALS)[number]): Promise<LiveCandlePayload> {
+async function fetchLiveCandle(
+  interval: LiveCandleInterval,
+  includeAnalysis: boolean,
+): Promise<LiveCandlePayload> {
   try {
-    const response = await fetch(`/api/live-candle?interval=${interval}`, { cache: "no-store" })
+    const query = new URLSearchParams({ interval, ...(includeAnalysis ? { analysis: "1" } : {}) })
+    const response = await fetch(`/api/live-candle?${query}`, { cache: "no-store" })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return normalizeLiveCandle(await response.json(), interval)
   } catch {
@@ -41,9 +46,12 @@ async function fetchLiveCandle(interval: (typeof LIVE_CANDLE_INTERVALS)[number])
 /** One shared read-only poller; closed-candle analysis never consumes it. */
 export function LiveCandleProvider({
   initialData = {},
+  analysisInterval,
   children,
 }: {
   initialData?: LiveCandleMap
+  /** Only this timeframe requests the heavier read-only provisional engine. */
+  analysisInterval?: LiveCandleInterval
   children: ReactNode
 }) {
   const [data, setData] = useState<LiveCandleMap>(initialData)
@@ -51,7 +59,9 @@ export function LiveCandleProvider({
   useEffect(() => {
     let active = true
     const refresh = async () => {
-      const rows = await Promise.all(LIVE_CANDLE_INTERVALS.map(fetchLiveCandle))
+      const rows = await Promise.all(LIVE_CANDLE_INTERVALS.map((interval) =>
+        fetchLiveCandle(interval, interval === analysisInterval),
+      ))
       if (!active) return
       setData({
         "1h": rows[0],
@@ -65,7 +75,7 @@ export function LiveCandleProvider({
       active = false
       window.clearInterval(timer)
     }
-  }, [])
+  }, [analysisInterval])
 
   return <LiveCandleContext.Provider value={{ data }}>{children}</LiveCandleContext.Provider>
 }

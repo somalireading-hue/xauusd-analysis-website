@@ -20,8 +20,12 @@ export async function GET(request: NextRequest) {
   if (!isLiveCandleInterval(interval)) {
     return invalidRequest("interval must be 1h or 4h")
   }
-  if (["symbol", "source", "interval"].some((key) => params.getAll(key).length > 1)) {
-    return invalidRequest("identity and interval must each be provided once")
+  if (["symbol", "source", "interval", "analysis"].some((key) => params.getAll(key).length > 1)) {
+    return invalidRequest("identity, interval, and analysis must each be provided once")
+  }
+  const analysis = params.get("analysis") ?? "0"
+  if (analysis !== "0" && analysis !== "1") {
+    return invalidRequest("analysis must be 0 or 1")
   }
   const symbol = params.get("symbol")
   const source = params.get("source")
@@ -29,7 +33,7 @@ export async function GET(request: NextRequest) {
     return invalidRequest("live candles require XAU/USD spot; futures are not supported")
   }
 
-  const payload = await getLiveCandle(interval)
+  const payload = await getLiveCandle(interval, analysis === "1")
   return NextResponse.json(payload, {
     status: 200,
     headers: { "Cache-Control": "no-store, max-age=0" },

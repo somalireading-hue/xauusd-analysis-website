@@ -1,7 +1,8 @@
 """Read-only, verified forming XAU/USD spot candles for the dashboard.
 
 GET /api/live_candle?interval=1h|4h returns one provider-supplied forming
-candle. It never runs analysis, writes to Supabase, or substitutes futures.
+candle. With analysis=1 it also returns a separate read-only provisional engine
+payload. It never writes to Supabase or substitutes futures.
 """
 
 import os
@@ -46,18 +47,26 @@ class handler(BaseHTTPRequestHandler):
             symbol = _query_value(query, "symbol")
             source = _query_value(query, "source")
             interval = _query_value(query, "interval")
+            analysis = _query_value(query, "analysis")
             symbol = "XAU/USD" if symbol is None else symbol
             source = "spot" if source is None else source
             interval = "1h" if interval is None else interval
+            analysis = "0" if analysis is None else analysis
             if symbol != "XAU/USD" or source != "spot":
                 raise ValueError("live candles require XAU/USD spot; futures are not supported")
             if interval not in ALLOWED_INTERVALS:
                 raise ValueError("interval must be 1h or 4h")
+            if analysis not in {"0", "1"}:
+                raise ValueError("analysis must be 0 or 1")
         except ValueError as exc:
             self._send_json(400, {"ok": False, "error": str(exc), "candle": None})
             return
 
-        self._send_json(200, feeds.fetch_spot_live_candle(symbol="XAU/USD", interval=interval))
+        if analysis == "1":
+            payload = feeds.fetch_spot_provisional_payload(symbol="XAU/USD", interval=interval)
+        else:
+            payload = feeds.fetch_spot_live_candle(symbol="XAU/USD", interval=interval)
+        self._send_json(200, payload)
 
     def do_POST(self):
         self._send_json(405, {"ok": False, "error": "use GET /api/live_candle"})

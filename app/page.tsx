@@ -24,6 +24,7 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
+import FormingCandlePanel from "@/app/components/FormingCandlePanel"
 import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
 import { LiveCandleProvider } from "@/app/components/LiveCandles"
 import SignalLog from "@/app/components/SignalLog"
@@ -458,7 +459,7 @@ export default async function Page({
 
   return (
     <CurrentQuoteProvider initialData={currentQuotes}>
-      <LiveCandleProvider>
+      <LiveCandleProvider analysisInterval={interval}>
       <div className="ops-shell">
       <header className="ops-header">
         <div className="brand">
@@ -496,6 +497,13 @@ export default async function Page({
       ) : null}
 
       <StatusBar data={data} />
+
+      <FormingCandlePanel
+        interval={interval}
+        closedCandles={validChartCandles(data)}
+        po3ClosedCandles={validChartCandles(po3Data)}
+        po3Options={po3Result.settings}
+      />
 
       <RiskMap plan={riskPlan} />
 

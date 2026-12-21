@@ -1,3 +1,8 @@
+import {
+  normalizeProvisionalAnalysis,
+  type ProvisionalAnalysisPayload,
+} from "./provisionalModel"
+
 export const LIVE_CANDLE_INTERVALS = ["1h", "4h"] as const
 export type LiveCandleInterval = (typeof LIVE_CANDLE_INTERVALS)[number]
 
@@ -30,6 +35,8 @@ export interface LiveCandlePayload {
   provider: "twelvedata"
   fetchedAt: string
   candle: LiveCandle | null
+  /** Optional display-only analysis; never an official scan/signal row. */
+  provisional?: ProvisionalAnalysisPayload
   error: string | null
 }
 
@@ -133,6 +140,30 @@ export function normalizeLiveCandle(
     return fail("Live candle volume is invalid", fetchedAt)
   }
 
+  const normalizedCandle: LiveCandle = {
+    symbol: "XAU/USD",
+    interval,
+    source: "spot",
+    provider: "twelvedata",
+    time: new Date(timeMs).toISOString(),
+    open,
+    high,
+    low,
+    close,
+    volume,
+    status: "forming",
+    closed: false,
+    checkedAt: new Date(checkedMs).toISOString(),
+  }
+  const provisional = Object.prototype.hasOwnProperty.call(source, "provisional")
+    ? normalizeProvisionalAnalysis(
+        source.provisional,
+        interval,
+        { timeMs, close, fetchedAt },
+        current,
+      )
+    : undefined
+
   return {
     ok: true,
     symbol: "XAU/USD",
@@ -140,21 +171,8 @@ export function normalizeLiveCandle(
     source: "spot",
     provider: "twelvedata",
     fetchedAt,
-    candle: {
-      symbol: "XAU/USD",
-      interval,
-      source: "spot",
-      provider: "twelvedata",
-      time: new Date(timeMs).toISOString(),
-      open,
-      high,
-      low,
-      close,
-      volume,
-      status: "forming",
-      closed: false,
-      checkedAt: new Date(checkedMs).toISOString(),
-    },
+    candle: normalizedCandle,
+    ...(provisional ? { provisional } : {}),
     error: null,
   }
 }

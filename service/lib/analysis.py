@@ -269,7 +269,13 @@ def _previous_high_low_point_in_time(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def analyze(df: pd.DataFrame, swing_length: int = 5, limit: int = 50, signal_only: bool = False):
+def analyze(
+    df: pd.DataFrame,
+    swing_length: int = 5,
+    limit: int = 50,
+    signal_only: bool = False,
+    include_strategies: bool = True,
+):
     """Run the SMC analysis. Returns a serialisable dict.
 
     ``signal_only`` skips display-only zones during walk-forward backtests;
@@ -344,12 +350,13 @@ def analyze(df: pd.DataFrame, swing_length: int = 5, limit: int = 50, signal_onl
     except Exception as e:  # noqa: BLE001
         out["meta"]["signals_error"] = str(e)
 
-    try:
-        from lib.strategy_rules import evaluate_strategies
+    if include_strategies:
+        try:
+            from lib.strategy_rules import evaluate_strategies
 
-        out["strategy_setups"] = evaluate_strategies(out, df)
-    except Exception as e:  # noqa: BLE001
-        out["meta"]["strategy_setups_error"] = str(e)
+            out["strategy_setups"] = evaluate_strategies(out, df)
+        except Exception as e:  # noqa: BLE001
+            out["meta"]["strategy_setups_error"] = str(e)
 
     out["meta"]["latest_close"] = _latest_close(df)
     out["meta"]["fetched_at"] = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()

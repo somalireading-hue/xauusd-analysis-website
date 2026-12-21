@@ -69,6 +69,15 @@ test("website live-candle proxy fixes XAU/USD spot identity and uses no-store", 
   assert.equal(url.searchParams.get("interval"), "1h")
 })
 
+test("website live-candle proxy requests provisional analysis only when explicitly asked", async (t) => {
+  const requests = mockService(t, servicePayload())
+  const result = await getLiveCandle("1h", true)
+  assert.equal(result.ok, true)
+  assert.equal(requests.length, 1)
+  const url = new URL(requests[0])
+  assert.equal(url.searchParams.get("analysis"), "1")
+})
+
 test("website live-candle proxy returns no candle on service failure", async (t) => {
   mockService(t, servicePayload(), true)
   const result = await getLiveCandle("4h")
@@ -86,6 +95,14 @@ test("explicit futures requests are rejected by the website route", async () => 
   assert.equal(body.ok, false)
   assert.equal(body.candle, null)
   assert.match(body.error, /futures are not supported/)
+})
+
+test("invalid optional analysis flags are rejected instead of being ignored", async () => {
+  const response = await GET(new NextRequest(
+    "https://dashboard.invalid/api/live-candle?interval=1h&analysis=yes",
+  ))
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /analysis/)
 })
 
 test("unsupported live-candle intervals are rejected", async () => {

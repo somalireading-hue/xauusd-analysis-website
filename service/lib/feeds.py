@@ -265,7 +265,9 @@ def fetch_futures_candles(symbol="GC=F", interval="1h", period="1mo"):
         return None
 
 
-def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
+def fetch_spot_candles(
+    symbol=SPOT_SYMBOL, interval="1h", period="1mo", outputsize=5000, require_interval=False,
+):
     """Fetch verified spot XAU/USD candles from Twelve Data.
 
     A missing/mismatched provider symbol, naive timestamp without a known zone,
@@ -274,6 +276,9 @@ def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
     """
     if str(symbol).upper() != SPOT_SYMBOL:
         raise ValueError("the spot feed only supports XAU/USD")
+    if (isinstance(outputsize, bool) or not isinstance(outputsize, int)
+            or not 1 <= outputsize <= 5000):
+        raise ValueError("outputsize must be an integer between 1 and 5000")
     api_key = os.getenv("TWELVE_DATA_API_KEY")
     if not api_key:
         return None
@@ -289,7 +294,7 @@ def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
         params = {
             "symbol": SPOT_SYMBOL,
             "interval": interval_value,
-            "outputsize": 5000,
+            "outputsize": outputsize,
             "apikey": api_key,
             "order": "asc",
             **({"timezone": "UTC"} if intraday else {}),
@@ -306,6 +311,11 @@ def fetch_spot_candles(symbol=SPOT_SYMBOL, interval="1h", period="1mo"):
         if returned_symbol != SPOT_SYMBOL:
             print(f"[feeds] rejected non-spot Twelve Data response: {returned_symbol or 'missing symbol'}")
             return None
+        if require_interval:
+            returned_interval = str(meta.get("interval") or payload.get("interval") or "").lower()
+            if returned_interval != interval:
+                print("[feeds] rejected Twelve Data response with mismatched interval")
+                return None
         values = payload.get("values")
         if not values:
             return None
@@ -476,6 +486,332 @@ def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
     except Exception as exc:  # noqa: BLE001 - provider/network boundary
         print(f"[feeds] twelvedata live candle failed: {type(exc).__name__}")
         return _live_candle_error(symbol, interval, "Twelve Data live candle unavailable", fetched_at)
+
+
+def _provisional_error_payload(symbol, interval, error, fetched_at, candle=None):
+    """Keep a valid forming price separate from an unavailable analysis."""
+    return {
+        "ok": candle is not None,
+        "symbol": symbol,
+        "interval": interval,
+        "source": "spot",
+        "provider": "twelvedata",
+        "fetchedAt": fetched_at,
+        "candle": candle,
+        "provisional": {
+            "ok": False,
+            "status": "provisional",
+            "official": False,
+            "symbol": symbol,
+            "interval": interval,
+            "source": "spot",
+            "provider": "twelvedata",
+            "fetchedAt": fetched_at,
+            "candleTime": candle.get("time") if candle else None,
+            "lastClosedTime": None,
+            "closedCandleCount": 0,
+            "dataRows": 0,
+            "historyGaps": 0,
+            "historyTruncated": False,
+            "indicators": None,
+            "provisionalSignals": [],
+            "error": error,
+        },
+        "error": None if candle is not None else error,
+    }
+
+
+def _provisional_candle_from_frame(frame, interval, current, fetched_at):
+    """Extract only the latest still-forming row from a verified spot frame."""
+    if frame is None or len(frame) == 0:
+        return None, "spot candle data unavailable (Twelve Data)"
+    required = {"time", "open", "high", "low", "close"}
+    if not required.issubset(set(frame.columns)):
+        return None, "spot candle OHLC columns are missing"
+    time_error = spot_frame_time_error(frame, now=current)
+    if time_error:
+        return None, time_error
+    work = frame.copy()
+    work["time"] = pd.to_datetime(work["time"], utc=True, errors="coerce")
+    if work["time"].isna().any() or work["time"].duplicated().any():
+        return None, "spot candle timestamps are invalid or duplicated"
+    work = work.sort_values("time", kind="stable").reset_index(drop=True)
+    interval_seconds = INTERVAL_SECONDS[interval]
+    for value in work["time"]:
+        if int(value.timestamp()) % interval_seconds != 0:
+            return None, "provider candle is not interval aligned"
+    latest = work.iloc[-1]
+    open_time = latest["time"]
+    if open_time > current:
+        return None, "latest candle opens in the future"
+    if open_time + pd.Timedelta(seconds=interval_seconds) <= current:
+        return None, "No forming candle is currently available"
+    try:
+        prices = [float(latest[name]) for name in ("open", "high", "low", "close")]
+        volume = float(latest.get("volume", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None, "invalid live candle OHLC"
+    open_, high, low, close = prices
+    if (not all(math.isfinite(value) and value > 0 for value in prices)
+            or high < max(open_, close, low) or low > min(open_, close, high)
+            or not math.isfinite(volume) or volume < 0):
+        return None, "invalid live candle OHLC"
+    candle = {
+        "symbol": SPOT_SYMBOL,
+        "interval": interval,
+        "source": "spot",
+        "provider": "twelvedata",
+        "time": open_time.isoformat().replace("+00:00", "Z"),
+        "open": open_,
+        "high": high,
+        "low": low,
+        "close": close,
+        "volume": volume,
+        "status": "forming",
+        "closed": False,
+        "checkedAt": fetched_at,
+    }
+    return candle, None
+
+
+def _provisional_signal_rows(rows, candle, interval):
+    """Add explicit provisional identity; never pass through an official row."""
+    if not isinstance(rows, list):
+        raise ValueError("provisional signals are not a list")
+    candle_time = pd.Timestamp(candle["time"])
+
+    def timestamp(value):
+        try:
+            stamp = pd.Timestamp(value)
+            if pd.isna(stamp) or stamp.tzinfo is None:
+                return None
+            return stamp.tz_convert("UTC")
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    output = []
+    seen_types = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("provisional signal row is not an object")
+        if (("official" in row and row["official"] is not False)
+                or ("status" in row and row["status"] != "provisional")
+                or ("symbol" in row and row["symbol"] != SPOT_SYMBOL)
+                or ("interval" in row and row["interval"] != interval)
+                or ("source" in row and row["source"] != "spot")
+                or ("provider" in row and row["provider"] != "twelvedata")
+                or ("candleStatus" in row and row["candleStatus"] != "forming")):
+            raise ValueError("an official or conflicting signal row cannot be relabeled")
+        row_type = row.get("type")
+        if row_type not in {"SCAN", "SWEEP", "SIGNAL"} or row_type in seen_types:
+            raise ValueError("provisional signal type is invalid or duplicated")
+        seen_types.add(row_type)
+        direction = row.get("direction")
+        if direction not in {None, "bullish", "bearish"}:
+            raise ValueError("provisional signal direction is invalid")
+        message = row.get("message")
+        event_id = row.get("event_id")
+        if (not isinstance(message, str) or not message.strip() or len(message) > 500
+                or not isinstance(event_id, str) or not event_id.strip() or len(event_id) > 200):
+            raise ValueError("provisional signal identity is incomplete")
+        row_time = timestamp(row.get("time"))
+        event_time = timestamp(row.get("event_time"))
+        if row_time != candle_time or event_time is None or event_time > candle_time:
+            raise ValueError("provisional signal is not tied to the current forming candle")
+        confluence = row.get("confluence")
+        if not isinstance(confluence, dict) or any(
+                not isinstance(confluence.get(key), bool) for key in ("scan", "sweep", "signal")):
+            raise ValueError("provisional signal confluence is invalid")
+        agreement = row.get("agreement")
+        if not isinstance(agreement, bool):
+            raise ValueError("provisional signal agreement is invalid")
+        output.append({
+            "symbol": SPOT_SYMBOL,
+            "interval": interval,
+            "time": candle["time"],
+            "type": row_type,
+            "direction": direction,
+            "message": message,
+            "confluence": {key: confluence[key] for key in ("scan", "sweep", "signal")},
+            "event_id": event_id,
+            "event_time": event_time.isoformat().replace("+00:00", "Z"),
+            "agreement": agreement,
+            "status": "provisional",
+            "official": False,
+            "candleStatus": "forming",
+        })
+    return output
+
+
+def _provisional_analysis(frame, candle, interval, current, fetched_at):
+    """Run the existing engine on a contiguous closed prefix plus one forming bar."""
+    try:
+        closed, quality = select_closed_candles(frame, interval=interval, now=current)
+        invalid_keys = (
+            "invalid_candle_times", "invalid_ohlc_rows", "duplicate_candle_times",
+            "excluded_future_candles",
+        )
+        if any(quality.get(key, 0) for key in invalid_keys):
+            return None, "provisional history contains invalid, future, or duplicate rows"
+        if quality.get("excluded_incomplete_candles") != 1 or len(closed) + 1 != len(frame):
+            return None, "provisional history must contain exactly one current forming row"
+        excluded_time = pd.to_datetime(quality.get("latest_excluded_candle"), utc=True, errors="coerce")
+        candle_time = pd.Timestamp(candle["time"])
+        if pd.isna(excluded_time) or excluded_time != candle_time:
+            return None, "the latest excluded row is not the current forming candle"
+        if len(closed) < 30:
+            return None, "at least 30 closed candles are required for provisional analysis"
+        interval_seconds = INTERVAL_SECONDS[interval]
+        interval_delta = pd.Timedelta(seconds=interval_seconds)
+        if closed["time"].iloc[-1] + interval_delta != candle_time:
+            return None, "the last closed candle is not immediately before the forming candle"
+
+        # Do not calculate across a provider gap. Use only the contiguous tail;
+        # report older gaps rather than silently pretending the series is whole.
+        differences = closed["time"].diff().dt.total_seconds()
+        gap_positions = [
+            position for position in range(1, len(closed))
+            if float(differences.iloc[position]) != interval_seconds
+        ]
+        tail_start = gap_positions[-1] if gap_positions else 0
+        tail = closed.iloc[tail_start:].reset_index(drop=True)
+        if len(tail) < 30:
+            return None, "fewer than 30 contiguous closed candles are available"
+        work = frame.copy()
+        work["time"] = pd.to_datetime(work["time"], utc=True, errors="coerce")
+        work = work.sort_values("time", kind="stable").reset_index(drop=True)
+        forming = work.iloc[[-1]].copy()
+        for name in ("open", "high", "low", "close", "volume"):
+            forming[name] = candle[name]
+        df = pd.concat([tail, forming], ignore_index=True, sort=False)
+        if "volume" not in df.columns:
+            df["volume"] = 0.0
+        for name in ("open", "high", "low", "close", "volume"):
+            df[name] = pd.to_numeric(df[name], errors="raise")
+        df["time"] = pd.to_datetime(df["time"], utc=True, errors="raise")
+
+        from lib.analysis import analyze
+        from lib.strategy_rules import indicator_context
+
+        result = analyze(df, signal_only=True, include_strategies=False)
+        meta = result.get("meta") or {}
+        errors = [
+            value for key, value in meta.items()
+            if key == "error" or key.endswith("_error")
+        ]
+        if errors:
+            return None, str(errors[0])
+        raw = indicator_context(df)
+
+        def number(value, *, positive=False, minimum=None, maximum=None):
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(parsed):
+                return None
+            if positive and parsed <= 0:
+                return None
+            if minimum is not None and parsed < minimum:
+                return None
+            if maximum is not None and parsed > maximum:
+                return None
+            return parsed
+
+        close = number(raw.get("close"), positive=True)
+        if close is None or close != float(candle["close"]):
+            return None, "provisional indicator close does not match the forming candle"
+        indicators = {
+            "close": close,
+            "ema20": number(raw.get("ema20"), positive=True),
+            "ema50": number(raw.get("ema50"), positive=True),
+            "rsi": number(raw.get("rsi"), minimum=0, maximum=100),
+            "atr": number(raw.get("atr"), positive=True),
+        }
+        signals = _provisional_signal_rows(result.get("signals") or [], candle, interval)
+        last_closed = tail["time"].iloc[-1]
+        provisional = {
+            "ok": True,
+            "status": "provisional",
+            "official": False,
+            "symbol": SPOT_SYMBOL,
+            "interval": interval,
+            "source": "spot",
+            "provider": "twelvedata",
+            "fetchedAt": fetched_at,
+            "candleTime": candle["time"],
+            "lastClosedTime": last_closed.isoformat().replace("+00:00", "Z"),
+            "closedCandleCount": len(tail),
+            "dataRows": len(df),
+            "historyGaps": len(gap_positions),
+            "historyTruncated": bool(gap_positions),
+            "indicators": indicators,
+            "provisionalSignals": signals,
+            "error": None,
+        }
+        return provisional, None
+    except Exception as exc:  # noqa: BLE001 - fail soft at the provider boundary
+        print(f"[feeds] provisional analysis failed: {type(exc).__name__}")
+        return None, "Provisional engine analysis unavailable"
+
+
+def fetch_spot_provisional_payload(symbol=SPOT_SYMBOL, interval="1h", now=None):
+    """Return a forming candle and an optional, strictly provisional engine result.
+
+    This is read-only and uses one bounded Twelve Data history request. It never
+    invokes scans, persistence, strategy setups, backtests, or paper positions.
+    """
+    if symbol != SPOT_SYMBOL:
+        raise ValueError("provisional analysis only supports XAU/USD spot")
+    if interval not in {"1h", "4h"}:
+        raise ValueError("provisional analysis supports only 1h and 4h intervals")
+    current = _live_candle_clock(now)
+    fetched_at = current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    if not os.getenv("TWELVE_DATA_API_KEY"):
+        return _provisional_error_payload(
+            symbol, interval, "Twelve Data API key is not configured", fetched_at,
+        )
+    try:
+        frame = fetch_spot_candles(
+            symbol=SPOT_SYMBOL, interval=interval, outputsize=200, require_interval=True,
+        )
+        if now is None:
+            current = _live_candle_clock()
+        fetched_at = current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        if frame is None:
+            return _provisional_error_payload(
+                symbol, interval, "Twelve Data provisional history unavailable", fetched_at,
+            )
+        attrs = getattr(frame, "attrs", {}) or {}
+        if (attrs.get("symbol") != SPOT_SYMBOL or attrs.get("source") != "spot"
+                or attrs.get("provider") != "twelvedata"):
+            return _provisional_error_payload(
+                symbol, interval, "spot feed identity/provider verification failed", fetched_at,
+            )
+        candle, candle_error = _provisional_candle_from_frame(frame, interval, current, fetched_at)
+        if candle_error:
+            return _provisional_error_payload(symbol, interval, candle_error, fetched_at)
+        provisional, analysis_error = _provisional_analysis(
+            frame, candle, interval, current, fetched_at,
+        )
+        if analysis_error:
+            return _provisional_error_payload(symbol, interval, analysis_error, fetched_at, candle)
+        return {
+            "ok": True,
+            "symbol": symbol,
+            "interval": interval,
+            "source": "spot",
+            "provider": "twelvedata",
+            "fetchedAt": fetched_at,
+            "candle": candle,
+            "provisional": provisional,
+            "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 - provider/network boundary
+        print(f"[feeds] twelvedata provisional candle failed: {type(exc).__name__}")
+        return _provisional_error_payload(
+            symbol, interval, "Twelve Data provisional analysis unavailable", fetched_at,
+        )
 
 
 def _current_unavailable(kind, symbol, provider, error):
