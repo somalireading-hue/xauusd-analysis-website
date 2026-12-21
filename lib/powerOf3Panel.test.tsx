@@ -4,6 +4,7 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 
 import PowerOf3Panel from "@/app/components/PowerOf3Panel"
+import LivePowerOf3Panel from "@/app/components/LivePowerOf3Panel"
 import { RiskMap } from "@/app/components/panels"
 import type { RiskPlan } from "@/lib/risk"
 import { analyzePowerOf3 } from "./powerOf3"
@@ -25,7 +26,7 @@ function panelText(result: ReturnType<typeof analyzePowerOf3>): string {
   return textOf(renderToStaticMarkup(<PowerOf3Panel result={result} selectedInterval="1h" />))
 }
 
-test("nonempty PO3 panel renders its chart, LONG trade levels and session table", () => {
+test("nonempty PO3 panel renders its chart, historical entry record and session table", () => {
   const { bars, asOf } = powerOf3Fixture()
   const result = analyzePowerOf3(bars, { asOf })
   const trade = result.sessions.find((item) => item.key === "2026-12-14")?.trade
@@ -40,7 +41,9 @@ test("nonempty PO3 panel renders its chart, LONG trade levels and session table"
   assert.match(text, /10 AM Power of 3 · Trade Map/)
   assert.match(text, /Open > Low > High/)
   assert.doesNotMatch(text, /→|▲|▼/)
-  assert.match(text, /CURRENT TRADE LEVELS/)
+  assert.match(text, /LATEST CLOSED-CANDLE ENTRY/)
+  assert.match(text, /Historical reference only; not a current entry or live order/)
+  assert.doesNotMatch(text, /CURRENT TRADE LEVELS/)
   assert.match(text, /Data snapshot/)
   assert.match(text, /LONG/)
   assert.match(text, new RegExp(trade.price.toFixed(2)))
@@ -50,14 +53,41 @@ test("nonempty PO3 panel renders its chart, LONG trade levels and session table"
   assert.doesNotMatch(text, /No complete session open/)
 })
 
+test("unavailable live history keeps historical phases and previous opens visible", () => {
+  const { bars, asOf } = powerOf3Fixture()
+  const result = analyzePowerOf3(bars, { asOf })
+  const trade = result.sessions.find((item) => item.trade)?.trade
+  assert.ok(trade)
+
+  const html = renderToStaticMarkup(
+    <LivePowerOf3Panel fallbackResult={result} options={{}} selectedInterval="1h" />,
+  )
+  const text = textOf(html)
+
+  assert.match(text, /CURRENT PO3 UNAVAILABLE/)
+  assert.match(text, /HISTORICAL CACHED SUPABASE SNAPSHOT/)
+  assert.match(text, /stale snapshot state, not current confirmations/)
+  assert.match(text, /HISTORICAL SESSION/)
+  assert.match(text, /Accum\./)
+  assert.match(text, /Manip\./)
+  assert.match(text, /Distrib\./)
+  assert.match(text, /PREVIOUS SESSION OPENS & ENTRIES/)
+  assert.match(text, /Session open/)
+  assert.match(text, /Confirmed entry/)
+  assert.match(text, new RegExp(trade.price.toFixed(2)))
+  assert.match(text, /Historical closed-candle record; not a current entry, signal, or live order/)
+  assert.doesNotMatch(html, /chart-forming-candle/)
+})
+
 test("forming sweep renders as pending with no confirmed M or current entry", () => {
   const { bars, start } = powerOf3Fixture()
   const result = analyzePowerOf3(bars, { asOf: start * 1000 + 7.5 * HOUR * 1000 })
   const text = panelText(result)
   assert.match(text, /pending/i)
   assert.match(text, /Forming low wick/i)
-  assert.match(text, /No current-session entry/)
-  assert.doesNotMatch(text, /CURRENT TRADE LEVELS[\s\S]*LONG/)
+  assert.match(text, /No entry is marked in the latest cached session/)
+  assert.match(text, /CURRENT PO3 STATUS/)
+  assert.doesNotMatch(text, /LATEST CLOSED-CANDLE ENTRY/)
 })
 
 test("a later forming sweep is visible beside confirmed M without becoming an entry", () => {
@@ -78,7 +108,7 @@ test("a later forming sweep is visible beside confirmed M without becoming an en
   assert.equal(current.pendingManipulation?.sweepPrice, 99.2)
   assert.match(text, /Forming sweep/)
   assert.match(text, /99\.20/)
-  assert.match(text, /No current-session entry/)
+  assert.match(text, /No entry is marked in the latest cached session/)
 })
 
 test("unreclaimed sweep renders M and its stop but explicitly has no entry", () => {
@@ -91,7 +121,7 @@ test("unreclaimed sweep renders M and its stop but explicitly has no entry", () 
   assert.match(text, /awaiting close back above/i)
   assert.match(text, /Sweep stop/)
   assert.match(text, /99\.49/)
-  assert.match(text, /No current-session entry/)
+  assert.match(text, /No entry is marked in the latest cached session/)
   assert.match(text, /Awaiting close/)
 })
 
@@ -106,7 +136,7 @@ test("counter-bias sweep renders a visible conflict rather than a trade", () => 
   const text = panelText(result)
   assert.match(text, /BIAS CONFLICT/)
   assert.match(text, /No counter-bias entry is allowed/)
-  assert.match(text, /No current-session entry/)
+  assert.match(text, /No entry is marked in the latest cached session/)
 })
 
 test("ATR strip is volatility-only and cannot render a generic bearish trade plan", () => {

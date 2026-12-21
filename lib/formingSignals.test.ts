@@ -6,6 +6,7 @@ import {
   formingPo3Preview,
   formingPriceAlerts,
   formingPreviewContext,
+  formingStructureRead,
 } from "./formingSignals"
 import { HOUR, powerOf3Fixture } from "./powerOf3.fixtures"
 
@@ -111,4 +112,24 @@ test("PO3 forming sweep remains pending and cannot become an official trade", ()
   assert.equal(preview.manipulation.sweepPrice, 99.6)
   assert.match(preview.reason, /forming|pending/i)
   assert.equal("trade" in preview, false)
+})
+
+test("provisional structure read is descriptive and never an official signal", () => {
+  const bullish = formingStructureRead(110, 105, 100)
+  assert.equal(bullish.tone, "bullish")
+  assert.equal(bullish.official, false)
+  assert.match(bullish.detail, /not an entry signal/)
+
+  const bearish = formingStructureRead(90, 105, 100)
+  assert.equal(bearish.tone, "bearish")
+  assert.equal(bearish.official, false)
+
+  const mixed = formingStructureRead(102, 105, 100)
+  assert.equal(mixed.tone, "mixed")
+  assert.equal(mixed.official, false)
+
+  const unavailable = formingStructureRead(102, null, 100)
+  assert.equal(unavailable.tone, "unavailable")
+  assert.equal(unavailable.official, false)
+  assert.match(unavailable.detail, /forming price alone/)
 })

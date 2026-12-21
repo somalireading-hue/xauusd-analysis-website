@@ -488,6 +488,154 @@ def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
         return _live_candle_error(symbol, interval, "Twelve Data live candle unavailable", fetched_at)
 
 
+def _live_history_error(symbol, interval, error, fetched_at=None):
+    """Return an empty, explicitly identified history response."""
+    payload = _live_candle_error(symbol, interval, error, fetched_at)
+    payload["history"] = []
+    payload["historyTruncated"] = False
+    payload["historyFresh"] = False
+    return payload
+
+
+def _live_history_from_frame(frame, interval, current, fetched_at):
+    """Validate a spot frame and label closed/forming rows at one clock.
+
+    This is a display/data path only. It deliberately does not call the analysis
+    engine or create any official artifact.
+    """
+    if frame is None or len(frame) == 0:
+        return None, None, False, "Twelve Data spot history unavailable", False
+    attrs = getattr(frame, "attrs", {}) or {}
+    if (attrs.get("symbol") != SPOT_SYMBOL or attrs.get("source") != SPOT_SOURCE
+            or attrs.get("provider") != "twelvedata"):
+        return None, None, False, "Spot feed identity/provider verification failed", False
+    required = {"time", "open", "high", "low", "close"}
+    if not required.issubset(set(frame.columns)):
+        return None, None, False, "Spot history OHLC columns are missing", False
+    if spot_frame_time_error(frame, now=current):
+        return None, None, False, "Spot history contains an invalid or future timestamp", False
+
+    work = frame.copy()
+    work["time"] = pd.to_datetime(work["time"], utc=True, errors="coerce")
+    if work["time"].isna().any() or work["time"].duplicated().any():
+        return None, None, False, "Spot history timestamps are invalid or duplicated", False
+    for name in ("open", "high", "low", "close"):
+        work[name] = pd.to_numeric(work[name], errors="coerce")
+    if "volume" not in work.columns:
+        work["volume"] = 0.0
+    work["volume"] = pd.to_numeric(work["volume"], errors="coerce")
+    work = work.sort_values("time", kind="stable").reset_index(drop=True)
+    interval_seconds = INTERVAL_SECONDS[interval]
+    interval_delta = pd.Timedelta(seconds=interval_seconds)
+    rows = []
+    forming_indexes = []
+    for index, item in work.iterrows():
+        open_time = item["time"]
+        if int(open_time.timestamp()) % interval_seconds != 0:
+            return None, None, False, "Spot history candle is not interval aligned", False
+        if open_time > current:
+            return None, None, False, "Spot history contains a future candle", False
+        elapsed = open_time + interval_delta <= current
+        forming = open_time <= current < open_time + interval_delta
+        if not elapsed and not forming:
+            return None, None, False, "Spot history contains an invalid candle state", False
+        prices = [float(item[name]) for name in ("open", "high", "low", "close")]
+        volume = float(item["volume"])
+        open_, high, low, close = prices
+        if (not all(math.isfinite(value) and value > 0 for value in prices)
+                or high < max(open_, close, low) or low > min(open_, close, high)
+                or not math.isfinite(volume) or volume < 0):
+            return None, None, False, "Spot history OHLCV is invalid", False
+        if forming:
+            forming_indexes.append(index)
+        rows.append({
+            "symbol": SPOT_SYMBOL,
+            "interval": interval,
+            "source": SPOT_SOURCE,
+            "provider": "twelvedata",
+            "time": open_time.isoformat().replace("+00:00", "Z"),
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+            "status": "closed" if elapsed else "forming",
+            "closed": bool(elapsed),
+        })
+    if len(forming_indexes) > 1 or (forming_indexes and forming_indexes[0] != len(rows) - 1):
+        return None, None, False, "Spot history has an invalid forming row", False
+    differences = work["time"].diff().dt.total_seconds()
+    truncated = any(
+        float(differences.iloc[position]) != interval_seconds
+        for position in range(1, len(work))
+    )
+    candle = None
+    if rows and rows[-1]["status"] == "forming":
+        latest = rows[-1]
+        candle = {
+            **latest,
+            "checkedAt": fetched_at,
+        }
+    latest_end = None
+    if rows:
+        latest_end = pd.Timestamp(rows[-1]["time"]) + interval_delta
+    history_fresh = bool(
+        rows and (
+            rows[-1]["status"] == "forming"
+            or current - latest_end <= datetime.timedelta(minutes=5)
+        )
+    )
+    return rows, candle, truncated, None, history_fresh
+
+
+def fetch_spot_live_history(symbol=SPOT_SYMBOL, interval="1h", now=None):
+    """Return validated, read-only Twelve Data spot history for the dashboard.
+
+    The response contains closed rows and at most one current forming row. It
+    never invokes provisional/official analysis, persistence, backtests, paper
+    positions, or a futures fallback. A valid history can have no forming row;
+    callers must still check ``historyFresh`` before presenting it as live.
+    """
+    if symbol != SPOT_SYMBOL:
+        raise ValueError("live history only supports XAU/USD spot")
+    if interval not in {"1h", "4h"}:
+        raise ValueError("live history supports only 1h and 4h intervals")
+    current = _live_candle_clock(now)
+    fetched_at = current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    if not os.getenv("TWELVE_DATA_API_KEY"):
+        return _live_history_error(symbol, interval, "Twelve Data API key is not configured", fetched_at)
+    try:
+        frame = fetch_spot_candles(
+            symbol=SPOT_SYMBOL, interval=interval, outputsize=200, require_interval=True,
+        )
+        if now is None:
+            current = _live_candle_clock()
+        fetched_at = current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        if frame is None:
+            return _live_history_error(symbol, interval, "Twelve Data spot history unavailable", fetched_at)
+        rows, candle, truncated, error, history_fresh = _live_history_from_frame(
+            frame, interval, current, fetched_at,
+        )
+        if error:
+            return _live_history_error(symbol, interval, error, fetched_at)
+        return {
+            "ok": True,
+            "symbol": symbol,
+            "interval": interval,
+            "source": "spot",
+            "provider": "twelvedata",
+            "fetchedAt": fetched_at,
+            "candle": candle,
+            "history": rows,
+            "historyTruncated": truncated,
+            "historyFresh": history_fresh,
+            "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001 - provider/network boundary
+        print(f"[feeds] twelvedata live history failed: {type(exc).__name__}")
+        return _live_history_error(symbol, interval, "Twelve Data live history unavailable", fetched_at)
+
+
 def _provisional_error_payload(symbol, interval, error, fetched_at, candle=None):
     """Keep a valid forming price separate from an unavailable analysis."""
     return {

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import FormingCandlePanel from "../app/components/FormingCandlePanel"
 import { LiveCandleProvider } from "../app/components/LiveCandles"
 import { normalizeLiveCandle, type LiveCandlePayload } from "./liveCandleModel"
+import type { OhlcBar } from "./indicators"
 
 function payload(): LiveCandlePayload {
   const now = Date.now()
@@ -69,11 +70,11 @@ function payload(): LiveCandlePayload {
   }
 }
 
-function renderPanel(raw: LiveCandlePayload) {
+function renderPanel(raw: LiveCandlePayload, closedCandles: OhlcBar[] = []) {
   const normalized = normalizeLiveCandle(raw, "1h")
   return renderToStaticMarkup(
     <LiveCandleProvider initialData={{ "1h": normalized }}>
-      <FormingCandlePanel interval="1h" closedCandles={[]} po3ClosedCandles={[]} />
+      <FormingCandlePanel interval="1h" closedCandles={closedCandles} po3ClosedCandles={[]} />
     </LiveCandleProvider>,
   )
 }
@@ -103,4 +104,25 @@ test("panel shows an honest unavailable state instead of fabricated indicators",
   assert.match(html, /Provisional engine unavailable/)
   assert.doesNotMatch(html, /3650\.00/)
   assert.doesNotMatch(html, /P\? SCAN/)
+})
+
+test("panel gives an objective structure read and explains disconnected cached history", () => {
+  const now = Date.now()
+  const formingOpen = Math.floor(now / 3_600_000) * 3_600_000
+  const staleTime = formingOpen / 1000 - 48 * 3_600
+  const closed: OhlcBar[] = [{
+    time: staleTime,
+    open: 3600,
+    high: 3610,
+    low: 3590,
+    close: 3605,
+  }]
+  const html = renderPanel(payload(), closed)
+
+  assert.match(html, /PROVISIONAL MARKET READ/)
+  assert.match(html, /Provisional bullish structure/)
+  assert.match(html, /not an entry signal/)
+  assert.match(html, /CACHE THROUGH/)
+  assert.match(html, /Supplemental cached-history previews are disabled/)
+  assert.match(html, /48 intervals later/)
 })

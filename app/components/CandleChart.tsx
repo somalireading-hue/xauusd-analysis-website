@@ -20,11 +20,8 @@ import {
 } from "lightweight-charts"
 
 import { dedupeMarkers, type ChartMarker } from "@/lib/chartMarkers"
-import { liveSpotChartPresentation } from "@/lib/liveChart"
-import {
-  selectChartLiveCandle,
-  type LiveCandleInterval,
-} from "@/lib/liveCandleModel"
+import { liveSpotChartPresentation, resolveLiveChartHistory } from "@/lib/liveChart"
+import { type LiveCandleInterval } from "@/lib/liveCandleModel"
 import { useOptionalCurrentQuoteState, utcClock } from "./CurrentQuotes"
 import { useOptionalLiveCandleState } from "./LiveCandles"
 export type { ChartMarker } from "@/lib/chartMarkers"
@@ -155,6 +152,8 @@ interface Props {
   liveSpot?: boolean
   /** Show a provider-verified forming candle on a separate visual series. */
   liveCandleInterval?: LiveCandleInterval
+  /** Hide cached scan overlays when fresh provider candles replace their base. */
+  cachedOverlays?: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -598,11 +597,14 @@ export default function CandleChart({
   rightOffsetPixels = 0,
   liveSpot = false,
   liveCandleInterval,
+  cachedOverlays = false,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<any>(null)
+  const markerPluginRef = useRef<any>(null)
   const liveSeriesRef = useRef<any>(null)
+  const liveMarkerPluginRef = useRef<any>(null)
   const cleanDataRef = useRef<ChartCandle[]>([])
   const livePriceLineRef = useRef<IPriceLine | null>(null)
   const formingMode = liveCandleInterval != null
@@ -629,22 +631,41 @@ export default function CandleChart({
   const liveCandlePayload = liveCandleInterval
     ? liveCandleState?.data[liveCandleInterval]
     : undefined
-  const closedHistoryForLive = data
-    .filter((candle) => candle && isFinite(candle.time) && candle.time > 0)
-    .map((candle) => ({ time: candle.time }))
-    .sort((a, b) => a.time - b.time)
-  const liveCandleSelection = liveCandleInterval
-    ? selectChartLiveCandle(liveCandlePayload, liveCandleInterval, closedHistoryForLive)
+  const liveHistory = liveCandleInterval
+    ? resolveLiveChartHistory(data, liveCandlePayload, liveCandleInterval)
     : null
-  const formingCandle = liveCandleSelection?.candle ?? null
+  // The main series contains closed rows only. The forming row is rendered by
+  // the separate, explicitly labelled live series below.
+  const chartData: ChartCandle[] = liveHistory?.candles ?? data
+  const formingCandle = liveHistory?.forming ?? null
+  const liveCandleError = liveHistory?.error ?? "Loading live provider history"
+  const hideCachedOverlays = cachedOverlays && liveHistory?.mode === "provider"
+  const displayMarkers = hideCachedOverlays ? [] : markers
+  const displayLines = hideCachedOverlays ? [] : lines
+  const displayZones = hideCachedOverlays ? [] : zones
+  const displayContours = hideCachedOverlays ? [] : contours
+  const displayEmas = hideCachedOverlays ? [] : emas
+  const displayRibbon = hideCachedOverlays ? null : ribbon
+  const displayTrendLines = hideCachedOverlays ? [] : trendLines
+  const displayVerticalLines = hideCachedOverlays ? [] : verticalLines
   const liveCandleBadge = liveCandleInterval ? (
     <div
-      className={`chart-live-price chart-forming-candle${formingCandle ? "" : " is-unavailable"}`}
+      className={`chart-live-price chart-forming-candle${formingCandle ? "" : " is-unavailable"}${liveHistory?.mode === "cached-stale" ? " is-stale" : ""}`}
       role="status"
-      aria-label="XAU/USD forming candle shown on chart"
+      aria-label="XAU/USD provider history shown on chart"
     >
-      <span className="chart-candle-state">{data.length > 0 ? "CACHED CLOSED XAU/USD" : "NO CACHED CLOSED CANDLES"} · {liveCandleInterval.toUpperCase()}</span>
-      <span>FORMING XAU/USD {liveCandleInterval.toUpperCase()} · TWELVE DATA SPOT</span>
+      <span className="chart-candle-state">
+        {liveHistory?.mode === "provider"
+          ? `LIVE PROVIDER HISTORY · ${liveCandleInterval.toUpperCase()}${liveHistory.cachedPrefix ? " + CACHED CONTEXT" : ""}`
+          : liveHistory?.mode === "cached-live"
+            ? "CACHED CLOSED XAU/USD + LIVE FORMING CANDLE"
+            : `${chartData.length > 0 ? "CACHED CLOSED XAU/USD" : "NO CACHED CLOSED CANDLES"} · ${liveCandleInterval.toUpperCase()}`}
+      </span>
+      <span>{formingCandle
+        ? `FORMING XAU/USD ${liveCandleInterval.toUpperCase()} · TWELVE DATA SPOT`
+        : liveHistory?.mode === "provider"
+          ? `PROVIDER CLOSED HISTORY · NO CURRENT FORMING BAR · ${liveCandleInterval.toUpperCase()}`
+          : "LIVE PROVIDER HISTORY UNAVAILABLE"}</span>
       {formingCandle ? (
         <>
           <strong>${formingCandle.close.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
@@ -654,22 +675,24 @@ export default function CandleChart({
       ) : (
         <>
           <strong>— —</strong>
-          <span>{liveCandleSelection?.error ?? "Loading forming candle"}</span>
+          <span>{liveCandleError}</span>
         </>
       )}
+      {liveHistory?.truncated ? <span>HISTORY GAP · ONLY VALIDATED DISPLAY ROWS SHOWN</span> : null}
+      {hideCachedOverlays ? <span>CACHED SCAN OVERLAYS HIDDEN · LIVE PROVIDER CANDLES ONLY</span> : null}
     </div>
   ) : null
   const statusBadge = formingMode ? liveCandleBadge : livePriceBadge
 
   useEffect(() => {
-    if (!ref.current || (data.length === 0 && !formingMode)) return
+    if (!ref.current || (chartData.length === 0 && !formingMode)) return
 
     const container = ref.current
     const t = theme ?? {}
     const background = t.background ?? { type: "solid" as const, color: "#0d1420" }
     const edgeOffsetForWidth = (width: number) => {
       if (!preserveEdgeSpace) return 0
-      const count = Math.max(1, data.length)
+      const count = Math.max(1, chartData.length)
       const pixelsPerBar = Math.max(1, width - 72) / count
       const maxOffset = Math.max(1, Math.floor(count * 0.2))
       return Math.min(maxOffset, Math.max(1, Math.ceil(48 / pixelsPerBar)))
@@ -726,11 +749,18 @@ export default function CandleChart({
     seriesRef.current = series
 
     const cleanData = dedupeBars(
-      data.filter(
+      chartData.filter(
         (d) => d && isFinite(d.open) && isFinite(d.high) && isFinite(d.low) && isFinite(d.close) && d.time > 0,
       ),
     )
     cleanDataRef.current = cleanData
+    const formingChartCandle: ChartCandle | null = formingCandle ? {
+      time: Math.floor(Date.parse(formingCandle.time) / 1000),
+      open: formingCandle.open,
+      high: formingCandle.high,
+      low: formingCandle.low,
+      close: formingCandle.close,
+    } : null
     series.setData(
       cleanData.map((d) => ({
         time: d.time as UTCTimestamp,
@@ -757,9 +787,16 @@ export default function CandleChart({
         })
       : null
     liveSeriesRef.current = liveSeries
+    liveSeries?.setData(formingChartCandle ? [{
+      time: formingChartCandle.time as UTCTimestamp,
+      open: formingChartCandle.open,
+      high: formingChartCandle.high,
+      low: formingChartCandle.low,
+      close: formingChartCandle.close,
+    }] : [])
 
     // EMA line series (drawn above the candles, below markers)
-    for (const ema of emas) {
+    for (const ema of displayEmas) {
       if (!ema.data.length) continue
       const ls = chart.addSeries(LineSeries, {
         color: ema.color,
@@ -778,18 +815,18 @@ export default function CandleChart({
 
     // Primitive layers (drawn behind candles, above background)
     const primitives: ISeriesPrimitive<Time>[] = []
-    if (ribbon && ribbon.top?.length) {
+    if (displayRibbon && displayRibbon.top?.length) {
       try {
-        const rp = new RibbonPrimitive(ribbon)
+        const rp = new RibbonPrimitive(displayRibbon)
         primitives.push(rp)
         series.attachPrimitive(rp)
       } catch {
         // ignore
       }
     }
-    if (zones.length || contours.length || trendLines.length || verticalLines.length) {
+    if (displayZones.length || displayContours.length || displayTrendLines.length || displayVerticalLines.length) {
       try {
-        const zp = new ZonePrimitive(zones, contours, trendLines, verticalLines)
+        const zp = new ZonePrimitive(displayZones, displayContours, displayTrendLines, displayVerticalLines)
         primitives.push(zp)
         series.attachPrimitive(zp)
       } catch {
@@ -797,13 +834,20 @@ export default function CandleChart({
       }
     }
 
-    const cleanMarkers = cleanData.length
-      ? layoutMarkers(markers, cleanData, container.clientWidth)
+    const markerBars = formingChartCandle ? [...cleanData, formingChartCandle] : cleanData
+    const cleanMarkers = markerBars.length
+      ? layoutMarkers(displayMarkers, markerBars, container.clientWidth)
       : []
-    const markerPlugin = cleanMarkers.length ? createSeriesMarkers(series, cleanMarkers) : null
+    const formingTime = formingChartCandle?.time ?? null
+    const closedMarkers = cleanMarkers.filter((marker) => marker.time !== formingTime)
+    const liveMarkers = cleanMarkers.filter((marker) => marker.time === formingTime)
+    const markerPlugin = closedMarkers.length ? createSeriesMarkers(series, closedMarkers) : null
+    const liveMarkerPlugin = liveSeries ? createSeriesMarkers(liveSeries, liveMarkers) : null
+    markerPluginRef.current = markerPlugin
+    liveMarkerPluginRef.current = liveMarkerPlugin
 
     const seenLines = new Set<number>()
-    for (const line of lines) {
+    for (const line of displayLines) {
       if (!isFinite(line.price) || seenLines.has(line.price)) continue
       seenLines.add(line.price)
       series.createPriceLine({
@@ -817,13 +861,16 @@ export default function CandleChart({
     }
 
     const fitTimeRange = (width: number) => {
-      if (!cleanData.length) return
+      const visibleBarCount = cleanData.length + (formingChartCandle ? 1 : 0)
+      if (!visibleBarCount) return
       if (!preserveEdgeSpace) {
+        // The live series already contains the forming row, so fitContent also
+        // includes the current bar instead of fitting only to closed history.
         chart.timeScale().fitContent()
         return
       }
       const offset = edgeOffsetForWidth(width)
-      chart.timeScale().setVisibleLogicalRange({ from: -offset, to: cleanData.length - 1 + offset })
+      chart.timeScale().setVisibleLogicalRange({ from: -offset, to: visibleBarCount - 1 + offset })
     }
     fitTimeRange(container.clientWidth)
 
@@ -855,7 +902,10 @@ export default function CandleChart({
 
     return () => {
       observer.disconnect()
-      markerPlugin?.detach()
+      markerPluginRef.current?.detach()
+      liveMarkerPluginRef.current?.detach()
+      markerPluginRef.current = null
+      liveMarkerPluginRef.current = null
       for (const p of primitives) {
         try {
           series.detachPrimitive(p)
@@ -871,7 +921,7 @@ export default function CandleChart({
       livePriceLineRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(data), JSON.stringify(markers), JSON.stringify(lines), JSON.stringify(zones), JSON.stringify(contours), JSON.stringify(emas), JSON.stringify(ribbon), JSON.stringify(trendLines), JSON.stringify(verticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels, liveSpot, liveCandleInterval])
+  }, [JSON.stringify(chartData), JSON.stringify(displayMarkers), JSON.stringify(displayLines), JSON.stringify(displayZones), JSON.stringify(displayContours), JSON.stringify(displayEmas), JSON.stringify(displayRibbon), JSON.stringify(displayTrendLines), JSON.stringify(displayVerticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels, liveSpot, liveCandleInterval, cachedOverlays])
 
   useEffect(() => {
     if (!quoteMode || !chartRef.current || !seriesRef.current) return
@@ -892,12 +942,7 @@ export default function CandleChart({
     const visibleTime = chart.timeScale().getVisibleLogicalRange()
     const priceScale = chart.priceScale("right")
     const visiblePrice = priceScale.getVisibleRange()
-    const selection = selectChartLiveCandle(
-      liveCandlePayload,
-      liveCandleInterval,
-      cleanDataRef.current,
-    )
-    const candle = selection.candle
+    const candle = formingCandle
     liveSeries.setData(candle ? [{
       time: Math.floor(Date.parse(candle.time) / 1000) as UTCTimestamp,
       open: candle.open,
@@ -906,14 +951,55 @@ export default function CandleChart({
       close: candle.close,
     }] : [])
 
+    // Pending PO3/scan labels may belong to the forming timestamp. Attach them
+    // to the live series so the overlay is not lost on the closed-candle series.
+    const formingTime = candle ? Math.floor(Date.parse(candle.time) / 1000) : null
+    const markerBars = formingTime != null
+      ? [...cleanDataRef.current, {
+          time: formingTime,
+          open: candle!.open,
+          high: candle!.high,
+          low: candle!.low,
+          close: candle!.close,
+        }]
+      : cleanDataRef.current
+    const positioned = markerBars.length
+      ? layoutMarkers(displayMarkers, markerBars, ref.current?.clientWidth ?? 800)
+      : []
+    const closedMarkers = positioned.filter((marker) => marker.time !== formingTime)
+    const liveMarkers = positioned.filter((marker) => marker.time === formingTime)
+    if (!markerPluginRef.current && closedMarkers.length && seriesRef.current) {
+      markerPluginRef.current = createSeriesMarkers(seriesRef.current, closedMarkers)
+    } else {
+      markerPluginRef.current?.setMarkers(closedMarkers)
+    }
+    if (!liveMarkerPluginRef.current && liveSeries) {
+      liveMarkerPluginRef.current = createSeriesMarkers(liveSeries, liveMarkers)
+    } else {
+      liveMarkerPluginRef.current?.setMarkers(liveMarkers)
+    }
+
     // A live refresh must not undo a user's pan or zoom. If there was no
     // visible range yet (empty cached history), fit only to initialize it.
-    if (visibleTime) chart.timeScale().setVisibleLogicalRange(visibleTime)
-    else if (candle || cleanDataRef.current.length) chart.timeScale().fitContent()
+    const formingIndexValue = formingTime != null
+      ? chart.timeScale().timeToIndex(formingTime as UTCTimestamp, true)
+      : null
+    const formingIndex = formingIndexValue == null ? null : Number(formingIndexValue)
+    const atLatestClosedEdge = visibleTime != null &&
+      visibleTime.to >= cleanDataRef.current.length - 1
+    if (visibleTime && formingIndex != null && formingIndex > visibleTime.to && atLatestClosedEdge) {
+      // Cover the initial closed-only fit when a forming row appears later.
+      // Do not pull a user who deliberately panned away from the latest bars.
+      chart.timeScale().setVisibleLogicalRange({ from: visibleTime.from, to: formingIndex })
+    } else if (visibleTime) {
+      chart.timeScale().setVisibleLogicalRange(visibleTime)
+    } else if (candle || cleanDataRef.current.length) {
+      chart.timeScale().fitContent()
+    }
     if (visiblePrice) priceScale.setVisibleRange(visiblePrice)
-  }, [liveCandleInterval, liveCandlePayload, data])
+  }, [liveCandleInterval, liveCandlePayload, JSON.stringify(chartData), JSON.stringify(displayMarkers), formingCandle])
 
-  if (data.length === 0 && !formingMode) {
+  if (chartData.length === 0 && !formingMode) {
     return (
       <div className="chart-empty" style={{ height }}>
         <p>No candles yet — press <strong>Run scan</strong> in the header, or let the daily cron rescan.</p>

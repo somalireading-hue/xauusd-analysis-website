@@ -6,6 +6,7 @@ import {
   formingPo3Preview,
   formingPriceAlerts,
   formingPreviewContext,
+  formingStructureRead,
   selectFormingCandle,
 } from "@/lib/formingSignals"
 import { utcDateTime, type OhlcBar } from "@/lib/indicators"
@@ -14,6 +15,11 @@ import { useOptionalLiveCandleState } from "./LiveCandles"
 
 function money(value: number | null | undefined, digits = 2): string {
   return value == null || !Number.isFinite(value) ? "—" : value.toFixed(digits)
+}
+
+function relation(value: number, reference: number | null | undefined): string {
+  if (reference == null || !Number.isFinite(reference)) return "—"
+  return value > reference ? "above" : value < reference ? "below" : "at"
 }
 
 interface Props {
@@ -60,6 +66,22 @@ export default function FormingCandlePanel({
   const analysisUnavailable = provisional?.error ??
     (!provisional ? "Loading provisional engine analysis" : "Provisional analysis unavailable")
 
+  const indicators = provisional?.ok ? provisional.indicators : null
+  const structure = formingStructureRead(candle?.close, indicators?.ema20, indicators?.ema50)
+  const cachedThroughSeconds = closedCandles.reduce(
+    (latest, bar) => Number.isFinite(bar.time) && bar.time > 0 ? Math.max(latest, bar.time) : latest,
+    0,
+  )
+  const cachedThrough = cachedThroughSeconds > 0
+    ? new Date(cachedThroughSeconds * 1000).toISOString()
+    : null
+  const intervalSeconds = interval === "1h" ? 3_600 : 14_400
+  const cacheGapSeconds = candle && cachedThroughSeconds > 0
+    ? Math.floor(Date.parse(candle.time) / 1000) - cachedThroughSeconds
+    : null
+  const cacheGapBars = cacheGapSeconds == null ? null : Math.round(cacheGapSeconds / intervalSeconds)
+  const cacheDisconnected = cacheGapBars != null && cacheGapBars !== 1
+
   return (
     <section className="forming-panel" aria-labelledby="forming-panel-title">
       <div className="forming-panel-head">
@@ -101,6 +123,25 @@ export default function FormingCandlePanel({
               <span>CHECKED {utcDateTime(candle.checkedAt)}</span>
             </div>
           </div>
+
+          <div className="forming-market-read" data-tone={structure.tone}>
+            <div className="forming-read-copy">
+              <span>PROVISIONAL MARKET READ · NOT AN ENTRY SIGNAL</span>
+              <strong>{structure.title}</strong>
+              <p>{structure.detail}</p>
+            </div>
+            <dl className="forming-read-facts">
+              <div><dt>PRICE / EMA20</dt><dd>{relation(candle.close, indicators?.ema20)}</dd></div>
+              <div><dt>PRICE / EMA50</dt><dd>{relation(candle.close, indicators?.ema50)}</dd></div>
+              <div><dt>CACHE THROUGH</dt><dd>{cachedThrough ? utcDateTime(cachedThrough) : "—"}</dd></div>
+            </dl>
+          </div>
+          {cacheDisconnected ? (
+            <p className="forming-cache-warning" role="status">
+              Cached closed history ends {cachedThrough ? utcDateTime(cachedThrough) : "unknown"}; the live bar is {cacheGapBars} intervals later.
+              Supplemental cached-history previews are disabled, while the independent provider read remains provisional. Official panels are unchanged.
+            </p>
+          ) : null}
 
           <div className="forming-indicator-grid" aria-label="Provisional forming-candle indicators">
             {[

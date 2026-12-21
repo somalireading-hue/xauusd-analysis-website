@@ -881,18 +881,25 @@ export function analyzePowerOf3(candles: OhlcBar[], options: PowerOf3Options = {
       const eligibleTime = Math.max(signalTime, scheduledEntryTime)
       // Never skip a missing 10:00/next candle and enter at a later open.
       const entryPosition = entries.findIndex(
-        (entry, index) => index > reclaimPosition && entry.bar.time === eligibleTime && entry.bar.time * 1000 <= asOfMs,
+        (entry, index) => index > reclaimPosition && entry.bar.time === eligibleTime &&
+          entry.bar.time * 1000 <= asOfMs && completed[entry.index],
       )
       if (entryPosition < 0) {
+        const entryCandidate = entries.find(
+          (entry, index) => index > reclaimPosition && entry.bar.time === eligibleTime && entry.bar.time * 1000 <= asOfMs,
+        )
+        const awaitingClose = entryCandidate != null && !completed[entryCandidate.index]
         const awaitingOpen = eligibleTime * 1000 > asOfMs
-        session.status = awaitingOpen && !isPastSession ? "ready" : "no-trade"
-        session.reason = awaitingOpen
-          ? signalTime < scheduledEntryTime
-            ? `${manipulation.reason} Entry is scheduled for the ${String(settings.entryHour).padStart(2, "0")}:00 open; M was not delayed by the entry window.`
-            : `${manipulation.reason} Entry awaits the next candle open at ${iso(eligibleTime)}.`
-          : !entryWindow && signalTime <= scheduledEntryTime
-            ? `${manipulation.reason} No entry: the ${String(settings.entryHour).padStart(2, "0")}:00 candle is missing from the 1H data.`
-            : `${manipulation.reason} No entry: the required next-open candle at ${iso(eligibleTime)} is missing from the cached session data.`
+        session.status = (awaitingOpen || awaitingClose) && !isPastSession ? "ready" : "no-trade"
+        session.reason = awaitingClose
+          ? `${manipulation.reason} Entry is pending: the required entry candle at ${iso(eligibleTime)} is still forming and cannot confirm an entry, stop, or target.`
+          : awaitingOpen
+            ? signalTime < scheduledEntryTime
+              ? `${manipulation.reason} Entry is scheduled for the ${String(settings.entryHour).padStart(2, "0")}:00 open; M was not delayed by the entry window.`
+              : `${manipulation.reason} Entry awaits the next candle open at ${iso(eligibleTime)}.`
+            : !entryWindow && signalTime <= scheduledEntryTime
+              ? `${manipulation.reason} No entry: the ${String(settings.entryHour).padStart(2, "0")}:00 candle is missing from the 1H data.`
+              : `${manipulation.reason} No entry: the required next-open candle at ${iso(eligibleTime)} is missing or not fully elapsed.`
       } else {
         const entryBar = entries[entryPosition].bar
         const stop = manipulation.stop
