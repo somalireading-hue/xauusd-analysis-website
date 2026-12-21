@@ -754,6 +754,13 @@ export default function CandleChart({
       ),
     )
     cleanDataRef.current = cleanData
+    const formingChartCandle: ChartCandle | null = formingCandle ? {
+      time: Math.floor(Date.parse(formingCandle.time) / 1000),
+      open: formingCandle.open,
+      high: formingCandle.high,
+      low: formingCandle.low,
+      close: formingCandle.close,
+    } : null
     series.setData(
       cleanData.map((d) => ({
         time: d.time as UTCTimestamp,
@@ -780,6 +787,13 @@ export default function CandleChart({
         })
       : null
     liveSeriesRef.current = liveSeries
+    liveSeries?.setData(formingChartCandle ? [{
+      time: formingChartCandle.time as UTCTimestamp,
+      open: formingChartCandle.open,
+      high: formingChartCandle.high,
+      low: formingChartCandle.low,
+      close: formingChartCandle.close,
+    }] : [])
 
     // EMA line series (drawn above the candles, below markers)
     for (const ema of displayEmas) {
@@ -820,13 +834,6 @@ export default function CandleChart({
       }
     }
 
-    const formingChartCandle: ChartCandle | null = formingCandle ? {
-      time: Math.floor(Date.parse(formingCandle.time) / 1000),
-      open: formingCandle.open,
-      high: formingCandle.high,
-      low: formingCandle.low,
-      close: formingCandle.close,
-    } : null
     const markerBars = formingChartCandle ? [...cleanData, formingChartCandle] : cleanData
     const cleanMarkers = markerBars.length
       ? layoutMarkers(displayMarkers, markerBars, container.clientWidth)
@@ -854,13 +861,16 @@ export default function CandleChart({
     }
 
     const fitTimeRange = (width: number) => {
-      if (!cleanData.length) return
+      const visibleBarCount = cleanData.length + (formingChartCandle ? 1 : 0)
+      if (!visibleBarCount) return
       if (!preserveEdgeSpace) {
+        // The live series already contains the forming row, so fitContent also
+        // includes the current bar instead of fitting only to closed history.
         chart.timeScale().fitContent()
         return
       }
       const offset = edgeOffsetForWidth(width)
-      chart.timeScale().setVisibleLogicalRange({ from: -offset, to: cleanData.length - 1 + offset })
+      chart.timeScale().setVisibleLogicalRange({ from: -offset, to: visibleBarCount - 1 + offset })
     }
     fitTimeRange(container.clientWidth)
 
@@ -971,8 +981,21 @@ export default function CandleChart({
 
     // A live refresh must not undo a user's pan or zoom. If there was no
     // visible range yet (empty cached history), fit only to initialize it.
-    if (visibleTime) chart.timeScale().setVisibleLogicalRange(visibleTime)
-    else if (candle || cleanDataRef.current.length) chart.timeScale().fitContent()
+    const formingIndexValue = formingTime != null
+      ? chart.timeScale().timeToIndex(formingTime as UTCTimestamp, true)
+      : null
+    const formingIndex = formingIndexValue == null ? null : Number(formingIndexValue)
+    const atLatestClosedEdge = visibleTime != null &&
+      visibleTime.to >= cleanDataRef.current.length - 1
+    if (visibleTime && formingIndex != null && formingIndex > visibleTime.to && atLatestClosedEdge) {
+      // Cover the initial closed-only fit when a forming row appears later.
+      // Do not pull a user who deliberately panned away from the latest bars.
+      chart.timeScale().setVisibleLogicalRange({ from: visibleTime.from, to: formingIndex })
+    } else if (visibleTime) {
+      chart.timeScale().setVisibleLogicalRange(visibleTime)
+    } else if (candle || cleanDataRef.current.length) {
+      chart.timeScale().fitContent()
+    }
     if (visiblePrice) priceScale.setVisibleRange(visiblePrice)
   }, [liveCandleInterval, liveCandlePayload, JSON.stringify(chartData), JSON.stringify(displayMarkers), formingCandle])
 
