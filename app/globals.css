@@ -169,7 +169,8 @@ body {
   max-width: 470px;
 }
 
-.header-controls .run-scan { flex-basis: 100%; justify-content: flex-end; }
+.header-controls .run-scan { flex-basis: 100%; flex-direction: column; align-items: flex-end; justify-content: center; gap: 6px; }
+.header-controls .run-scan button { flex: none; white-space: nowrap; }
 .header-controls .run-scan-note { display: none; }
 
 /* live spot ticker */
@@ -415,9 +416,9 @@ body {
 
 .run-scan button:disabled { opacity: 0.55; cursor: wait; }
 
-.run-scan-ok { font-family: var(--font-mono); font-size: 11px; color: #34f5c5; letter-spacing: 0.06em; }
-.run-scan-skip { font-family: var(--font-mono); font-size: 11px; color: #f5c542; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
-.run-scan-error { font-family: var(--font-mono); font-size: 11px; color: #ff5f7e; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-scan-ok { font-family: var(--font-mono); font-size: 11px; color: #34f5c5; letter-spacing: 0.04em; line-height: 1.45; max-width: 440px; text-align: right; white-space: normal; overflow-wrap: anywhere; }
+.run-scan-skip { font-family: var(--font-mono); font-size: 11px; color: #f5c542; letter-spacing: 0.04em; line-height: 1.45; max-width: 440px; text-align: right; white-space: normal; overflow-wrap: anywhere; }
+.run-scan-error { font-family: var(--font-mono); font-size: 11px; color: #ff5f7e; line-height: 1.45; max-width: 440px; text-align: right; white-space: normal; overflow-wrap: anywhere; }
 .run-scan-note { font-size: 9.5px; color: #5b6b82; font-family: var(--font-mono); letter-spacing: 0.05em; }
 
 /* ================================================================== */
@@ -1346,7 +1347,8 @@ body {
 @media (max-width: 1100px) and (min-width: 721px) {
   .header-cluster { flex-wrap: wrap; justify-content: flex-start; }
   .header-controls { flex-basis: 100%; max-width: 100%; justify-content: flex-start; }
-  .header-controls .run-scan { justify-content: flex-start; }
+  .header-controls .run-scan { align-items: flex-start; }
+  .header-controls .run-scan-ok, .header-controls .run-scan-skip, .header-controls .run-scan-error { text-align: left; }
 }
 
 @media (max-width: 900px) {
@@ -1410,7 +1412,8 @@ body {
   .current-quote-provider { font-size: 8px; }
   .current-quote-status { font-size: 7px; }
   .current-quote-time { font-size: 6.8px; }
-  .feed-badge { padding: 6px 11px; }
+  .feed-badge { padding: 6px 9px; gap: 6px; letter-spacing: 0.05em; }
+  .feed-badge i { width: 6px; height: 6px; flex: none; }
   .interval-toggle a { padding: 7px 12px; font-size: 11px; }
   .spot-ticker {
     order: 0;
@@ -1426,12 +1429,32 @@ body {
   .spot-delta { order: 2; }
   .spot-sync { order: 3; display: none; }
   .scan-meta { display: none; }
-  .feed-badge { order: 1; font-size: 10px; }
-  .interval-toggle { order: 2; margin-left: auto; }
-  .run-scan { order: 3; width: 100%; gap: 8px; }
-  .run-scan button { flex: 1; width: 100%; padding: 10px 14px; font-size: 13px; border-radius: 9px; }
+  .feed-badge { order: 1; font-size: 9px; white-space: nowrap; }
+  .interval-toggle { order: 2; margin-left: auto; flex: none; }
+  /* Keep the manual-scan button full width on one line and stack its feedback
+     below it; never squeeze the button next to a multi-line log column. */
+  .header-controls .run-scan {
+    order: 3;
+    flex: 0 0 100%;
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .header-controls .run-scan button { flex: 0 0 auto; width: 100%; padding: 11px 14px; font-size: 13px; border-radius: 9px; white-space: nowrap; }
   .run-scan-note { display: none; }
-  .run-scan-ok, .run-scan-skip, .run-scan-error { font-size: 10px; white-space: normal; }
+  .run-scan-ok, .run-scan-skip, .run-scan-error {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    font-size: 10.5px;
+    line-height: 1.5;
+    letter-spacing: 0.03em;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 
   .pane-grid { gap: 12px; }
   .pane { border-radius: 12px; }

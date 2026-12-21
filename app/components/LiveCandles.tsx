@@ -16,7 +16,9 @@ import {
   type LiveCandlePayload,
 } from "@/lib/liveCandleModel"
 
-const REFRESH_MS = 30_000
+// One 1h and one 4h history request cost two Twelve Data credits per cycle.
+// 60s keeps display history fresh while staying well inside provider minute budgets.
+const REFRESH_MS = 60_000
 
 export interface LiveCandleState {
   data: LiveCandleMap
@@ -53,25 +55,41 @@ export function LiveCandleProvider({
 }) {
   const [data, setData] = useState<LiveCandleMap>(initialData)
 
+  // Pick up fresh server-rendered history when router.refresh() reloads it.
+  useEffect(() => {
+    setData(initialData)
+  }, [initialData])
+
   useEffect(() => {
     let active = true
-    const refresh = async () => {
-      const rows = await Promise.all(LIVE_CANDLE_INTERVALS.map((interval) =>
-        fetchLiveCandle(interval),
-      ))
+    const refreshIntervals = async (targets: readonly LiveCandleInterval[]) => {
+      if (!targets.length) return
+      const rows = await Promise.all(targets.map((interval) => fetchLiveCandle(interval)))
       if (!active) return
-      setData({
-        "1h": rows[0],
-        "4h": rows[1],
+      setData((previous) => {
+        const next: LiveCandleMap = { ...previous }
+        targets.forEach((interval, index) => {
+          next[interval] = rows[index]
+        })
+        return next
       })
     }
 
-    void refresh()
-    const timer = window.setInterval(refresh, REFRESH_MS)
+    // Server render already fetched these histories moments ago; only fetch on
+    // mount what the server could not supply instead of doubling provider calls.
+    const missing = LIVE_CANDLE_INTERVALS.filter((interval) => !initialData[interval])
+    void refreshIntervals(missing)
+
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      void refreshIntervals(LIVE_CANDLE_INTERVALS)
+    }, REFRESH_MS)
     return () => {
       active = false
       window.clearInterval(timer)
     }
+    // Mount once; fresh server payloads arrive through the initialData effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return <LiveCandleContext.Provider value={{ data }}>{children}</LiveCandleContext.Provider>
