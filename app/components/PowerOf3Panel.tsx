@@ -80,9 +80,15 @@ interface Props {
   /** Interval used by the rest of the dashboard; preserved by the settings form. */
   selectedInterval: string
   settingsError?: string | null
+  /** Fresh provider display context; omitted for standalone cached-result tests. */
+  liveHistory?: {
+    fetchedAt: string
+    truncated: boolean
+    hasForming: boolean
+  }
 }
 
-export default function PowerOf3Panel({ result, selectedInterval, settingsError }: Props) {
+export default function PowerOf3Panel({ result, selectedInterval, settingsError, liveHistory }: Props) {
   const { settings } = result
   const chartData = tailBars(result.candles, 180)
   const firstTime = chartData[0]?.time ?? 0
@@ -417,7 +423,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
         <span className="pane-tag">PO3</span>
         <h2 className="pane-title" id="po3-title">10 AM Power of 3 · Trade Map</h2>
         <span className="pane-hint">O &gt; L &gt; H · O &gt; H &gt; L</span>
-        <span className="po3-engine-badge">{intervalLabel} ENGINE · {result.tradeCount} MARKED</span>
+        <span className="po3-engine-badge">{liveHistory ? "LIVE " : ""}{intervalLabel} ENGINE · {result.tradeCount} MARKED</span>
       </div>
 
       <form className="po3-controls" method="get" action="/">
@@ -450,9 +456,26 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
       {settingsError ? <div className="po3-settings-error" role="alert">{settingsError}. Invalid values were replaced with safe defaults.</div> : null}
 
       <div className="po3-analysis-context" role="status">
-        <span><strong>CLOSED-CANDLE ENGINE</strong> · snapshot {snapshotLabel} UTC</span>
-        <span>Live forming bars are separate. A new entry requires a closed candle and a fresh engine result; historical entries below are records, not live orders.</span>
+        <span>
+          <strong>{liveHistory ? "LIVE TWELVE DATA SPOT HISTORY" : "CLOSED-CANDLE ENGINE"}</strong>
+          {" · "}snapshot {snapshotLabel} UTC{liveHistory ? ` · fetched ${formatPo3Time(Date.parse(liveHistory.fetchedAt) / 1000, "UTC")} UTC` : ""}
+        </span>
+        <span>
+          {liveHistory
+            ? "Validated provider candles drive this display. A forming bar is pending/display only and can never confirm an entry, stop, target, signal, backtest, paper position, or trade."
+            : "Live forming bars are separate. A new entry requires a closed candle and a fresh engine result; historical entries below are records, not live orders."}
+        </span>
       </div>
+      {liveHistory?.truncated ? (
+        <div className="po3-settings-error" role="status">
+          Provider history contains a gap; PO3 uses only the latest contiguous segment. Missing or insufficient history is shown as unavailable rather than filled from the old cache.
+        </div>
+      ) : null}
+      {liveHistory?.hasForming ? (
+        <div className="po3-settings-error" role="status">
+          FORMING BAR · PENDING/DISPLAY ONLY · no forming candle can confirm a PO3 entry or official result.
+        </div>
+      ) : null}
 
       <div className="po3-body">
         <div className="po3-chart-wrap">
@@ -529,7 +552,9 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
                 ) : null}
               </>
             ) : (
-              <p className="po3-reason">No complete session open is present in the cached 1H candles. Run a scan to populate the chart.</p>
+              <p className="po3-reason">{liveHistory
+                ? "No complete session open is present in the validated provider history. Current PO3 is unavailable."
+                : "No complete session open is present in the cached 1H candles. Run a scan to populate the chart."}</p>
             )}
           </div>
 
@@ -554,11 +579,15 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
                   <div><dt>Risk</dt><dd>{money(levelSession.trade.risk)}</dd></div>
                 </dl>
                 <p className="po3-signal-note">
-                  Recorded {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}. Historical reference only; not a current entry or live order.
+                  Recorded {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}. {liveHistory
+                    ? "Confirmed from a fully elapsed closed candle; research signal only, not a live order."
+                    : "Historical reference only; not a current entry or live order."}
                 </p>
               </>
             ) : (
-              <p className="po3-reason">No entry is marked in the latest cached session. {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} Live forming conditions remain pending.</p>
+              <p className="po3-reason">{liveHistory
+                ? "No entry is confirmed in the current provider-history session."
+                : "No entry is marked in the latest cached session."} {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} Live forming conditions remain pending.</p>
             )}
           </div>
         </aside>

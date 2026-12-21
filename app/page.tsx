@@ -24,14 +24,14 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
-import FormingCandlePanel from "@/app/components/FormingCandlePanel"
+import LivePowerOf3Panel from "@/app/components/LivePowerOf3Panel"
 import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
 import { LiveCandleProvider } from "@/app/components/LiveCandles"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
-import PowerOf3Panel from "@/app/components/PowerOf3Panel"
 import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
+import { getLiveCandleHistory } from "@/lib/liveCandles"
 import { getCurrentQuotes } from "@/lib/quotes"
 import { feedLabel } from "@/lib/feed"
 import { buildSignalMarkers } from "@/lib/signalMarkers"
@@ -410,11 +410,13 @@ export default async function Page({
 
   // PO3 always uses 1H candles so its entry hour is exact. The original four
   // panels keep their selected 1H/4H timeframe.
-  const [data, separatePo3Data, strategyData, currentQuotes] = await Promise.all([
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
     getCurrentQuotes(),
+    getLiveCandleHistory("1h"),
+    getLiveCandleHistory("4h"),
   ])
   const po3Data = interval === "1h" ? data : separatePo3Data!
   const po3Result = analyzePowerOf3(validChartCandles(po3Data), {
@@ -459,7 +461,7 @@ export default async function Page({
 
   return (
     <CurrentQuoteProvider initialData={currentQuotes}>
-      <LiveCandleProvider analysisInterval={interval}>
+      <LiveCandleProvider initialData={{ "1h": live1h, "4h": live4h }}>
       <div className="ops-shell">
       <header className="ops-header">
         <div className="brand">
@@ -497,18 +499,16 @@ export default async function Page({
       ) : null}
 
       <StatusBar data={data} />
-
-      <FormingCandlePanel
-        interval={interval}
-        closedCandles={validChartCandles(data)}
-        po3ClosedCandles={validChartCandles(po3Data)}
-        po3Options={po3Result.settings}
-      />
+      <div className="official-cache-note" role="status">
+        <strong>OFFICIAL SCAN / SIGNAL ROWS · CACHED SUPABASE CLOSED-CANDLE SNAPSHOT</strong>
+        <span>Charts and PO3 may use fresher validated Twelve Data spot history. Cached BOS/CHoCH, microstructure, and signal rows are historical records, not live provider signals.</span>
+      </div>
 
       <RiskMap plan={riskPlan} />
 
-      <PowerOf3Panel
-        result={po3Result}
+      <LivePowerOf3Panel
+        fallbackResult={po3Result}
+        options={po3Settings.options}
         selectedInterval={interval}
         settingsError={po3Settings.error}
       />
@@ -533,6 +533,7 @@ export default async function Page({
                 title="HMS — Holographic Microstructure"
                 data={chartData}
                 liveCandleInterval={interval}
+                cachedOverlays
                 markers={hmsMarkersData}
                 lines={hmsLinesData}
                 zones={hmsZonesData}
@@ -561,6 +562,7 @@ export default async function Page({
                 title="Liq Contour Map"
                 data={chartData}
                 liveCandleInterval={interval}
+                cachedOverlays
                 markers={liqMarkersData}
                 lines={liqLinesData}
                 contours={liqContoursData}
@@ -589,6 +591,7 @@ export default async function Page({
                 title="Market Waves Pro"
                 data={chartData}
                 liveCandleInterval={interval}
+                cachedOverlays
                 markers={waveMarkersData}
                 emas={waveEmasData}
                 ribbon={waveRibbon}
@@ -616,6 +619,7 @@ export default async function Page({
                 title="Signal Engine — Confluence"
                 data={chartData}
                 liveCandleInterval={interval}
+                cachedOverlays
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
                 theme={SIGNALS_THEME}
@@ -653,8 +657,8 @@ export default async function Page({
           <span>CONTENT ABOVE</span>
         </div>
         <div className="footer-row">
-          <span>Spot {data.symbol} · last scan {feedLabel(data.scan?.source)} · {chartData.length} cached closed candles + separate forming overlay · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
-          <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 {po3Result.tradeCount} marked</span>
+          <span>Spot {data.symbol} · official last scan {feedLabel(data.scan?.source)} · cached closed-candle records + validated Twelve Data display history · forming bars pending only · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
+          <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 uses fresh provider history when available</span>
         </div>
       </footer>
       </div>

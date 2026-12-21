@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getLiveCandle } from "@/lib/liveCandles"
+import { getLiveCandle, getLiveCandleHistory } from "@/lib/liveCandles"
 import { isLiveCandleInterval } from "@/lib/liveCandleModel"
 
 export const runtime = "nodejs"
@@ -20,12 +20,19 @@ export async function GET(request: NextRequest) {
   if (!isLiveCandleInterval(interval)) {
     return invalidRequest("interval must be 1h or 4h")
   }
-  if (["symbol", "source", "interval", "analysis"].some((key) => params.getAll(key).length > 1)) {
-    return invalidRequest("identity, interval, and analysis must each be provided once")
+  if (["symbol", "source", "interval", "analysis", "history"].some((key) => params.getAll(key).length > 1)) {
+    return invalidRequest("identity, interval, analysis, and history must each be provided once")
   }
   const analysis = params.get("analysis") ?? "0"
+  const history = params.get("history") ?? "0"
   if (analysis !== "0" && analysis !== "1") {
     return invalidRequest("analysis must be 0 or 1")
+  }
+  if (history !== "0" && history !== "1") {
+    return invalidRequest("history must be 0 or 1")
+  }
+  if (analysis === "1" && history === "1") {
+    return invalidRequest("analysis and history cannot be requested together")
   }
   const symbol = params.get("symbol")
   const source = params.get("source")
@@ -33,7 +40,9 @@ export async function GET(request: NextRequest) {
     return invalidRequest("live candles require XAU/USD spot; futures are not supported")
   }
 
-  const payload = await getLiveCandle(interval, analysis === "1")
+  const payload = history === "1"
+    ? await getLiveCandleHistory(interval)
+    : await getLiveCandle(interval, analysis === "1")
   return NextResponse.json(payload, {
     status: 200,
     headers: { "Cache-Control": "no-store, max-age=0" },

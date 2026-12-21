@@ -1,8 +1,9 @@
-"""Read-only, verified forming XAU/USD spot candles for the dashboard.
+"""Read-only, verified XAU/USD spot candles and history for the dashboard.
 
 GET /api/live_candle?interval=1h|4h returns one provider-supplied forming
-candle. With analysis=1 it also returns a separate read-only provisional engine
-payload. It never writes to Supabase or substitutes futures.
+candle. ``history=1`` returns validated closed/forming history without running
+analysis. The legacy ``analysis=1`` option remains separate and provisional.
+No route writes to Supabase or substitutes futures.
 """
 
 import os
@@ -48,22 +49,30 @@ class handler(BaseHTTPRequestHandler):
             source = _query_value(query, "source")
             interval = _query_value(query, "interval")
             analysis = _query_value(query, "analysis")
+            history = _query_value(query, "history")
             symbol = "XAU/USD" if symbol is None else symbol
             source = "spot" if source is None else source
             interval = "1h" if interval is None else interval
             analysis = "0" if analysis is None else analysis
+            history = "0" if history is None else history
             if symbol != "XAU/USD" or source != "spot":
                 raise ValueError("live candles require XAU/USD spot; futures are not supported")
             if interval not in ALLOWED_INTERVALS:
                 raise ValueError("interval must be 1h or 4h")
             if analysis not in {"0", "1"}:
                 raise ValueError("analysis must be 0 or 1")
+            if history not in {"0", "1"}:
+                raise ValueError("history must be 0 or 1")
+            if analysis == "1" and history == "1":
+                raise ValueError("analysis and history cannot be requested together")
         except ValueError as exc:
             self._send_json(400, {"ok": False, "error": str(exc), "candle": None})
             return
 
         if analysis == "1":
             payload = feeds.fetch_spot_provisional_payload(symbol="XAU/USD", interval=interval)
+        elif history == "1":
+            payload = feeds.fetch_spot_live_history(symbol="XAU/USD", interval=interval)
         else:
             payload = feeds.fetch_spot_live_candle(symbol="XAU/USD", interval=interval)
         self._send_json(200, payload)

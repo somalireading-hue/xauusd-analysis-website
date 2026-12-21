@@ -30,10 +30,10 @@ export function useOptionalLiveCandleState(): LiveCandleState | null {
 
 async function fetchLiveCandle(
   interval: LiveCandleInterval,
-  includeAnalysis: boolean,
 ): Promise<LiveCandlePayload> {
   try {
-    const query = new URLSearchParams({ interval, ...(includeAnalysis ? { analysis: "1" } : {}) })
+    // Charts and PO3 need validated history, never provisional engine output.
+    const query = new URLSearchParams({ interval, history: "1" })
     const response = await fetch(`/api/live-candle?${query}`, { cache: "no-store" })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return normalizeLiveCandle(await response.json(), interval)
@@ -43,15 +43,12 @@ async function fetchLiveCandle(
   }
 }
 
-/** One shared read-only poller; closed-candle analysis never consumes it. */
+/** One shared read-only poller; official persistence never consumes it. */
 export function LiveCandleProvider({
   initialData = {},
-  analysisInterval,
   children,
 }: {
   initialData?: LiveCandleMap
-  /** Only this timeframe requests the heavier read-only provisional engine. */
-  analysisInterval?: LiveCandleInterval
   children: ReactNode
 }) {
   const [data, setData] = useState<LiveCandleMap>(initialData)
@@ -60,7 +57,7 @@ export function LiveCandleProvider({
     let active = true
     const refresh = async () => {
       const rows = await Promise.all(LIVE_CANDLE_INTERVALS.map((interval) =>
-        fetchLiveCandle(interval, interval === analysisInterval),
+        fetchLiveCandle(interval),
       ))
       if (!active) return
       setData({
@@ -75,7 +72,7 @@ export function LiveCandleProvider({
       active = false
       window.clearInterval(timer)
     }
-  }, [analysisInterval])
+  }, [])
 
   return <LiveCandleContext.Provider value={{ data }}>{children}</LiveCandleContext.Provider>
 }
