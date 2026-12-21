@@ -66,6 +66,7 @@ test("unavailable live history keeps historical phases and previous opens visibl
 
   assert.match(text, /CURRENT PO3 UNAVAILABLE/)
   assert.match(text, /HISTORICAL CACHED SUPABASE SNAPSHOT/)
+  assert.match(text, /stale snapshot state, not current confirmations/)
   assert.match(text, /HISTORICAL SESSION/)
   assert.match(text, /Accum\./)
   assert.match(text, /Manip\./)

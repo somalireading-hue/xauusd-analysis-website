@@ -481,7 +481,7 @@ export default function PowerOf3Panel({
         </span>
         <span>
           {historicalOnly
-            ? "Cached closed-candle phases and entries only. Current PO3 is unavailable until fresh validated provider history is available."
+            ? "Cached phase and entry records from the snapshot. Any forming or pending values are stale snapshot state, not current confirmations. Current PO3 is unavailable until fresh validated provider history is available."
             : liveHistory
               ? "Validated provider candles drive this display. A forming bar is pending/display only and can never confirm an entry, stop, target, signal, backtest, paper position, or trade."
               : "Live forming bars are separate. A new entry requires a closed candle and a fresh engine result; historical entries below are records, not live orders."}
@@ -491,7 +491,7 @@ export default function PowerOf3Panel({
         <div className="po3-settings-error po3-historical-warning" role="status">
           <strong>CURRENT PO3 UNAVAILABLE</strong>
           <span>{unavailableReason ?? "Live provider history is unavailable."}</span>
-          <span>Below is a cached closed-candle snapshot. Its phases and entries are historical records, not current signals or orders.</span>
+          <span>Below is a cached snapshot. Confirmed phases and entries are historical records; any pending values are stale and are not current signals or orders.</span>
         </div>
       ) : null}
       {liveHistory?.truncated ? (
@@ -623,7 +623,7 @@ export default function PowerOf3Panel({
                 ? "No entry was confirmed in this historical session."
                 : liveHistory
                   ? "No entry is confirmed in the current provider-history session."
-                  : "No entry is marked in the latest cached session."} {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} Live forming conditions remain pending.</p>
+                  : "No entry is marked in the latest cached session."} {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} {historicalOnly ? "Cached pending values are stale and are not current." : "Live forming conditions remain pending."}</p>
             )}
           </div>
         </aside>
@@ -633,7 +633,7 @@ export default function PowerOf3Panel({
         <div className="po3-history-records" aria-label="Previous session opens and entries">
           <div className="po3-history-records-head">
             <strong>PREVIOUS SESSION OPENS &amp; ENTRIES</strong>
-            <span>Cached closed-candle history · newest first</span>
+            <span>Cached snapshot · newest first · pending values are stale</span>
           </div>
           {tableSessions.length ? tableSessions.map((session) => {
             const trade = session.trade
