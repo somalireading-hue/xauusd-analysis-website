@@ -86,9 +86,20 @@ interface Props {
     truncated: boolean
     hasForming: boolean
   }
+  /** Show a cached snapshot as history while current live PO3 is unavailable. */
+  historicalOnly?: boolean
+  /** Explanation for the current-unavailable banner in historical mode. */
+  unavailableReason?: string | null
 }
 
-export default function PowerOf3Panel({ result, selectedInterval, settingsError, liveHistory }: Props) {
+export default function PowerOf3Panel({
+  result,
+  selectedInterval,
+  settingsError,
+  liveHistory,
+  historicalOnly = false,
+  unavailableReason,
+}: Props) {
   const { settings } = result
   const chartData = tailBars(result.candles, 180)
   const firstTime = chartData[0]?.time ?? 0
@@ -411,19 +422,25 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
     return "idle"
   }
 
-  const tableSessions = [...visibleSessions].reverse().slice(0, 6)
+  // Historical mode keeps recent sessions even when they fall outside the
+  // chart tail, so previous opens and confirmed entries remain inspectable.
+  const tableSessions = (historicalOnly ? [...result.sessions] : [...visibleSessions])
+    .reverse()
+    .slice(0, historicalOnly ? 8 : 6)
   const intervalLabel = result.intervalMinutes === 60 ? "1H" : `${result.intervalMinutes}M`
   const snapshotLabel = formatPo3Time(result.asOf / 1000, "UTC")
   const latestManipulation = latestSession?.manipulation ?? latestSession?.pendingManipulation ?? null
   const latestPendingReclaim = latestSession?.manipulation?.pendingReclaim ?? latestSession?.pendingManipulation?.pendingReclaim ?? null
 
   return (
-    <section className="pane po3-panel" id="power-of-3" aria-labelledby="po3-title">
+    <section className={`pane po3-panel${historicalOnly ? " po3-historical" : ""}`} id="power-of-3" aria-labelledby="po3-title">
       <div className="pane-head po3-head">
         <span className="pane-tag">PO3</span>
         <h2 className="pane-title" id="po3-title">10 AM Power of 3 · Trade Map</h2>
         <span className="pane-hint">O &gt; L &gt; H · O &gt; H &gt; L</span>
-        <span className="po3-engine-badge">{liveHistory ? "LIVE " : ""}{intervalLabel} ENGINE · {result.tradeCount} MARKED</span>
+        <span className="po3-engine-badge">{historicalOnly
+          ? `HISTORICAL ${intervalLabel} CACHE · ${result.tradeCount} MARKED`
+          : `${liveHistory ? "LIVE " : ""}${intervalLabel} ENGINE · ${result.tradeCount} MARKED`}</span>
       </div>
 
       <form className="po3-controls" method="get" action="/">
@@ -457,15 +474,26 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
 
       <div className="po3-analysis-context" role="status">
         <span>
-          <strong>{liveHistory ? "LIVE TWELVE DATA SPOT HISTORY" : "CLOSED-CANDLE ENGINE"}</strong>
+          <strong>{historicalOnly
+            ? "HISTORICAL CACHED SUPABASE SNAPSHOT"
+            : liveHistory ? "LIVE TWELVE DATA SPOT HISTORY" : "CLOSED-CANDLE ENGINE"}</strong>
           {" · "}snapshot {snapshotLabel} UTC{liveHistory ? ` · fetched ${formatPo3Time(Date.parse(liveHistory.fetchedAt) / 1000, "UTC")} UTC` : ""}
         </span>
         <span>
-          {liveHistory
-            ? "Validated provider candles drive this display. A forming bar is pending/display only and can never confirm an entry, stop, target, signal, backtest, paper position, or trade."
-            : "Live forming bars are separate. A new entry requires a closed candle and a fresh engine result; historical entries below are records, not live orders."}
+          {historicalOnly
+            ? "Cached closed-candle phases and entries only. Current PO3 is unavailable until fresh validated provider history is available."
+            : liveHistory
+              ? "Validated provider candles drive this display. A forming bar is pending/display only and can never confirm an entry, stop, target, signal, backtest, paper position, or trade."
+              : "Live forming bars are separate. A new entry requires a closed candle and a fresh engine result; historical entries below are records, not live orders."}
         </span>
       </div>
+      {historicalOnly ? (
+        <div className="po3-settings-error po3-historical-warning" role="status">
+          <strong>CURRENT PO3 UNAVAILABLE</strong>
+          <span>{unavailableReason ?? "Live provider history is unavailable."}</span>
+          <span>Below is a cached closed-candle snapshot. Its phases and entries are historical records, not current signals or orders.</span>
+        </div>
+      ) : null}
       {liveHistory?.truncated ? (
         <div className="po3-settings-error" role="status">
           Provider history contains a gap; PO3 uses only the latest contiguous segment. Missing or insufficient history is shown as unavailable rather than filled from the old cache.
@@ -482,7 +510,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
           <CandleChart
             title="Power of 3 — accumulation, manipulation and marked entries"
             data={chartData}
-            liveCandleInterval="1h"
+            liveCandleInterval={historicalOnly ? undefined : "1h"}
             markers={[...markers.values()].sort((a, b) => a.time - b.time)}
             zones={zones}
             trendLines={trendLines}
@@ -509,7 +537,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
         <aside className="po3-side">
           <div className="po3-state-card">
             <div className="po3-card-title">
-              <span>LATEST SESSION</span>
+              <span>{historicalOnly ? "HISTORICAL SESSION" : "LATEST SESSION"}</span>
               <strong>{latestSession?.key ?? "—"}</strong>
             </div>
             {latestSession ? (
@@ -535,7 +563,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
                 <dl className="po3-facts">
                   <div><dt>Open</dt><dd>{money(latestSession.openPrice)} · {clock(latestSession.openTime, settings.timeZone)}</dd></div>
                   <div><dt>Candles</dt><dd>{latestSession.closedCandleCount} closed · {latestSession.formingCandleCount} forming</dd></div>
-                  <div><dt>Data snapshot</dt><dd>{formatPo3Time(result.asOf / 1000, settings.timeZone)}</dd></div>
+                  <div><dt>{historicalOnly ? "Cached snapshot" : "Data snapshot"}</dt><dd>{formatPo3Time(result.asOf / 1000, settings.timeZone)}</dd></div>
                   <div><dt>A range</dt><dd>{latestSession.accumulation ? `${money(latestSession.accumulation.low)} – ${money(latestSession.accumulation.high)}` : "Not confirmed"}</dd></div>
                   <div><dt>M sweep</dt><dd>{latestManipulation ? `${money(latestManipulation.sweepPrice)} · ${clock(latestManipulation.time, settings.timeZone)}${latestSession.manipulation ? "" : " · pending"}` : "Not set"}</dd></div>
                   {latestSession.manipulation && latestSession.pendingManipulation ? <div><dt>Forming sweep</dt><dd>{`${money(latestSession.pendingManipulation.sweepPrice)} · ${clock(latestSession.pendingManipulation.time, settings.timeZone)} · pending`}</dd></div> : null}
@@ -552,15 +580,19 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
                 ) : null}
               </>
             ) : (
-              <p className="po3-reason">{liveHistory
-                ? "No complete session open is present in the validated provider history. Current PO3 is unavailable."
-                : "No complete session open is present in the cached 1H candles. Run a scan to populate the chart."}</p>
+              <p className="po3-reason">{historicalOnly
+                ? "No complete session open is present in the cached snapshot. Current PO3 remains unavailable."
+                : liveHistory
+                  ? "No complete session open is present in the validated provider history. Current PO3 is unavailable."
+                  : "No complete session open is present in the cached 1H candles. Run a scan to populate the chart."}</p>
             )}
           </div>
 
           <div className={`po3-trade-card ${levelSession?.trade?.direction ?? "empty"}`}>
             <div className="po3-card-title">
-              <span>{levelSession ? "LATEST CLOSED-CANDLE ENTRY" : "CURRENT PO3 STATUS"}</span>
+              <span>{historicalOnly
+                ? levelSession ? "PREVIOUS CLOSED-CANDLE ENTRY" : "HISTORICAL PO3 STATUS"
+                : levelSession ? "LATEST CLOSED-CANDLE ENTRY" : "CURRENT PO3 STATUS"}</span>
               <strong>{levelSession?.key ?? latestSession?.key ?? "—"}</strong>
             </div>
             {levelSession?.trade ? (
@@ -579,20 +611,48 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
                   <div><dt>Risk</dt><dd>{money(levelSession.trade.risk)}</dd></div>
                 </dl>
                 <p className="po3-signal-note">
-                  Recorded {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}. {liveHistory
-                    ? "Confirmed from a fully elapsed closed candle; research signal only, not a live order."
-                    : "Historical reference only; not a current entry or live order."}
+                  Recorded {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}. {historicalOnly
+                    ? "Historical closed-candle record; not a current entry, signal, or live order."
+                    : liveHistory
+                      ? "Confirmed from a fully elapsed closed candle; research signal only, not a live order."
+                      : "Historical reference only; not a current entry or live order."}
                 </p>
               </>
             ) : (
-              <p className="po3-reason">{liveHistory
-                ? "No entry is confirmed in the current provider-history session."
-                : "No entry is marked in the latest cached session."} {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} Live forming conditions remain pending.</p>
+              <p className="po3-reason">{historicalOnly
+                ? "No entry was confirmed in this historical session."
+                : liveHistory
+                  ? "No entry is confirmed in the current provider-history session."
+                  : "No entry is marked in the latest cached session."} {latestSession?.manipulation ? "M/reclaim state is shown above; the sweep stop is not an entry order." : "M and reclaim must be confirmed before a next-open entry can be marked."} Live forming conditions remain pending.</p>
             )}
           </div>
         </aside>
       </div>
 
+      {historicalOnly ? (
+        <div className="po3-history-records" aria-label="Previous session opens and entries">
+          <div className="po3-history-records-head">
+            <strong>PREVIOUS SESSION OPENS &amp; ENTRIES</strong>
+            <span>Cached closed-candle history · newest first</span>
+          </div>
+          {tableSessions.length ? tableSessions.map((session) => {
+            const trade = session.trade
+            return (
+              <article className="po3-history-record" key={session.key}>
+                <div className="po3-history-record-head">
+                  <strong>{session.key}</strong>
+                  <span className={`po3-table-status status-${session.status}`}>{STATUS_LABELS[session.status]}</span>
+                </div>
+                <dl>
+                  <div><dt>Session open</dt><dd>{money(session.openPrice)} · {clock(session.openTime, settings.timeZone)}</dd></div>
+                  <div><dt>Confirmed entry</dt><dd className={trade?.direction ?? ""}>{trade ? `${trade.direction === "bullish" ? "LONG" : "SHORT"} ${money(trade.price)} · ${clock(trade.time, settings.timeZone)}` : "No confirmed entry"}</dd></div>
+                  <div><dt>Phases A / M / D</dt><dd>A {session.phases.A.status.replace(/-/g, " ")} · M {session.phases.M.status.replace(/-/g, " ")} · D {session.phases.D.status.replace(/-/g, " ")}</dd></div>
+                </dl>
+              </article>
+            )
+          }) : <p className="po3-reason">No complete cached sessions are available.</p>}
+        </div>
+      ) : (
       <div className="po3-table-wrap">
         <table className="po3-session-table">
           <thead><tr><th>Session</th><th>Bias</th><th>Accumulation</th><th>Manipulation</th><th>Reclaim</th><th>Entry</th><th>Sweep stop</th><th>State</th></tr></thead>
@@ -618,10 +678,13 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError,
           </tbody>
         </table>
       </div>
+      )}
 
       <div className="pane-foot po3-foot">
         <strong>Rules:</strong> {settings.biasBars}-candle opening drive from {String(settings.sessionOpenHour).padStart(2, "0")}:00 sets bias · {settings.accumulationBars} closed overlapping bars, width {settings.minAccumulationAtr}–{settings.maxAccumulationAtr}×ATR(14), no missing candles · first expected-side wick break records M immediately · reclaim is separate · {String(settings.entryHour).padStart(2, "0")}:00 gates entry only · stop = sweep extreme ± {settings.stopBufferAtr}×ATR.
-        <span>Closed-candle signals and next-open entries. Forming sweeps/reclaims are pending. Counter-bias breaks are conflicts, not entries. Labels are limited to the latest two sessions; older labels and collisions are collapsed. Rules-based historical markers, not orders or profitability claims.</span>
+        <span>{historicalOnly
+          ? "Cached historical records only; current PO3 is unavailable. Forming candles cannot confirm any phase, entry, signal, backtest, position, or trade."
+          : "Closed-candle signals and next-open entries. Forming sweeps/reclaims are pending. Counter-bias breaks are conflicts, not entries. Labels are limited to the latest two sessions; older labels and collisions are collapsed. Rules-based historical markers, not orders or profitability claims."}</span>
       </div>
     </section>
   )

@@ -4,6 +4,7 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 
 import PowerOf3Panel from "@/app/components/PowerOf3Panel"
+import LivePowerOf3Panel from "@/app/components/LivePowerOf3Panel"
 import { RiskMap } from "@/app/components/panels"
 import type { RiskPlan } from "@/lib/risk"
 import { analyzePowerOf3 } from "./powerOf3"
@@ -50,6 +51,31 @@ test("nonempty PO3 panel renders its chart, historical entry record and session 
   assert.match(text, new RegExp(trade.target!.toFixed(2)))
   assert.match(text, /D CONFIRMED/)
   assert.doesNotMatch(text, /No complete session open/)
+})
+
+test("unavailable live history keeps historical phases and previous opens visible", () => {
+  const { bars, asOf } = powerOf3Fixture()
+  const result = analyzePowerOf3(bars, { asOf })
+  const trade = result.sessions.find((item) => item.trade)?.trade
+  assert.ok(trade)
+
+  const html = renderToStaticMarkup(
+    <LivePowerOf3Panel fallbackResult={result} options={{}} selectedInterval="1h" />,
+  )
+  const text = textOf(html)
+
+  assert.match(text, /CURRENT PO3 UNAVAILABLE/)
+  assert.match(text, /HISTORICAL CACHED SUPABASE SNAPSHOT/)
+  assert.match(text, /HISTORICAL SESSION/)
+  assert.match(text, /Accum\./)
+  assert.match(text, /Manip\./)
+  assert.match(text, /Distrib\./)
+  assert.match(text, /PREVIOUS SESSION OPENS & ENTRIES/)
+  assert.match(text, /Session open/)
+  assert.match(text, /Confirmed entry/)
+  assert.match(text, new RegExp(trade.price.toFixed(2)))
+  assert.match(text, /Historical closed-candle record; not a current entry, signal, or live order/)
+  assert.doesNotMatch(html, /chart-forming-candle/)
 })
 
 test("forming sweep renders as pending with no confirmed M or current entry", () => {

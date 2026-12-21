@@ -6,7 +6,7 @@ import { analyzeLivePowerOf3 } from "@/lib/livePo3"
 import { formatPo3Time, type PowerOf3Options, type PowerOf3Result } from "@/lib/powerOf3"
 
 interface Props {
-  /** Cached result is used only to explain why current PO3 is unavailable. */
+  /** Cached closed-candle result, shown only as an explicitly historical fallback. */
   fallbackResult: PowerOf3Result
   options: PowerOf3Options
   selectedInterval: string
@@ -48,7 +48,7 @@ function UnavailablePo3({
   )
 }
 
-/** Replace cached PO3 with fresh provider history, or fail visibly closed. */
+/** Use fresh provider history, or show clearly labeled cached history without promoting it. */
 export default function LivePowerOf3Panel({
   fallbackResult,
   options,
@@ -58,7 +58,19 @@ export default function LivePowerOf3Panel({
   const liveState = useOptionalLiveCandleState()
   const analysis = analyzeLivePowerOf3(liveState?.data["1h"], options)
   if (!analysis.result) {
-    return <UnavailablePo3 error={analysis.error ?? "Live PO3 history unavailable"} fallbackResult={fallbackResult} />
+    const error = analysis.error ?? "Live PO3 history unavailable"
+    if (!fallbackResult.candles.length && !fallbackResult.sessions.length) {
+      return <UnavailablePo3 error={error} fallbackResult={fallbackResult} />
+    }
+    return (
+      <PowerOf3Panel
+        result={fallbackResult}
+        selectedInterval={selectedInterval}
+        settingsError={settingsError}
+        historicalOnly
+        unavailableReason={error}
+      />
+    )
   }
   return (
     <PowerOf3Panel

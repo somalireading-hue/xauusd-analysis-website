@@ -1569,6 +1569,16 @@ body {
   color: #fda4af;
   font: 10px/1.5 var(--font-mono);
 }
+.po3-historical-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-bottom-color: rgba(245, 197, 66, 0.35);
+  background: rgba(70, 54, 17, 0.34);
+  color: #f5c542;
+}
+.po3-historical-warning strong { letter-spacing: 0.08em; }
+.po3-historical-warning span { color: #d6c49a; }
 
 .po3-analysis-context {
   display: flex;
@@ -1736,6 +1746,38 @@ body {
 .po3-level-grid dd { margin: 3px 0 0; color: #edf3fa; font-size: 12px; font-weight: 700; }
 .po3-signal-note { margin: 9px 0 0; color: #65768c; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
 
+.po3-history-records {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-top: 1px solid #1a2534;
+  border-bottom: 1px solid #1a2534;
+}
+.po3-history-records-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #f5c542;
+  font: 8px/1.5 var(--font-mono);
+  letter-spacing: 0.08em;
+}
+.po3-history-records-head span { color: #71839a; letter-spacing: 0; }
+.po3-history-record {
+  padding: 10px;
+  border: 1px solid #243147;
+  border-radius: 8px;
+  background: rgba(7, 12, 21, 0.72);
+  font-family: var(--font-mono);
+}
+.po3-history-record-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.po3-history-record-head > strong { color: #d6e0ec; font-size: 10px; }
+.po3-history-record dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 9px 0 0; }
+.po3-history-record dt { color: #64748b; font-size: 7.5px; text-transform: uppercase; }
+.po3-history-record dd { margin: 3px 0 0; color: #c4d0df; font-size: 9px; line-height: 1.45; overflow-wrap: anywhere; }
+.po3-history-record dd.bullish { color: #5eead4; }
+.po3-history-record dd.bearish { color: #fda4af; }
+
 .po3-table-wrap { overflow-x: auto; border-top: 1px solid #1a2534; border-bottom: 1px solid #1a2534; }
 .po3-session-table { width: 100%; min-width: 1080px; border-collapse: collapse; font-family: var(--font-mono); }
 .po3-session-table th {
@@ -1764,6 +1806,7 @@ body {
 @media (max-width: 900px) {
   .po3-body { grid-template-columns: 1fr; }
   .po3-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .po3-side { order: -1; }
   .po3-controls button { margin-left: 0; }
 }
 
@@ -1780,6 +1823,7 @@ body {
   .po3-analysis-context span:last-child { text-align: left; }
   .po3-body { padding: 10px; gap: 10px; }
   .po3-side { grid-template-columns: 1fr; }
+  .po3-history-record dl { grid-template-columns: 1fr; }
   .po3-chart-legend { gap: 9px 12px; font-size: 7.5px; }
   .po3-foot { font-size: 8.5px; }
 }
