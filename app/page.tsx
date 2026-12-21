@@ -23,8 +23,10 @@ import {
   RiskMap,
   FuturesFeedBadge,
 } from "@/app/components/panels"
-import SpotTicker from "@/app/components/SpotTicker"
-import CurrentQuotes from "@/app/components/CurrentQuotes"
+import LivePrices from "@/app/components/LivePrices"
+import FormingCandlePanel from "@/app/components/FormingCandlePanel"
+import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
+import { LiveCandleProvider } from "@/app/components/LiveCandles"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
@@ -433,29 +435,8 @@ export default async function Page({
   const riskPlan = strategyRiskPlan ?? computeRiskPlan(data)
   const strategyAdminConfigured = Boolean(process.env.STRATEGY_ADMIN_KEY)
 
-  const valid = data.candles.filter(
-    (c) => c && isFinite(c.open) && isFinite(c.high) && isFinite(c.low) && isFinite(c.close),
-  )
   const chartData = tailBars(validChartCandles(data), MAX_BARS)
   const lastTime = latestChartTime(chartData)
-
-  // spot ticker
-  const lastCandle = valid[valid.length - 1]
-  const prevCandle = valid[valid.length - 2]
-  const spot = lastCandle ? lastCandle.close : null
-  const prevSpot = prevCandle ? prevCandle.close : null
-  const lastSync = data.scan?.finished_at ?? data.scan?.created_at ?? null
-  const syncClock = (() => {
-    if (!lastSync) return null
-    try {
-      const d = new Date(lastSync)
-      const h = String(d.getUTCHours()).padStart(2, "0")
-      const m = String(d.getUTCMinutes()).padStart(2, "0")
-      return `SYNC ${h}:${m}Z`
-    } catch {
-      return null
-    }
-  })()
 
   // waves EMAs + ribbon
   const { ema20: wEma20, ema50: wEma50, ribbon: waveRibbon } = waveEmas(chartData)
@@ -477,7 +458,9 @@ export default async function Page({
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
   return (
-    <div className="ops-shell">
+    <CurrentQuoteProvider initialData={currentQuotes}>
+      <LiveCandleProvider analysisInterval={interval}>
+      <div className="ops-shell">
       <header className="ops-header">
         <div className="brand">
           <span className="brand-mark" />
@@ -488,8 +471,7 @@ export default async function Page({
         </div>
         <div className="header-cluster">
           <div className="price-cluster">
-            <SpotTicker latest={spot} prev={prevSpot} time={syncClock} />
-            <CurrentQuotes initialData={currentQuotes} />
+            <LivePrices initialData={currentQuotes} />
           </div>
           <div className="header-controls">
             <FeedBadge data={data} />
@@ -515,6 +497,13 @@ export default async function Page({
       ) : null}
 
       <StatusBar data={data} />
+
+      <FormingCandlePanel
+        interval={interval}
+        closedCandles={validChartCandles(data)}
+        po3ClosedCandles={validChartCandles(po3Data)}
+        po3Options={po3Result.settings}
+      />
 
       <RiskMap plan={riskPlan} />
 
@@ -543,6 +532,7 @@ export default async function Page({
               <CandleChart
                 title="HMS — Holographic Microstructure"
                 data={chartData}
+                liveCandleInterval={interval}
                 markers={hmsMarkersData}
                 lines={hmsLinesData}
                 zones={hmsZonesData}
@@ -570,6 +560,7 @@ export default async function Page({
               <CandleChart
                 title="Liq Contour Map"
                 data={chartData}
+                liveCandleInterval={interval}
                 markers={liqMarkersData}
                 lines={liqLinesData}
                 contours={liqContoursData}
@@ -597,6 +588,7 @@ export default async function Page({
               <CandleChart
                 title="Market Waves Pro"
                 data={chartData}
+                liveCandleInterval={interval}
                 markers={waveMarkersData}
                 emas={waveEmasData}
                 ribbon={waveRibbon}
@@ -623,6 +615,7 @@ export default async function Page({
               <CandleChart
                 title="Signal Engine — Confluence"
                 data={chartData}
+                liveCandleInterval={interval}
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
                 theme={SIGNALS_THEME}
@@ -660,10 +653,12 @@ export default async function Page({
           <span>CONTENT ABOVE</span>
         </div>
         <div className="footer-row">
-          <span>Spot {data.symbol} · last scan {feedLabel(data.scan?.source)} · cached in Supabase · {chartData.length} candles rendered · {interval.toUpperCase()} · research signals, not validated futures executions</span>
+          <span>Spot {data.symbol} · last scan {feedLabel(data.scan?.source)} · {chartData.length} cached closed candles + separate forming overlay · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
           <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 {po3Result.tradeCount} marked</span>
         </div>
       </footer>
-    </div>
+      </div>
+      </LiveCandleProvider>
+    </CurrentQuoteProvider>
   )
 }

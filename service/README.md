@@ -62,6 +62,22 @@ the atomic scanners reject that fallback when they requested explicit futures.
 `GET /api/analyze` is a health check. The service never writes to Supabase;
 Next.js routes call the validated atomic persistence RPCs.
 
+### Provisional forming-candle preview
+
+`GET /api/live_candle?symbol=XAU/USD&source=spot&interval=1h|4h&analysis=1`
+returns the validated forming candle plus a separate nested `provisional`
+payload. It uses one bounded 200-row Twelve Data history request and runs the
+existing indicator/SMC engine only on the latest contiguous closed-candle
+segment plus the forming bar. Older gaps are reported and never bridged.
+Indicators and `provisionalSignals` are explicitly `status: "provisional"`,
+`official: false`, and `candleStatus: "forming"`.
+
+This read-only option does not return or evaluate strategy setups, scans,
+persistence, backtests, paper positions, or official signal rows. The default
+`analysis=0` live-candle response and closed-candle `POST /api/analyze` remain
+unchanged. A provisional row can become official only through a later
+closed-candle scan that still validates it.
+
 ## Current-only quotes
 
 `GET /api/quotes` returns exactly two independent current-price records:

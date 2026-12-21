@@ -450,6 +450,7 @@ export default function PowerOf3Panel({ result, selectedInterval, settingsError 
           <CandleChart
             title="Power of 3 — accumulation, manipulation and marked entries"
             data={chartData}
+            liveCandleInterval="1h"
             markers={[...markers.values()].sort((a, b) => a.time - b.time)}
             zones={zones}
             trendLines={trendLines}

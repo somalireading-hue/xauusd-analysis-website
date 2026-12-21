@@ -6,12 +6,18 @@ export default function SpotTicker({
   latest,
   prev,
   time,
+  live = false,
+  unavailableReason = null,
 }: {
   latest: number | null
   prev: number | null
   time: string | null
+  live?: boolean
+  unavailableReason?: string | null
 }) {
   const [flash, setFlash] = useState<"up" | "down" | null>(null)
+  const label = live ? "XAU/USD · LIVE" : "XAU/USD · CHART"
+  const ariaLabel = live ? "XAU/USD current price" : "XAU/USD chart candle price"
 
   useEffect(() => {
     if (latest == null || prev == null || latest === prev) return
@@ -21,10 +27,12 @@ export default function SpotTicker({
   }, [latest, prev])
 
   if (latest == null) {
+    const status = unavailableReason ?? time
     return (
-      <div className="spot-ticker" aria-label="XAU/USD chart candle price">
-        <span className="spot-label">XAU/USD · CHART</span>
+      <div className="spot-ticker" aria-label={ariaLabel}>
+        <span className="spot-label">{label}</span>
         <span className="spot-price">— —</span>
+        {status ? <span className="spot-sync">{status}</span> : null}
       </div>
     )
   }
@@ -32,11 +40,15 @@ export default function SpotTicker({
   const delta = prev == null ? 0 : latest - prev
   const pct = prev == null || prev === 0 ? 0 : (delta / prev) * 100
   const up = delta >= 0
+  const formatted = latest.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
 
   return (
-    <div className="spot-ticker" data-dir={up ? "up" : "down"} data-flash={flash ?? ""} aria-label="XAU/USD chart candle price">
-      <span className="spot-label">XAU/USD · CHART</span>
-      <span className="spot-price">${latest.toFixed(2)}</span>
+    <div className="spot-ticker" data-dir={up ? "up" : "down"} data-flash={flash ?? ""} aria-label={ariaLabel}>
+      <span className="spot-label">{label}</span>
+      <span className="spot-price">${formatted}</span>
       <span className={`spot-delta ${up ? "up" : "down"}`}>
         {up ? "▲" : "▼"} {Math.abs(delta).toFixed(2)} ({Math.abs(pct).toFixed(2)}%)
       </span>

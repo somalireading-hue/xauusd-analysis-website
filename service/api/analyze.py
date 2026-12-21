@@ -147,7 +147,16 @@ class handler(BaseHTTPRequestHandler):
         path = getattr(self, "path", "") or ""
         return path.split("?", 1)[0].rstrip("/") == "/api/quotes"
 
+    def _is_live_candle_request(self):
+        path = getattr(self, "path", "") or ""
+        return path.split("?", 1)[0].rstrip("/") == "/api/live_candle"
+
     def do_GET(self):
+        if self._is_live_candle_request():
+            from api.live_candle import handler as live_candle_handler
+
+            live_candle_handler.do_GET(self)
+            return
         if self._is_quotes_request():
             from api.quotes import handler as quotes_handler
 
@@ -168,6 +177,11 @@ class handler(BaseHTTPRequestHandler):
         return True, 200, ""
 
     def do_POST(self):
+        if self._is_live_candle_request():
+            from api.live_candle import handler as live_candle_handler
+
+            live_candle_handler.do_POST(self)
+            return
         if self._is_quotes_request():
             from api.quotes import handler as quotes_handler
 
