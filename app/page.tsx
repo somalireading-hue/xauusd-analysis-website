@@ -40,6 +40,9 @@ import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
+import Module2Panel from "@/app/components/Module2Panel"
+import { getModule2SpotHistory } from "@/lib/module2Server"
+import { defaultModule2DayKey, listModule2Days, parseModule2Params } from "@/lib/module2"
 import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
@@ -69,6 +72,7 @@ interface PageSearchParams {
   po3entry?: string
   po3bias?: string
   po3acc?: string
+  [key: string]: string | undefined
 }
 
 function boundedInteger(value: string | undefined, fallback: number, min: number, max: number) {
@@ -407,17 +411,33 @@ export default async function Page({
   const params = await searchParams
   const interval = params.interval === "4h" ? "4h" : "1h"
   const po3Settings = parsePo3Settings(params)
+  const m2Settings = parseModule2Params(params)
 
   // PO3 always uses 1H candles so its entry hour is exact. The original four
-  // panels keep their selected 1H/4H timeframe.
-  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h] = await Promise.all([
+  // panels keep their selected 1H/4H timeframe. Module 2 has its own 5m spot feed
+  // (read-only, non-fatal) and never touches the 1h/4h endpoints.
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
     getCurrentQuotes(),
     getLiveCandleHistory("1h"),
     getLiveCandleHistory("4h"),
+    getModule2SpotHistory().catch(() => ({
+      ok: false,
+      bars: [],
+      fetchedAt: null,
+      asOf: null,
+      dataQuality: null,
+      error: "Module 2 5m spot feed is temporarily unavailable",
+    })),
   ])
+  const m2AsOfClock = m2Feed.asOf ?? (m2Feed.bars.length ? m2Feed.bars[m2Feed.bars.length - 1].time + 300 : null)
+  const m2Days = listModule2Days(m2Feed.bars, m2Settings.options.exitHour, m2AsOfClock ?? undefined)
+  const m2InitialDay = m2Settings.initialDay
+    ?? (m2AsOfClock != null ? defaultModule2DayKey(m2Days, m2AsOfClock, m2Settings.options.exitHour) : null)
+    ?? m2Days[0]?.dayKey
+    ?? null
   const po3Data = interval === "1h" ? data : separatePo3Data!
   const po3Result = analyzePowerOf3(validChartCandles(po3Data), {
     ...po3Settings.options,
@@ -511,6 +531,16 @@ export default async function Page({
         options={po3Settings.options}
         selectedInterval={interval}
         settingsError={po3Settings.error}
+      />
+
+      <Module2Panel
+        initialBars={m2Feed.bars}
+        initialAsOf={m2Feed.asOf}
+        initialFetchedAt={m2Feed.fetchedAt}
+        initialDataQuality={m2Feed.dataQuality}
+        initialError={m2Feed.error}
+        initialOptions={m2Settings.options}
+        initialDayKey={m2InitialDay}
       />
 
       {data.error || po3Data.error ? (

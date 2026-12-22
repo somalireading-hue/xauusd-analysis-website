@@ -1,0 +1,1129 @@
+"use client"
+
+import { useEffect, useMemo, useState } from "react"
+import { LineStyle } from "lightweight-charts"
+import CandleChart, {
+  type ChartCandle,
+  type ChartMarker,
+  type ChartPriceLine,
+  type ChartVerticalLine,
+  type ChartTheme,
+  type ZoneSpec,
+} from "@/app/components/CandleChart"
+import type { M2DataQuality } from "@/lib/module2Server"
+import {
+  M2_ASIAN_START_HOUR,
+  M2_BORAMA_TZ,
+  M2_MIN_ASIAN_BARS,
+  M2_TZ,
+  addDaysDate,
+  analyzeModule2Day,
+  backtestModule2,
+  defaultModule2DayKey,
+  formatClockBorama,
+  formatClockNy,
+  formatDateTimeNy,
+  listModule2Days,
+  module2OptionsToSearchParams,
+  nyEpoch,
+  nyWallParts,
+  priorWeekdayDate,
+  tradeNetR,
+  weekdayOfDate,
+  type M2Bar,
+  type M2BiasSource,
+  type M2BranchResult,
+  type M2Direction,
+  type M2FvgEntry,
+  type M2FvgTimeframe,
+  type M2PoolGroup,
+  type M2SlAnchor,
+  type M2StTrigger,
+  type M2TargetMode,
+  type Module2Options,
+  type ResolvedModule2Options,
+} from "@/lib/module2"
+
+const M2_THEME: ChartTheme = {
+  background: { type: "solid", color: "#070b14" },
+  textColor: "#8fa0b8",
+  gridColor: "rgba(148, 163, 184, 0.05)",
+  borderColor: "#1c2637",
+  crosshairColor: "rgba(148, 163, 184, 0.3)",
+  upColor: "#22d3ee",
+  downColor: "#f472b6",
+  upBorder: "#67e8f9",
+  downBorder: "#f9a8d4",
+  upWick: "#22d3ee",
+  downWick: "#f472b6",
+  priceLineColor: "#38bdf8",
+}
+
+export interface Module2PanelProps {
+  initialBars: M2Bar[]
+  initialAsOf: number | null
+  initialFetchedAt: string | null
+  initialDataQuality: M2DataQuality | null
+  initialError: string | null
+  initialOptions: ResolvedModule2Options
+  initialDayKey: string | null
+}
+
+function fmtUtc(epochSec: number | null | undefined): string {
+  if (epochSec == null || !Number.isFinite(epochSec)) return "—"
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(epochSec * 1000)) + " UTC"
+}
+
+function fmtHmsUtc(epochSec: number): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(epochSec * 1000))
+}
+
+function nyZoneName(epochSec: number): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: M2_TZ, timeZoneName: "short" }).formatToParts(new Date(epochSec * 1000))
+  return parts.find((p) => p.type === "timeZoneName")?.value ?? "NY"
+}
+
+function fmtHmsNy(epochSec: number): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: M2_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(epochSec * 1000))
+}
+
+function fmtHmsBorama(epochSec: number): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: M2_BORAMA_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(epochSec * 1000))
+}
+
+function nyUtcOffsetHours(epochSec: number): number {
+  const w = nyWallParts(epochSec)
+  const [y, m, d] = w.date.split("-").map(Number)
+  const asUtc = Date.UTC(y, m - 1, d, w.hour, w.minute, 0)
+  return (asUtc - epochSec * 1000) / 3_600_000
+}
+
+function p2(n: number): string {
+  return String(n).padStart(2, "0")
+}
+
+function money(n: number | null | undefined, digits = 2): string {
+  if (n == null || !Number.isFinite(n)) return "—"
+  return n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+}
+
+const WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+const POOL_OPTIONS: Array<{ key: M2PoolGroup; short: string; detail: string }> = [
+  { key: "pdhl", short: "PDH / PDL", detail: "Prior Mon–Fri daily H/L in 00:00–24:00 NY (Monday uses Friday — not Sunday)" },
+  { key: "lo", short: "Prev London H/L", detail: "Proxy hours 02:00–05:00 NY on prior weekday (PDF says Previous Session H/L without clock hours)" },
+  { key: "ny", short: "Prev NY H/L", detail: "Proxy hours 07:00–16:00 NY on prior weekday (PDF says NY H/L without clock hours)" },
+]
+
+function PoolCheckboxes({
+  legend,
+  values,
+  onChange,
+}: {
+  legend: string
+  values: M2PoolGroup[]
+  onChange: (next: M2PoolGroup[]) => void
+}) {
+  const toggle = (key: M2PoolGroup) => {
+    if (values.includes(key)) onChange(values.filter((v) => v !== key))
+    else onChange([...values, key])
+  }
+  return (
+    <fieldset className="m2-fieldset">
+      <legend>{legend}</legend>
+      <div className="m2-check-list">
+        {POOL_OPTIONS.map((p) => (
+          <label key={p.key} className="m2-check" title={p.detail}>
+            <input type="checkbox" checked={values.includes(p.key)} onChange={() => toggle(p.key)} />
+            <span>{p.short}</span>
+          </label>
+        ))}
+      </div>
+      <small className="m2-help">
+        Pool hours used here (proxies — PDF lists pool names only): PDH/PDL = prior Mon–Fri 00:00–24:00 NY · Prev LO = 02:00–05:00 NY · Prev NY = 07:00–16:00 NY.
+      </small>
+    </fieldset>
+  )
+}
+
+export default function Module2Panel({
+  initialBars,
+  initialAsOf,
+  initialFetchedAt,
+  initialDataQuality,
+  initialError,
+  initialOptions,
+  initialDayKey,
+}: Module2PanelProps) {
+  const [opts, setOpts] = useState<ResolvedModule2Options>(initialOptions)
+  const [bars, setBars] = useState<M2Bar[]>(initialBars)
+  const [dataQuality, setDataQuality] = useState<M2DataQuality | null>(initialDataQuality)
+  const [fetchedAt, setFetchedAt] = useState<string | null>(initialFetchedAt)
+  const [lastFeedAsOf, setLastFeedAsOf] = useState<number | null>(initialAsOf)
+  const [feedError, setFeedError] = useState<string | null>(initialError)
+  const [refreshing, setRefreshing] = useState(false)
+
+  const initialClock = initialAsOf ?? (initialBars.length ? initialBars[initialBars.length - 1].time + 300 : nyEpoch("2026-01-05", 12, 0))
+  const [nowSec, setNowSec] = useState<number>(initialClock)
+  const [nowReady, setNowReady] = useState(false)
+
+  // 1s local clock ONLY — never triggers network fetches, never pauses data.
+  useEffect(() => {
+    const tick = () => {
+      setNowSec(Math.floor(Date.now() / 1000))
+      setNowReady(true)
+    }
+    tick()
+    const id = setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [])
+
+  const [dayKey, setDayKey] = useState<string | null>(initialDayKey)
+
+  const dayChoices = useMemo(() => {
+    const list = listModule2Days(bars, opts.exitHour, nowReady ? nowSec : undefined)
+    const todayNy = nyWallParts(nowSec).date
+    if (weekdayOfDate(todayNy) >= 1 && weekdayOfDate(todayNy) <= 5 && !list.some((d) => d.dayKey === todayNy)) {
+      list.unshift({
+        dayKey: todayNy,
+        midnight: nyEpoch(todayNy, 0, 0),
+        label: `Today (NY ${todayNy})`,
+        shortLabel: todayNy,
+      })
+    }
+    return list
+  }, [bars, opts.exitHour, nowSec, nowReady])
+
+  const effectiveDayKey = useMemo(() => {
+    if (dayKey) return dayKey
+    return initialDayKey && initialDayKey.length ? initialDayKey : defaultModule2DayKey(dayChoices, nowSec, opts.exitHour) ?? nowWallDay(nowSec)
+  }, [dayKey, initialDayKey, dayChoices, nowSec, opts.exitHour])
+
+  // Keep URL bar in sync locally via history.replaceState (never re-runs SSR or fetches).
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href)
+      for (const key of Array.from(url.searchParams.keys())) {
+        if (key.startsWith("m2")) url.searchParams.delete(key)
+      }
+      const m2sp = module2OptionsToSearchParams(opts, effectiveDayKey)
+      m2sp.forEach((v, k) => url.searchParams.set(k, v))
+      window.history.replaceState(null, "", url.toString())
+    } catch {
+      // history API not critical
+    }
+  }, [opts, effectiveDayKey])
+
+  // Simulated as-of: for historical days before today use end of data for that session so closed trades display fully;
+  // for the current NY trading day use real current clock (only bars closed by asOf are used anyway).
+  const simAsOf = useMemo(() => {
+    const todayNy = nyWallParts(nowSec).date
+    if (effectiveDayKey < todayNy) return nyEpoch(effectiveDayKey, 23, 59)
+    return nowSec
+  }, [effectiveDayKey, nowSec])
+
+  const analysis = useMemo(
+    () => analyzeModule2Day(bars, effectiveDayKey, opts, simAsOf),
+    [bars, effectiveDayKey, opts, simAsOf],
+  )
+  const ctx = analysis.context
+
+  const lastClosedAtr5 = useMemo(() => {
+    // Simple Wilder-style estimate from last 14 closed 5m TRs in loaded bars for display only.
+    const closed = bars.filter((b) => b.time + 300 <= simAsOf)
+    if (!closed.length) return null
+    const slice = closed.slice(-14)
+    let sumTr = 0
+    for (let i = 0; i < slice.length; i++) {
+      const b = slice[i]
+      const prevClose = i === 0 ? b.open : slice[i - 1].close
+      sumTr += Math.max(b.high - b.low, Math.abs(b.high - prevClose), Math.abs(b.low - prevClose))
+    }
+    return sumTr / slice.length
+  }, [bars, simAsOf])
+
+  const stBranch = analysis.branches.find((b) => b.branch === "stophunt")
+  const fvgBranch = analysis.branches.find((b) => b.branch === "fvg")
+  const trade = analysis.trade
+  const fvg = ctx.selectedFvg
+
+  const [btCost, setBtCost] = useState<number>(0.3)
+  const [bt, setBt] = useState<ReturnType<typeof backtestModule2> | null>(null)
+  const [btRunning, setBtRunning] = useState(false)
+
+  const setOpt = <K extends keyof ResolvedModule2Options>(key: K, value: ResolvedModule2Options[K]) => {
+    setOpts((prev) => ({ ...prev, [key]: value }))
+  }
+
+  const runBacktest = () => {
+    setBtRunning(true)
+    // Defer one frame so button paints running state before pure CPU computation.
+    setTimeout(() => {
+      try {
+        const summary = backtestModule2(bars, { ...opts, costPerOz: btCost })
+        setBt(summary)
+      } finally {
+        setBtRunning(false)
+      }
+    }, 20)
+  }
+
+  const refreshSpot = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    setFeedError(null)
+    try {
+      const res = await fetch("/api/module2?refresh=1", { cache: "no-store" })
+      const body = await res.json()
+      if (!res.ok || !body || body.ok !== true || !Array.isArray(body.bars)) {
+        setFeedError(typeof body?.error === "string" ? body.error : `Refresh failed (HTTP ${res.status}) — kept previous candles.`)
+      } else {
+        setBars(body.bars as M2Bar[])
+        setDataQuality(body.dataQuality ?? null)
+        setFetchedAt(typeof body.fetchedAt === "string" ? body.fetchedAt : null)
+        setLastFeedAsOf(typeof body.asOf === "number" ? body.asOf : null)
+        setBt(null) // stale backtest cleared so user re-runs explicitly on new data
+      }
+    } catch {
+      setFeedError("Network error refreshing 5m candles — kept previous candles.")
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const chartWindow = useMemo(() => {
+    const start = ctx.asianStart
+    const end = Math.min(Math.max(simAsOf, ctx.midnight), ctx.exitTime + 2 * 3600)
+    const visible: ChartCandle[] = bars
+      .filter((b) => b.time >= start - 2 * 3600 && b.time < end)
+      .map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }))
+
+    const lines: ChartPriceLine[] = []
+    const zones: ZoneSpec[] = []
+    const markers: ChartMarker[] = []
+    const verticalLines: ChartVerticalLine[] = [
+      { time: ctx.midnight, color: "#f59e0b", title: "00:00 NY Open", dashed: true, labelPriority: 20 },
+      { time: ctx.judasEnd, color: "#a78bfa", title: `${p2(opts.judasEndHour)}:00 NY Judas end`, dashed: true, labelPriority: 12 },
+      { time: ctx.exitTime, color: "#f43f5e", title: `${p2(opts.exitHour)}:00 NY Lunch exit`, dashed: true, labelPriority: 18 },
+      { time: ctx.asianStart, color: "#38bdf8", title: `${p2(M2_ASIAN_START_HOUR)}:00 NY Asian start`, dashed: false, labelPriority: 8 },
+    ]
+
+    if (ctx.asian.high != null && ctx.asian.low != null) {
+      zones.push({
+        top: ctx.asian.high,
+        bottom: ctx.asian.low,
+        color: "rgba(56, 189, 248, 0.07)",
+        from: ctx.asianStart,
+        to: ctx.midnight,
+      })
+      lines.push({ price: ctx.asian.high, color: "#38bdf8", title: "ARH", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
+      lines.push({ price: ctx.asian.low, color: "#38bdf8", title: "ARL", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
+    }
+    if (ctx.midO != null) {
+      lines.push({ price: ctx.midO, color: "#f59e0b", title: "O (00:00 NY)", lineStyle: LineStyle.Solid, axisLabelVisible: false })
+    }
+    if (ctx.pools.pdh != null) lines.push({ price: ctx.pools.pdh, color: "#fb923c", title: "PDH", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
+    if (ctx.pools.pdl != null) lines.push({ price: ctx.pools.pdl, color: "#fb923c", title: "PDL", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
+    if (ctx.pools.weekHigh != null) lines.push({ price: ctx.pools.weekHigh, color: "#cbd5e1", title: "Prior Wk H", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
+    if (ctx.pools.weekLow != null) lines.push({ price: ctx.pools.weekLow, color: "#cbd5e1", title: "Prior Wk L", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
+
+    if (fvg && ctx.fvg.eligible) {
+      zones.push({
+        top: fvg.hi,
+        bottom: fvg.lo,
+        color: fvg.direction === "bullish" ? "rgba(34, 211, 238, 0.16)" : "rgba(244, 114, 182, 0.16)",
+        from: Math.max(fvg.b1Time, ctx.asianStart),
+        to: ctx.exitTime,
+      })
+      lines.push({
+        price: fvg.mid,
+        color: fvg.direction === "bullish" ? "#67e8f9" : "#f9a8d4",
+        title: `FVG ${fvg.timeframe} CE`,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: false,
+      })
+    }
+
+    if (trade) {
+      lines.push({ price: trade.entryPrice, color: "#22c55e", title: `Entry ${trade.entryPrice.toFixed(2)}`, lineStyle: LineStyle.Solid, axisLabelVisible: true })
+      lines.push({ price: trade.stopPrice, color: "#ef4444", title: `SL ${trade.stopPrice.toFixed(2)}`, lineStyle: LineStyle.Solid, axisLabelVisible: true })
+      markers.push({
+        time: trade.entryTime,
+        position: trade.direction === "bullish" ? "belowBar" : "aboveBar",
+        shape: trade.direction === "bullish" ? "arrowUp" : "arrowDown",
+        color: "#22c55e",
+        text: `Entry ${money(trade.entryPrice)}`,
+        size: 1.3,
+      })
+      for (const leg of trade.legs) {
+        const isSl = leg.label.toLowerCase().includes("stop loss")
+        const isLunch = leg.label.toLowerCase().includes("lunch")
+        markers.push({
+          time: leg.time,
+          position: isSl ? (trade.direction === "bullish" ? "aboveBar" : "belowBar") : (trade.direction === "bullish" ? "aboveBar" : "belowBar"),
+          shape: isSl ? "square" : "circle",
+          color: isSl ? "#ef4444" : isLunch ? "#f59e0b" : "#38bdf8",
+          text: isSl ? "SL" : isLunch ? "Lunch flat" : `${Math.round(leg.fraction * 100)}%`,
+          size: 0.9,
+        })
+      }
+    } else if (analysis.workingOrder) {
+      lines.push({
+        price: analysis.workingOrder.limitPrice,
+        color: "#a78bfa",
+        title: `Resting limit ${analysis.workingOrder.limitPrice.toFixed(2)}`,
+        lineStyle: LineStyle.Dashed,
+      })
+      lines.push({ price: analysis.workingOrder.stopPrice, color: "#ef4444", title: "Planned SL", lineStyle: LineStyle.Dotted })
+    }
+
+    return { candles: visible, lines, zones, markers, verticalLines }
+  }, [bars, ctx, trade, analysis.workingOrder, fvg, opts.judasEndHour, opts.exitHour, simAsOf])
+
+  // Borama minus NY offset hours at current clock (8h in EST, 7h in EDT)
+  const boramaMinusNy = 3 - nyUtcOffsetHours(nowSec)
+
+  const timelineSteps = buildTimeline(ctx, analysis.statusLabel, Boolean(trade), Boolean(analysis.workingOrder))
+
+  return (
+    <section className="m2-panel" id="inside-the-circle-module-2" aria-label="InsideTheCircle Module 2 engine">
+      <div className="m2-panel-head">
+        <div className="m2-title-wrap">
+          <div className="m2-eyebrow">OWN ENGINE · SEPARATE FROM UTC PO3 ABOVE · XAU/USD SPOT 5M</div>
+          <h2>InsideTheCircle Module 2</h2>
+          <p className="m2-subtitle">
+            NY-midnight Power of 3 after <code>@silkyXBT</code> &ldquo;Inside The Circle M2&rdquo; (3rd ed., community PDF — not official ICT). Times in{" "}
+            <code>America/New_York</code> (DST-aware, never fixed <code>UTC-4</code>). Closed 5m candles only; max 1 entered trade per NY day.
+          </p>
+        </div>
+        <div className="m2-refresh-box">
+          <button type="button" className="m2-btn m2-btn-primary" onClick={refreshSpot} disabled={refreshing}>
+            {refreshing ? "Refreshing 5m…" : "Refresh 5m spot"}
+          </button>
+          <small>
+            {bars.length} closed 5m bars loaded · manual refresh only (no auto-poll)
+          </small>
+          {fetchedAt ? <small>Fetched: {fetchedAt.replace("T", " ").replace(".000Z", "Z")}</small> : null}
+        </div>
+      </div>
+
+      {feedError ? (
+        <div className="m2-alert m2-alert-warn" role="alert">
+          5m feed note: {feedError} {bars.length > 0 ? "Showing the last loaded candles below (may be stale)." : "No 5m bars available — branch cards below show missing-data reasons."}
+        </div>
+      ) : null}
+      {dataQuality ? (
+        <div className="m2-quality-line">
+          Data quality (Python spot validator): {dataQuality.input_rows ?? "—"} provider rows → {bars.length} clean closed bars; excluded incomplete{" "}
+          {dataQuality.excluded_incomplete_candles ?? 0}, future {dataQuality.excluded_future_candles ?? 0}; non-5m-aligned {dataQuality.unaligned_candle_times ?? 0}, duplicates {dataQuality.duplicate_candle_times ?? 0}; {dataQuality.gap_count ?? 0} session/weekend gaps (gaps are normal at breaks/weekends and never bridge FVGs).
+        </div>
+      ) : null}
+
+      {/* Live clocks — NY, UTC, Borama */}
+      <div className="m2-clocks" aria-live="off">
+        <div className="m2-clock-card m2-clock-main">
+          <span>New York · <code>America/New_York</code></span>
+          <strong>{nowReady ? fmtHmsNy(nowSec) : formatClockNy(nowSec)}</strong>
+          <small>{nyZoneName(nowSec)} · {nyWallParts(nowSec).date} ({WD_SHORT[nyWallParts(nowSec).weekday]}) · UTC{nyUtcOffsetHours(nowSec) < 0 ? "−" : "+"}{Math.abs(nyUtcOffsetHours(nowSec))}</small>
+        </div>
+        <div className="m2-clock-card">
+          <span>UTC</span>
+          <strong>{fmtHmsUtc(nowSec)}</strong>
+          <small>Server/browser UTC reference</small>
+        </div>
+        <div className="m2-clock-card">
+          <span>Borama · <code>Africa/Mogadishu</code></span>
+          <strong>{fmtHmsBorama(nowSec)}</strong>
+          <small>Fixed UTC+3 (no DST) · {boramaMinusNy === 8 ? "NY+8h (EST)" : boramaMinusNy === 7 ? "NY+7h (EDT)" : `NY${boramaMinusNy >= 0 ? "+" : ""}${boramaMinusNy}h`}</small>
+        </div>
+        <div className="m2-clock-card m2-clock-phase">
+          <span>Phase at NY clock ({lastFeedAsOf != null && simAsOf > lastFeedAsOf + 1800 ? "live wall clock; sim uses closed bars" : "sim cutoff"})</span>
+          <strong>{phaseLabel(ctx.phase)}</strong>
+          <small>Sim as-of: {formatDateTimeNy(simAsOf)} NY ({fmtUtc(simAsOf)}) · Borama {formatClockBorama(simAsOf)}</small>
+        </div>
+      </div>
+
+      {/* Controls */}
+      <div className="m2-controls">
+        <div className="m2-control">
+          <label htmlFor="m2-day-select">Trading day (Mon–Fri NY date)</label>
+          <select id="m2-day-select" value={effectiveDayKey} onChange={(e) => setDayKey(e.target.value)}>
+            {dayChoices.map((d) => (
+              <option key={d.dayKey} value={d.dayKey}>{d.label}</option>
+            ))}
+            {!dayChoices.some((d) => d.dayKey === effectiveDayKey) ? <option value={effectiveDayKey}>{effectiveDayKey}</option> : null}
+          </select>
+        </div>
+        <div className="m2-control">
+          <label htmlFor="m2-bias-select">Daily Bias source (PDF gives no formula)</label>
+          <select id="m2-bias-select" value={opts.biasSource} onChange={(e) => setOpt("biasSource", e.target.value as M2BiasSource)}>
+            <option value="prev-daily">D — prior Mon–Fri NY C vs O (default proxy)</option>
+            <option value="prev-4h">4H — last closed NY-aligned 4H C vs prior 4H C (proxy)</option>
+            <option value="d4h-agree">Agree — D and 4H both agree, else no trade</option>
+            <option value="manual">Manual — pick Bullish / Bearish</option>
+          </select>
+        </div>
+        {opts.biasSource === "manual" ? (
+          <div className="m2-control">
+            <label>Manual Daily Bias</label>
+            <div className="m2-seg">
+              <button type="button" className={opts.manualBias === "bullish" ? "active" : ""} onClick={() => setOpt("manualBias", "bullish")}>Bullish</button>
+              <button type="button" className={opts.manualBias === "bearish" ? "active" : ""} onClick={() => setOpt("manualBias", "bearish")}>Bearish</button>
+            </div>
+          </div>
+        ) : null}
+        <div className="m2-control">
+          <label htmlFor="m2-models-select">Branches enabled</label>
+          <select id="m2-models-select" value={opts.models} onChange={(e) => setOpt("models", e.target.value as ResolvedModule2Options["models"])}>
+            <option value="both">Both (Day&apos;s trade = earliest entry, max 1/day)</option>
+            <option value="stophunt">Stophunt only</option>
+            <option value="fvg">FVG only</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Clock map + bias + pools */}
+      <div className="m2-overview-grid">
+        <div className="m2-card">
+          <h3>NY / UTC / Borama session map · {effectiveDayKey}</h3>
+          <div className="m2-table-wrap">
+            <table className="m2-table m2-table-compact">
+              <thead>
+                <tr><th>Window</th><th>New York</th><th>UTC</th><th>Borama (UTC+3)</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Asian / Accumulation (prev civil {addDaysDate(effectiveDayKey, -1)})</td>
+                  <td>19:00–00:00 NY</td>
+                  <td>{fmtUtc(ctx.asianStart)} → {fmtUtc(ctx.midnight)}</td>
+                  <td>{formatClockBorama(ctx.asianStart)}–{formatClockBorama(ctx.midnight)} Borama</td>
+                </tr>
+                <tr>
+                  <td>Daily Open <code>midO</code> (00:00 NY midnight)</td>
+                  <td>{formatClockNy(ctx.midnight)} NY ({nyWallParts(ctx.midnight).date.slice(5)})</td>
+                  <td>{fmtUtc(ctx.midnight)}</td>
+                  <td>{formatClockBorama(ctx.midnight)} Borama</td>
+                </tr>
+                <tr>
+                  <td>Manipulation / Judas (counter-bias)</td>
+                  <td>00:00–{p2(opts.judasEndHour)}:00 NY</td>
+                  <td>{fmtUtc(ctx.midnight)} → {fmtUtc(ctx.judasEnd)}</td>
+                  <td>{formatClockBorama(ctx.midnight)}–{formatClockBorama(ctx.judasEnd)}</td>
+                </tr>
+                <tr>
+                  <td>Lunch flat deadline (Ch 11)</td>
+                  <td>{p2(opts.exitHour)}:00 NY</td>
+                  <td>{fmtUtc(ctx.exitTime)}</td>
+                  <td>{formatClockBorama(ctx.exitTime)} Borama</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div className="m2-kv-strip">
+            <div><span>ARH</span><strong>{money(ctx.asian.high)}</strong></div>
+            <div><span>ARL</span><strong>{money(ctx.asian.low)}</strong></div>
+            <div><span>AR width</span><strong>{ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"}</strong></div>
+            <div><span>Asian 5m bars</span><strong className={ctx.asian.count < M2_MIN_ASIAN_BARS ? "m2-bad" : "m2-ok"}>{ctx.asian.count}/60</strong></div>
+            <div><span>midO (00:00)</span><strong>{money(ctx.midO)}</strong></div>
+          </div>
+          <p className="m2-note-line">
+            Asian <code>19:00–00:00 NY</code> is the standard ICT Asian range (3rd-party ICT tutorial convention) — the PDF itself never states Asian clock hours. AR bar requirement ≥{M2_MIN_ASIAN_BARS} is our data-coverage proxy. December (EST, UTC−5): 19:00 NY = 00:00 UTC next calendar day = 03:00 Borama; 00:00 NY = 05:00 UTC = 08:00 Borama; 12:00 NY = 17:00 UTC = 20:00 Borama. In July (EDT, UTC−4): 12:00 NY = 16:00 UTC = 19:00 Borama.
+          </p>
+        </div>
+
+        <div className="m2-card">
+          <h3>Daily Bias &amp; Liquidity Pools</h3>
+          <div className="m2-bias-banner">
+            <span className={`m2-bias-pill ${ctx.bias.direction ?? "none"}`}>
+              {ctx.bias.direction ? ctx.bias.direction.toUpperCase() : "NO BIAS — NO TRADE"}
+            </span>
+            <p>{ctx.bias.detail}</p>
+          </div>
+          <div className="m2-subtext">
+            <div><strong>D check:</strong> {ctx.bias.dailyText}</div>
+            <div><strong>4H check:</strong> {ctx.bias.fourHourText}</div>
+          </div>
+          <div className="m2-pool-table-wrap">
+            <table className="m2-table m2-table-compact">
+              <thead>
+                <tr><th>Pool</th><th>High / Low</th><th>Swept in Asian?</th></tr>
+              </thead>
+              <tbody>
+                {ctx.poolStatus.map((p) => (
+                  <tr key={p.group}>
+                    <td><strong>{p.label}</strong><br /><small className="m2-dim">{p.meta}</small></td>
+                    <td>{money(p.high)} / {money(p.low)}</td>
+                    <td>
+                      {p.highSweptInAsian ? <span className="m2-tag-warn">H swept</span> : null}
+                      {p.lowSweptInAsian ? <span className="m2-tag-warn">L swept</span> : null}
+                      {!p.highSweptInAsian && !p.lowSweptInAsian ? <span className="m2-tag-ok">None</span> : null}
+                    </td>
+                  </tr>
+                ))}
+                <tr>
+                  <td><strong>Prior Mon–Sun week H/L</strong><br /><small className="m2-dim">Proxy for Ch 11 &ldquo;Weekly H/L&rdquo; (prior Mon 00:00 → this Mon 00:00 NY)</small></td>
+                  <td>{money(ctx.pools.weekHigh)} / {money(ctx.pools.weekLow)}</td>
+                  <td><small className="m2-dim">Reference pool</small></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Two branch cards */}
+      <div className="m2-branches">
+        <div className={`m2-card m2-branch-card ${ctx.stophunt.eligible ? "is-eligible" : ""}`}>
+          <div className="m2-branch-head">
+            <div>
+              <span className="m2-branch-kicker">Branch 1 · Quiet Asian</span>
+              <h3>Stophunt / Turtle Soup</h3>
+            </div>
+            <span className={`m2-status-pill ${ctx.stophunt.eligible ? "ok" : "neutral"}`}>{ctx.stophunt.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"}</span>
+          </div>
+          <p className="m2-branch-summary">{ctx.stophunt.summary}</p>
+          {!ctx.stophunt.eligible ? (
+            <ul className="m2-reasons">
+              {ctx.stophunt.reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          ) : null}
+
+          <div className="m2-mini-controls">
+            <label className="m2-control-inline">
+              <span>Entry trigger (proxy — diagram JPG missing)</span>
+              <select value={opts.stTrigger} onChange={(e) => setOpt("stTrigger", e.target.value as M2StTrigger)}>
+                <option value="mss">5m MSS close (proxy default)</option>
+                <option value="turtle-soup">Turtle Soup close back inside AR (proxy)</option>
+              </select>
+            </label>
+            {opts.stTrigger === "turtle-soup" ? (
+              <p className="m2-mini-note m2-warn-text">
+                Ch 8 labels Turtle Soup &ldquo;For Confident and Expirienced traders&rdquo; [sic]. Here &ldquo;Turtle Soup&rdquo; is our simplified proxy: Judas broke Asian H/L and a closed 5m candle closes back inside the Asian range — exact PDF diagram mechanics were image-only.
+              </p>
+            ) : (
+              <p className="m2-mini-note">Proxy definition: closed 5m bar closes beyond the extreme of the prior 3 contiguous closed 5m bars in bias direction.</p>
+            )}
+            <PoolCheckboxes legend="Asian must stay quiet vs (not take out)" values={opts.quietPools} onChange={(v) => setOpt("quietPools", v)} />
+            <label className="m2-check m2-check-wide" title="Our backtest proxy — not an explicit Stophunt quote in the PDF">
+              <input type="checkbox" checked={opts.requireOpenCross} onChange={(e) => setOpt("requireOpenCross", e.target.checked)} />
+              <span>Require counter-bias cross of Daily Open O during Judas (proxy, default on)</span>
+            </label>
+            <small className="m2-help">
+              Quiet pool defaults to <code>PDH/PDL</code> only — Asian crosses LO 02–05 or NY 07–16 levels ~46–59% of days, making multi-pool quiet too rare. Stophunt always uses Judas extreme ∓ SL buffer for SL.
+            </small>
+          </div>
+          <BranchOutcome branch={stBranch} dayTrade={trade} accent="cyan" simAsOf={simAsOf} />
+        </div>
+
+        <div className={`m2-card m2-branch-card ${ctx.fvg.eligible ? "is-eligible" : ""}`}>
+          <div className="m2-branch-head">
+            <div>
+              <span className="m2-branch-kicker">Branch 2 · Asian swept liquidity</span>
+              <h3>FVG Displacement Model</h3>
+            </div>
+            <span className={`m2-status-pill ${ctx.fvg.eligible ? "ok" : "neutral"}`}>{ctx.fvg.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"}</span>
+          </div>
+          <p className="m2-branch-summary">{ctx.fvg.summary}</p>
+          {!ctx.fvg.eligible ? (
+            <ul className="m2-reasons">
+              {ctx.fvg.reasons.filter(Boolean).map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          ) : null}
+
+          {fvg ? (
+            <div className="m2-fvg-info">
+              <div className="m2-kv-strip m2-kv-compact">
+                <div><span>Zone ({fvg.timeframe})</span><strong>{money(fvg.lo)} – {money(fvg.hi)}</strong></div>
+                <div><span>CE (mid)</span><strong>{money(fvg.mid)}</strong></div>
+                <div><span>Width</span><strong>${money(fvg.width)}</strong></div>
+                <div><span>Confirmed at</span><strong>{formatClockNy(fvg.confirmTime)} NY ({fmtUtc(fvg.confirmTime)})</strong></div>
+              </div>
+              {fvg.preMidnightWickTapped ? (
+                <div className="m2-alert m2-alert-warn m2-badge-prewarn">
+                  Pre-midnight FVG touch: price wicked into this FVG before 00:00 NY (extreme {money(fvg.preMidnightExtreme)}
+                  {fvg.preMidnightPiercedFar ? ` — also pierced far edge ${money(fvg.direction === "bullish" ? fvg.lo : fvg.hi)}` : ""}). PDF has no pre-midnight touch rule — shown here as a warning flag, not a silent pass/fail.
+                </div>
+              ) : (
+                <small className="m2-dim">No pre-midnight wick into this FVG since confirmation.</small>
+              )}
+            </div>
+          ) : null}
+
+          <div className="m2-mini-controls">
+            <div className="m2-row-2">
+              <label className="m2-control-inline">
+                <span>FVG timeframe</span>
+                <div className="m2-seg">
+                  {(["5m", "15m", "30m"] as M2FvgTimeframe[]).map((tf) => (
+                    <button key={tf} type="button" className={opts.fvgTimeframe === tf ? "active" : ""} onClick={() => setOpt("fvgTimeframe", tf)}>{tf}</button>
+                  ))}
+                </div>
+              </label>
+              <label className="m2-control-inline">
+                <span>FVG entry mode</span>
+                <select value={opts.fvgEntry} onChange={(e) => setOpt("fvgEntry", e.target.value as M2FvgEntry)}>
+                  <option value="mss">Judas touch into FVG + 5m MSS (proxy)</option>
+                  <option value="limit-ce">Limit at CE (50%) after open cross (proxy)</option>
+                </select>
+              </label>
+            </div>
+            <p className="m2-mini-note">
+              Verbatim structure: <code>5m/15m/30m FVG</code>. Bullish: <code>b3.low &gt; b1.high</code> &amp; <code>b2.c &gt; b2.o</code> → zone <code>[b1.h, b3.l]</code>, entry retrace down. Bearish: <code>b3.high &lt; b1.low</code> &amp; <code>b2.c &lt; b2.o</code> → zone <code>[b3.h, b1.l]</code>, entry retrace up. Bias side of O required.
+            </p>
+            <PoolCheckboxes legend="Asian must sweep liquidity pool(s)" values={opts.fvgPools} onChange={(v) => setOpt("fvgPools", v)} />
+            <label className="m2-check m2-check-wide" title="PDF lists pool names without saying which side">
+              <input type="checkbox" checked={opts.fvgAnyPoolSide} onChange={(e) => setOpt("fvgAnyPoolSide", e.target.checked)} />
+              <span>Allow EITHER side pool swept in Asia (off = only counter-bias pool, matching our backtest)</span>
+            </label>
+            <small className="m2-help">
+              Default off = counter-bias side: for bullish bias Asian swept lows (<code>ARL &lt; PDL</code> etc.), for bearish Asian swept highs (<code>ARH &gt; PDH</code> etc.). PDF lists <code>(PDH/PDL, Previous Session H/L, NY/LO H/L)</code> without specifying side — making it configurable here.
+            </small>
+            <label className="m2-check m2-check-wide">
+              <input type="checkbox" checked={opts.skipPreMidnightFvgTouch} onChange={(e) => setOpt("skipPreMidnightFvgTouch", e.target.checked)} />
+              <span>Skip FVGs already wick-tapped pre-midnight (our optional filter — PDF silent)</span>
+            </label>
+            {opts.fvgEntry === "limit-ce" ? (
+              <p className="m2-mini-note">
+                Limit CE mechanics (our backtest proxy): order is armed at the close of the first closed 5m bar in 00:00–{p2(opts.judasEndHour)} NY whose wick crosses Daily Open <code>midO</code> counter-bias (<code>low &lt; midO</code> for longs, <code>high &gt; midO</code> for shorts). Limit rests at <code>(lo+hi)/2</code> on later bars only, never fills on its arming bar, and cancels unfilled at {p2(opts.judasEndHour)}:00 NY. SL for FVG-edge mode uses FVG far edge (not moving Judas wick).
+              </p>
+            ) : (
+              <p className="m2-mini-note">
+                FVG MSS mechanics (proxy): Judas in 00:00–{p2(opts.judasEndHour)} NY trades into FVG zone{opts.requireOpenCross ? " and crosses O counter-bias (when toggle on)" : ""}, then closed 5m bar prints bullish/bearish MSS → market entry at next contiguous 5m open.
+              </p>
+            )}
+          </div>
+          <BranchOutcome branch={fvgBranch} dayTrade={trade} accent="pink" simAsOf={simAsOf} />
+        </div>
+      </div>
+
+      {/* SL + Ch 11 targets & position state */}
+      <div className="m2-card m2-risk-card">
+        <div className="m2-card-head-row">
+          <h3>Stop Loss (Ch 11 / proxy), Targets &amp; Partial Model</h3>
+          <span className="m2-tag-neutral">FVG SL clause cut off mid-sentence in PDF</span>
+        </div>
+        <div className="m2-risk-controls">
+          <label className="m2-control-inline">
+            <span>FVG SL anchor (Stophunt always Judas extreme)</span>
+            <select value={opts.slAnchor} onChange={(e) => setOpt("slAnchor", e.target.value as M2SlAnchor)}>
+              <option value="judas-extreme">Judas extreme ∓ buffer (backtest default)</option>
+              <option value="fvg-edge">FVG far edge (f.lo bull / f.hi bear) ∓ buffer</option>
+            </select>
+          </label>
+          <label className="m2-control-inline">
+            <span>SL buffer = multiple × 5m ATR(14)</span>
+            <div className="m2-inline-input">
+              <input
+                type="number"
+                min={0}
+                max={5}
+                step={0.1}
+                value={opts.stopBufferAtr}
+                onChange={(e) => setOpt("stopBufferAtr", Number(e.target.value))}
+              />
+              <small>× ATR5 {lastClosedAtr5 != null ? `(ATR14 ≈ $${money(lastClosedAtr5)})` : "(ATR14 ≈ $3–$5 typical → 0.5× ≈ $1.5–$2.5)"}</small>
+            </div>
+          </label>
+          <label className="m2-control-inline">
+            <span>Target mode</span>
+            <select value={opts.targetMode} onChange={(e) => setOpt("targetMode", e.target.value as M2TargetMode)}>
+              <option value="ch11">Ch 11 ladder — 25% at partial, 75% at main target</option>
+              <option value="liquidity">Ch 11 liquidity pool — nearest pool ahead (100% proxy)</option>
+              <option value="adr5">5 ADR reference — 70% off at midO ± ADR(5) (approximation)</option>
+              <option value="fixed-r">Fixed R multiple (backtest comparison)</option>
+            </select>
+          </label>
+          {opts.targetMode === "fixed-r" ? (
+            <label className="m2-control-inline">
+              <span>Target R multiple</span>
+              <input type="number" min={0.25} max={20} step={0.25} value={opts.targetR} onChange={(e) => setOpt("targetR", Number(e.target.value))} />
+            </label>
+          ) : null}
+        </div>
+
+        {opts.targetMode === "ch11" ? (
+          <div className="m2-ch11-box">
+            <div className="m2-pip-presets">
+              <span className="m2-presets-label">XAU &ldquo;pip&rdquo; is undefined in PDF — pick scale or type $/oz directly:</span>
+              <button
+                type="button"
+                className={`m2-chip ${opts.tp1Usd === 2.5 && opts.tp2Usd === 4.5 ? "active" : ""}`}
+                onClick={() => setOpts((p) => ({ ...p, tp1Usd: 2.5, tp2Usd: 4.5 }))}
+              >
+                1 pip = $0.10 → 25p/45p = +$2.5 / +$4.5 per oz
+              </button>
+              <button
+                type="button"
+                className={`m2-chip ${opts.tp1Usd === 25 && opts.tp2Usd === 45 ? "active" : ""}`}
+                onClick={() => setOpts((p) => ({ ...p, tp1Usd: 25, tp2Usd: 45 }))}
+              >
+                1 pip = $1.00 → 25p/45p = +$25 / +$45 per oz
+              </button>
+              <label className="m2-inline-field">
+                25% at +$
+                <input type="number" min={0.1} step={0.5} value={opts.tp1Usd} onChange={(e) => setOpt("tp1Usd", Math.max(0.1, Number(e.target.value) || 0.1))} />
+                /oz
+              </label>
+              <label className="m2-inline-field">
+                75% at +$
+                <input type="number" min={0.1} step={0.5} value={opts.tp2Usd} onChange={(e) => setOpt("tp2Usd", Math.max(opts.tp1Usd, Number(e.target.value) || opts.tp1Usd))} />
+                /oz
+              </label>
+            </div>
+            <p className="m2-note-line">
+              Ch 11 verbatim targets: &ldquo;20–30 pips close 25% of your position&rdquo; and &ldquo;40–50 pips close your main/final target … most of my position&rdquo; (midpoints 25 &amp; 45 pips used; remaining position modeled as the other 75%). In dollars per oz above: for 1 standard lot (100 oz), a price move of <code>$X/oz</code> = <code>$100X</code> on the position — so <code>+$2.5</code> on 25% of 1 lot = <code>$62.50</code> before costs, and <code>+$25</code> on 25% of 1 lot = <code>$625</code>. Our backtest found <code>$25/$45</code> per oz vs ~$8 SL gives ~21% win rate, whereas <code>$2.5/$4.5</code> partials can show high 70–91% hit rates that still lose after ~$8 stops. Ch 11 liquidity partials list is <code>Asia H/L, PDH, PDL, Weekly H/L</code> (Weekly H/L here = prior Mon–Sun NY week H/L).
+            </p>
+          </div>
+        ) : null}
+        {opts.targetMode === "liquidity" ? (
+          <p className="m2-note-line">
+            Ch 11 lists liquidity partials at <code>Asia H/L, PDH, PDL, Weekly H/L</code> (prior Mon–Sun NY H/L used for Weekly H/L). Simplification here: 100% of the position exits at the nearest selected pool ahead of entry (labeled &ldquo;liquidity target&rdquo;); if no pool is ahead, position exits at SL or lunch. PDF does not specify exact partial sizes per pool.
+          </p>
+        ) : null}
+        {opts.targetMode === "adr5" ? (
+          <p className="m2-note-line">
+            Ch 11 verbatim: &ldquo;Always take 60-80% off at 5 ADR&rdquo; — falling back to the TradingView indicator <code>5 day ADR ICT Intraday Tracker</code> (orange/red band → purple) if earlier targets have not been hit. The indicator&apos;s purple-band formula is <strong>not</strong> in the PDF, so we never claim it verbatim: here ADR(5) = {ctx.adr5 != null ? `$${money(ctx.adr5)}` : "—"} ({ctx.adr5Detail}), and the reference price is <code>midO ± ADR5</code> for 70% off (60–80% midpoint). Rest stays on SL or {p2(opts.exitHour)}:00 NY flat.
+          </p>
+        ) : null}
+        <p className="m2-note-line">
+          Lunch rule verbatim (Ch 11): <em>&ldquo;if your trade target is still not hit by 12 aim to close it&rdquo;</em>. Engine is flat by <code>{p2(opts.exitHour)}:00 NY</code> ({fmtUtc(ctx.exitTime)} = {formatClockBorama(ctx.exitTime)} Borama; 12:00 NY = 17:00 UTC in winter EST, 16:00 UTC in summer EDT = 20:00 / 19:00 Borama), closing remaining fraction at the last closed 5m close before {p2(opts.exitHour)}:00 (default 11:55 bar close at 12:00 NY). Round-trip cost assumption:
+          <label className="m2-inline-field m2-cost-inline">
+            $<input type="number" min={0} max={10} step={0.05} value={opts.costPerOz} onChange={(e) => setOpt("costPerOz", Math.max(0, Math.min(10, Number(e.target.value) || 0)))} />/oz
+          </label>
+          (used for today&apos;s card and default backtest cost when you run the backtest section below).
+        </p>
+
+        {/* Day's trade card */}
+        <div className="m2-day-trade">
+          <div className="m2-day-trade-head">
+            <div>
+              <span className="m2-branch-kicker">Selected day {effectiveDayKey} · max 1 entered trade / day</span>
+              <h4>{analysis.statusLabel}</h4>
+            </div>
+            <span className="m2-status-pill ok-or-neutral">{ctx.phase.toUpperCase()}</span>
+          </div>
+          <p className="m2-branch-summary">{analysis.summaryReason}</p>
+
+          {trade ? (
+            <div className="m2-trade-body">
+              <div className="m2-trade-grid">
+                <div><span>Branch / side</span><strong>{trade.branchLabel} · {trade.direction === "bullish" ? "LONG" : "SHORT"}</strong></div>
+                <div><span>Entry style</span><strong>{trade.entryStyle}</strong></div>
+                <div><span>Entry price</span><strong>{money(trade.entryPrice)}</strong></div>
+                <div><span>Initial SL</span><strong>{money(trade.stopPrice)}</strong></div>
+                <div><span>Risk ($/oz)</span><strong>${money(trade.riskUsd)}</strong></div>
+                <div><span>Entry bar (NY)</span><strong>{formatClockNy(trade.entryTime)}–{formatClockNy(trade.entryTime + 300)}</strong></div>
+                <div><span>5m ATR at signal</span><strong>${money(trade.atr5)}</strong></div>
+                <div><span>Judas extreme</span><strong>{money(trade.judasExtreme)}</strong></div>
+              </div>
+              <p className="m2-plan-line"><strong>Exit plan:</strong> {trade.targetLabel}</p>
+              {trade.legs.length ? (
+                <div className="m2-table-wrap">
+                  <table className="m2-table">
+                    <thead>
+                      <tr><th>5m bar (NY open–close)</th><th>UTC bar open</th><th>Exit price</th><th>Share of pos.</th><th>Label</th></tr>
+                    </thead>
+                    <tbody>
+                      {trade.legs.map((l, i) => (
+                        <tr key={i}>
+                          <td>{formatClockNy(l.time)}–{formatClockNy(l.time + 300)} NY <small className="m2-dim">(Borama {formatClockBorama(l.time)})</small></td>
+                          <td>{fmtUtc(l.time)}</td>
+                          <td>{money(l.price)}</td>
+                          <td>{Math.round(l.fraction * 100)}%</td>
+                          <td>{l.label}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <p className="m2-note-line">In position — no partials, SL or lunch exit triggered on closed 5m bars yet.</p>}
+              <div className="m2-trade-metrics">
+                <div>
+                  <span>{trade.status === "open" ? "Mark (last closed 5m)" : "Avg exit price"}</span>
+                  <strong>{money(trade.status === "open" ? trade.markPrice : trade.exitPrice)}</strong>
+                </div>
+                <div>
+                  <span>Status / Remaining</span>
+                  <strong>{trade.status === "open" ? `OPEN (${Math.round(trade.remainingFraction * 100)}% left)` : `CLOSED (${trade.exitReason})`}</strong>
+                </div>
+                <div>
+                  <span>{trade.status === "open" ? "Open mark net R (incl. booked)" : "Net R (after cost)"}</span>
+                  <strong className={tradeNetR(trade) >= 0 ? "m2-ok" : "m2-bad"}>{tradeNetR(trade).toFixed(2)}R</strong>
+                </div>
+                <div>
+                  <span>Cost model</span>
+                  <strong>−${money(trade.costPerOz)}/oz once</strong>
+                </div>
+              </div>
+              <small className="m2-dim">Column &ldquo;5m bar&rdquo; shows the bar-open to bar-close window in which SL/TP/lunch was touched on closed candles; SL is always tested before targets within each bar (conservative SL-first).</small>
+            </div>
+          ) : analysis.workingOrder ? (
+            <div className="m2-working-box">
+              <p>Resting limit <strong>{money(analysis.workingOrder.limitPrice)}</strong> ({analysis.workingOrder.direction}), planned SL <strong>{money(analysis.workingOrder.stopPrice)}</strong>, active since {formatClockNy(analysis.workingOrder.placedTime)} NY — unfilled order cancels at <strong>{formatClockNy(analysis.workingOrder.cancelTime)} NY</strong> ({fmtUtc(analysis.workingOrder.cancelTime)} / {formatClockBorama(analysis.workingOrder.cancelTime)} Borama).</p>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Timeline */}
+        <div className="m2-timeline" aria-label="Module 2 session timeline">
+          {timelineSteps.map((s, idx) => (
+            <div key={idx} className={`m2-tl-step ${s.state}`}>
+              <span className="m2-tl-dot">{idx + 1}</span>
+              <strong>{s.title}</strong>
+              <small>{s.timeLabel}</small>
+              <em>{s.note}</em>
+            </div>
+          ))}
+        </div>
+
+        <div className="m2-chart-wrap">
+          {chartWindow.candles.length ? (
+            <CandleChart
+              title={`XAU/USD 5m spot — NY trading day ${effectiveDayKey} (closed bars)`}
+              data={chartWindow.candles}
+              markers={chartWindow.markers}
+              lines={chartWindow.lines}
+              zones={chartWindow.zones}
+              verticalLines={chartWindow.verticalLines}
+              theme={M2_THEME}
+              height={380}
+              hidePriceLine={Boolean(trade)}
+              lastValueVisible={!trade}
+              preserveEdgeSpace
+            />
+          ) : (
+            <div className="m2-empty-chart">No closed 5m bars in this trading day window yet.</div>
+          )}
+          <p className="m2-dim m2-chart-caption">
+            Shaded blue = Asian 19:00–00:00 NY box; shaded zone + CE dashed = selected FVG; orange solid = <code>O</code> at 00:00 NY; vertical lines = Asian start, 00:00 NY midnight open, {p2(opts.judasEndHour)}:00 Judas cutoff, {p2(opts.exitHour)}:00 lunch exit (all IANA New York, DST-correct). Markers are placed on the 5m bar where each event occurred on closed bars.
+          </p>
+        </div>
+      </div>
+
+      {/* Backtest */}
+      <div className="m2-card m2-bt-card">
+        <div className="m2-card-head-row">
+          <div>
+            <h3>Run this exact engine on loaded 5m history</h3>
+            <p className="m2-dim">Runs client-side only when you click the button — never on mount, never on tab visibility changes.</p>
+          </div>
+          <div className="m2-bt-controls">
+            <div className="m2-seg">
+              <button type="button" className={btCost === 0 ? "active" : ""} onClick={() => setBtCost(0)}>$0 cost</button>
+              <button type="button" className={btCost === 0.3 ? "active" : ""} onClick={() => setBtCost(0.3)}>$0.30/oz cost</button>
+              <button type="button" className={btCost === 0.5 ? "active" : ""} onClick={() => setBtCost(0.5)}>$0.50/oz</button>
+            </div>
+            <button type="button" className="m2-btn m2-btn-primary" onClick={runBacktest} disabled={btRunning}>
+              {btRunning ? "Running…" : bt ? "Re-run backtest" : "Run backtest"}
+            </button>
+          </div>
+        </div>
+        {bt ? (
+          <div className="m2-bt-results">
+            <div className="m2-bt-stats">
+              <div><span>Days tested</span><strong>{bt.daysTested}</strong></div>
+              <div><span>Trades taken</span><strong>{bt.tradesTaken} <small>(FVG {bt.fvgTrades} / ST {bt.stTrades})</small></strong></div>
+              <div><span>Days no trade</span><strong>{bt.daysNoTrade}</strong></div>
+              <div><span>Win rate (net &gt; 0)</span><strong>{money(bt.winRate, 1)}%</strong></div>
+              <div><span>Mean net R / trade</span><strong className={bt.avgNetR >= 0 ? "m2-ok" : "m2-bad"}>{bt.avgNetR.toFixed(3)}R</strong></div>
+              <div><span>Sum net R</span><strong>{bt.sumNetR.toFixed(2)}R</strong></div>
+              <div><span>Max drawdown</span><strong>{money(bt.maxDrawdownR)}R</strong></div>
+              <div><span>Median SL ($/oz)</span><strong>{bt.medianStopUsd != null ? `$${money(bt.medianStopUsd)}` : "—"}</strong></div>
+            </div>
+            <p className="m2-note-line">
+              Window: {bt.firstDay ?? "—"} → {bt.lastDay ?? "—"} (last complete trading days). TP mode: <code>{bt.tpModeLabel}</code>. {bt.universeNote}
+            </p>
+            {bt.noTradeReasons.length ? (
+              <ul className="m2-reasons m2-bt-reasons">
+                {bt.noTradeReasons.map((r, i) => <li key={i}>{r.count} day(s): {r.reason}</li>)}
+              </ul>
+            ) : null}
+          </div>
+        ) : (
+          <p className="m2-note-line">Click &ldquo;Run backtest&rdquo; to evaluate the current settings over the closed 5m bars above (~up to 5,000 bars ≈ 3–4 trading weeks of XAU).</p>
+        )}
+        <div className="m2-alert m2-alert-info m2-bt-honesty">
+          <strong>Small-sample caveat:</strong> live loaded 5m history from Twelve Data covers roughly 2–4 recent trading weeks, which is far too few sessions for statistical confidence. For context, the earlier 16-month MT5 5m study (<code>N=346</code> Mon–Fri, 2025-01-09 → 2026-05-15) had <strong>0 out of 90</strong> PO3 combos with <code>N≥10</code> showing a 95% confidence interval above zero at <code>$0.30/oz</code> round-trip cost (at <code>$0</code> cost only <code>1/90</code> had CI lower bound &gt; 0). Dec 21 numbers quoted in notes (<code>ARH 3687.86</code>, pre-midnight <code>3670.13</code>) came from Twelve Data <strong>1H</strong> bars, while this panel runs on live <strong>5m spot</strong> bars whose 5m highs/lows can differ slightly.
+        </div>
+      </div>
+
+      {/* Verbatim vs proxy & honesty notes */}
+      <details className="m2-card m2-honesty" open>
+        <summary><strong>Honesty notes, PDF source &amp; verbatim vs proxy map (click to collapse/expand)</strong></summary>
+        <div className="m2-honesty-body">
+          <div className="m2-alert m2-alert-danger">
+            <strong>Source &amp; risk warning:</strong> &ldquo;INSIDE THE CIRCLE M2&rdquo; is a community PDF by <code>@silkyXBT</code> (3rd Edition, Scribd doc 600070729) — <strong>NOT official ICT</strong> (Michael J. Huddleston). It links to its author&apos;s &ldquo;1D PO3&rdquo; and &ldquo;MMXM M3 Model&rdquo; and promotes PrimeXBT with affiliate code <code>marketmaker</code> ($7,000 bonus). It advertises <code>1:1000</code> leverage — <strong>never treat 1:1000 as safe on gold</strong>: a 0.1% (~$3.6/oz) move against a full 1:1000 position wipes margin. Ch 8 Stophunt/Turtle Soup mechanics and Ch 10 examples <code>[11]</code>–<code>[14]</code> were JPG-only images we could not obtain, so entry triggers and SL buffers below are explicitly labeled proxies, not diagram transcriptions.
+          </div>
+          <div className="m2-table-wrap">
+            <table className="m2-table m2-verbatim-table">
+              <thead>
+                <tr><th>Topic</th><th>PDF text (verbatim or near-verbatim)</th><th>What this engine does (proxy status explicit)</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Core Judas window &amp; Daily Open</strong></td>
+                  <td>&ldquo;Manipulation/Judas Swing from 00:00 NY to 05:00 NY COUNTER direction of our Daily Bias&rdquo;; &ldquo;Price will always go above/under Daily Open price at least once&rdquo;; marks Daily Open at &ldquo;00:00 NY (utc-4)&rdquo; (Ch 9).</td>
+                  <td><code>00:00</code> and cutoff (<code>05:00</code> default, adjustable) use IANA <code>America/New_York</code> — <code>UTC−5</code> in December EST, <code>UTC−4</code> in July EDT (PDF&apos;s <code>utc-4</code> is summer EDT only). <code>midO</code> = open of the 00:00 NY 5m candle. Backtest on N=351 MT5 days: <code>H &gt; midO</code> 100%, <code>L &lt; midO</code> 99.15%, counter-bias cross of <code>midO</code> in 00–05 NY 99.7% (350/351) — <em>but</em> 00–05 held the day&apos;s bias-side high/low only 33% of days and price closed on bias side of open at 17:00 NY only 48.4% of days.</td>
+                </tr>
+                <tr>
+                  <td><strong>Asian hours &amp; PD arrays</strong></td>
+                  <td>Ch 1/5 talks Accumulation choppy around Session/Daily opens; Ch 9 says &ldquo;find PD arrays that support our Daily Bias&rdquo;. Does <strong>not</strong> state Asian clock hours.</td>
+                  <td>Asian = standard ICT <code>19:00 prev civil day → 00:00 NY</code> (3rd-party ICT Asian range reference), producing <code>ARH/ARL</code>. PD arrays = <code>PDH/PDL</code>, prior session/NY H/L proxies, prior Mon–Sun week H/L.</td>
+                </tr>
+                <tr>
+                  <td><strong>Daily Bias</strong></td>
+                  <td>Assumes trader already knows Daily Bias; Ch 9 mentions checking <code>D</code> and <code>4H</code> bias. Gives no mechanical candle rule.</td>
+                  <td>Selectable: <code>D</code> = prior Mon–Fri 00:00–24:00 NY daily <code>close vs open</code> (Monday uses Friday — never Sunday session); <code>4H</code> = last closed NY-aligned 4H candle <code>close</code> vs prior closed 4H <code>close</code> (20:00–24:00 NY before midnight); <code>Agree</code> = both must agree else no trade; <code>Manual</code> = user picks Bullish/Bearish. Rationale printed above.</td>
+                </tr>
+                <tr>
+                  <td><strong>Stophunt</strong></td>
+                  <td>&ldquo;If the asian range is consolidating so it didn’t take out a Liquidty Pool and after NY midnight we get a Judas Swing/Manipulation into a Liquidity Pool + Reversal&rdquo;.</td>
+                  <td>Quiet = <code>ARH ≤ pool High</code> and <code>ARL ≥ pool Low</code> on checked pools (default PDH/PDL only). Judas proxy = Judas in 00:00–{p2(opts.judasEndHour)} NY wicks beyond Asian opposite extreme (<code>low &lt; ARL</code> for longs, <code>high &gt; ARH</code> for shorts) toward bias, plus optional counter-bias cross of <code>midO</code>, followed by 5m MSS or close back inside AR. <code>Previous Session H/L</code> proxied by 02:00–05:00 NY and <code>NY H/L</code> by 07:00–16:00 NY — session hour cutoffs are disclosed proxies.</td>
+                </tr>
+                <tr>
+                  <td><strong>FVG &amp; SL</strong></td>
+                  <td>&ldquo;If the Asian Session took out an important Liquiidity Pool and wasn’t consolidating (Not an ideal AR) (PDH/PDL, Previous Session H/L, NY/LO H/L) and had a nice displacement creating a 5m/15m/30m FVG. We anticipate a Judas Swing/Manipulation into that FVG and enter on it placing our sl below/above&rdquo; <em>[sentence cuts off here in extracted text]</em>.</td>
+                  <td>Exact FVG inequalities implemented; displacement = middle candle direction + size of 3-candle gap; pool sweep side is configurable (<code>fvgAnyPoolSide</code>). Close-through before midnight cancels the FVG. Pre-midnight wick tap only flagged unless you turn on skip. Because the SL clause cuts off after &ldquo;below/above&rdquo;, SL anchor (Judas extreme vs FVG far edge) and buffer are disclosed choices.</td>
+                </tr>
+                <tr>
+                  <td><strong>Targets, partials, 5 ADR &amp; lunch</strong></td>
+                  <td>Partials at liquidity (<code>Asia H/L, PDH, PDL, Weekly H/L</code>); <code>20–30</code> pips close <code>25%</code>; <code>40–50</code> pips main target (&ldquo;most of my position&rdquo;); <code>&ldquo;Always take 60-80% off at 5 ADR&rdquo;</code> via TradingView <code>5 day ADR ICT Intraday Tracker</code> (orange/red → purple); before lunch <em>&ldquo;if your trade target is still not hit by 12 aim to close it&rdquo;</em>.</td>
+                  <td>Pip size on XAU is never defined in PDF → explicit presets <code>pip = $0.10</code> (<code>$2.5/$4.5</code> per oz) and <code>pip = $1.00</code> (<code>$25/$45</code> per oz) or custom $/oz; <code>most of my position</code> modeled as remaining 75%. Liquidity target mode collapses partial splits into one exit at nearest pool ahead (labeled). <code>5 ADR</code> is an honest approximation (<code>midO ± mean(H−L of prior 5 Mon–Fri NY days)</code>), NOT the TradingView purple band formula. Lunch flat at <code>exitHour</code> (12:00 default) NY enforced on closed 5m bars. Exits evaluated SL-first per bar, original SL kept after partial (PDF doesn&apos;t specify moving SL to breakeven, so we keep original).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="m2-dim m2-foot-truth">
+            Backtest honesty summary (MT5 5m, N=346 Mon–Fri 2025-01-09 → 2026-05-15, costs $0 / $0.30 / $0.50 per oz round-trip, R = weighted net $/oz ÷ initial SL $/oz): <strong>0/90</strong> PO3 combinations with <code>N≥10</code> had 95% CI &gt; 0 at <code>$0.30</code>/oz cost. Best FVG-MSS variant (15m, D/4H agree) averaged <code>+0.100R</code> at 1.5R but CI <code>[−0.31, +0.51]</code> crosses zero. FVG Limit CE 5m on D bias had tiny median SL ~$2.11–$2.25 so costs dominated gross edge. Use this panel as a structured study/map tool, not as a proven positive-expectancy signal service.
+          </p>
+        </div>
+      </details>
+    </section>
+  )
+}
+
+function nowWallDay(nowSec: number): string {
+  return nyWallParts(nowSec).date
+}
+
+function phaseLabel(phase: string): string {
+  switch (phase) {
+    case "pre-asian": return "Before Asian accumulation"
+    case "asian": return "Accumulation (Asian 19–00 NY)"
+    case "judas": return "Manipulation / Judas (00–05 NY)"
+    case "distribution": return "Distribution / bias delivery"
+    case "after-lunch": return "After lunch exit window"
+    default: return phase
+  }
+}
+
+function buildTimeline(
+  ctx: ReturnType<typeof analyzeModule2Day>["context"],
+  statusLabel: string,
+  hasTrade: boolean,
+  hasWorking: boolean,
+): Array<{ title: string; timeLabel: string; note: string; state: "done" | "active" | "pending" | "skipped" }> {
+  const t = ctx.asOf
+  const exitLabel = formatClockNy(ctx.exitTime) + " NY"
+  const jEndLabel = formatClockNy(ctx.judasEnd) + " NY"
+  const step1State: "done" | "active" | "pending" = t >= ctx.midnight ? "done" : t >= ctx.asianStart ? "active" : "pending"
+  const anySetup = ctx.stophunt.eligible || ctx.fvg.eligible
+  const step2State: "done" | "active" | "pending" | "skipped" = t < ctx.midnight ? "pending" : anySetup ? "done" : t < ctx.judasEnd ? "active" : "skipped"
+  const step3State: "done" | "active" | "pending" = hasTrade || t >= ctx.judasEnd ? "done" : t >= ctx.midnight ? "active" : "pending"
+  const step4State: "done" | "active" | "pending" = hasTrade ? "done" : hasWorking || t >= ctx.midnight ? "active" : "pending"
+  const step5State: "done" | "active" | "pending" = t >= ctx.exitTime ? "done" : hasTrade ? "active" : "pending"
+  return [
+    {
+      title: "Accumulation",
+      timeLabel: `19:00–00:00 NY (Borama ${formatClockBorama(ctx.asianStart)}–${formatClockBorama(ctx.midnight)})`,
+      note: ctx.asian.high != null ? `AR ${money(ctx.asian.low)}–${money(ctx.asian.high)}` : "Waiting for 19:00 NY",
+      state: step1State,
+    },
+    {
+      title: "Setup check",
+      timeLabel: "At 00:00 NY close",
+      note: `ST ${ctx.stophunt.eligible ? "ok" : "no"} · FVG ${ctx.fvg.eligible ? "ok" : "no"}`,
+      state: step2State,
+    },
+    {
+      title: "Judas (M)",
+      timeLabel: `00:00–${jEndLabel}`,
+      note: hasTrade ? "Judas complete" : t >= ctx.judasEnd ? `Window ended · ${statusLabel}` : "Watching counter-bias sweep",
+      state: step3State,
+    },
+    {
+      title: "Distribution (D)",
+      timeLabel: "Entry after trigger",
+      note: hasTrade ? "Position taken" : hasWorking ? "Limit resting" : statusLabel,
+      state: step4State,
+    },
+    {
+      title: "Targets / Lunch flat",
+      timeLabel: `Targets · flat by ${exitLabel} NY`,
+      note: `${exitLabel} NY = ${fmtUtc(ctx.exitTime).replace(" UTC", "")} UTC = ${formatClockBorama(ctx.exitTime)} Borama`,
+      state: step5State,
+    },
+  ]
+}
+
+function BranchOutcome({
+  branch,
+  dayTrade,
+  accent,
+  simAsOf,
+}: {
+  branch: M2BranchResult | undefined
+  dayTrade: ReturnType<typeof analyzeModule2Day>["trade"]
+  accent: "cyan" | "pink"
+  simAsOf: number
+}) {
+  if (!branch || !branch.enabled) return null
+  const bt = branch.trade
+  const isDayTrade = bt != null && dayTrade != null && bt.entryTime === dayTrade.entryTime && bt.branch === dayTrade.branch
+  return (
+    <div className={`m2-branch-outcome ${accent}`}>
+      <div className="m2-outcome-head">
+        <strong>Simulation on closed 5m up to {formatClockNy(simAsOf)} NY</strong>
+        <span className="m2-tag-neutral">{branch.statusLabel}</span>
+      </div>
+      <p>{branch.detail}</p>
+      {bt ? (
+        <div className="m2-branch-mini-trade">
+          <span>
+            {isDayTrade ? "→ Counts as the day's trade" : "→ Branch-only signal (not counted as extra trade when another branch took today's slot; max 1/day)"}
+          </span>
+          <strong>
+            Entry {money(bt.entryPrice)} · SL {money(bt.stopPrice)} ({money(bt.riskUsd)} risk) · {bt.status === "open" ? `Open mark ${money(bt.markPrice)}` : `Closed (${bt.exitReason})`} · {tradeNetR(bt).toFixed(2)}R net
+          </strong>
+        </div>
+      ) : null}
+      {branch.workingOrder ? (
+        <small className="m2-dim">Limit resting at {money(branch.workingOrder.limitPrice)}, SL {money(branch.workingOrder.stopPrice)}, cancels {formatClockNy(branch.workingOrder.cancelTime)} NY.</small>
+      ) : null}
+      <small className="m2-dim">Branch setup eligible: {branch.setupEligible ? "yes" : "no"} (reasons listed above when not eligible). Signal timestamps are 5m bar-open times; evaluated up to the selected closed-bar cutoff.</small>
+    </div>
+  )
+}

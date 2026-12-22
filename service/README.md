@@ -115,3 +115,13 @@ and audit limitations. The operational strategy backtester is separately named
 
 Tests use synthetic data and mocked HTTP/provider boundaries; they do not prove
 live provider availability or authenticated deployment behavior.
+
+## Module 2 5m spot candles (`GET /api/module2`)
+
+Read-only endpoint (`service/api/module2.py`, shared lib `service/lib/m2_feed.py`, spot fetch support for `5m` via `M2_SPOT_INTERVALS` in `service/lib/feeds.py`) for the dashboard's separate InsideTheCircle Module 2 engine:
+
+- `GET /api/module2?symbol=XAU/USD&source=spot&interval=5m&outputsize=5000` (`outputsize` clamped/required integer `600–5000`, default `5000`).
+- Returns `{ ok, symbol: "XAU/USD", interval: "5m", intervalSeconds: 300, source: "spot", provider: "twelvedata", asOf, fetchedAt, candles, count, dataQuality, error }` where `candles` have numeric Unix-second `time` (`% 300 == 0`) and OHLC numbers (`{time, open, high, low, close}`).
+- Closed-only (`time + 300 <= now`), rejects unaligned, duplicate or incoherent OHLC rows (`dataQuality` report included; hard failures return `ok: false, candles: []`). Feed/identity/quality failures return HTTP 200 `ok: false` with a sanitized reason; bad query params return HTTP 400; `POST` returns HTTP 405.
+- Never falls back to futures, never runs the SMC scanner, and never writes to Supabase. `INTERVAL_SECONDS` (`1h, 4h, 1d, 1wk`) is unchanged, so `POST /api/analyze` with `interval: "5m"` still returns HTTP 400.
+- `api/analyze.py` delegates paths ending in `/api/module2` to `api.module2.handler` for Vercel Python's configured `entrypoint="api.analyze:handler"` single-function deployment, and `service/vercel.json` declares `api/module2.py` (`maxDuration: 60`, `memory: 512`).

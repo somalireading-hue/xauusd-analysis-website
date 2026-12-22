@@ -28,6 +28,15 @@ PROVIDER_CLOCK_SKEW = datetime.timedelta(minutes=5)
 
 INTERVAL_SECONDS = {"1h": 3_600, "4h": 14_400, "1d": 86_400, "1wk": 604_800}
 
+# Read-only spot intraday intervals for the separate Module 2 NY-midnight engine.
+# Kept OUT of INTERVAL_SECONDS on purpose so POST /api/analyze, INTERVAL_SECONDS
+# consumers, and Strategy Lab scans keep their exact supported interval set.
+M2_SPOT_INTERVALS = {
+    "5m": (300, "5min"),
+    "15m": (900, "15min"),
+    "30m": (1800, "30min"),
+}
+
 def _iso(ts):
     if hasattr(ts, "isoformat"):
         return ts.isoformat()
@@ -329,10 +338,12 @@ def fetch_spot_candles(
         interval_value = {
             "1h": "1h", "4h": "4h", "1d": "1day", "1wk": "1week",
         }.get(interval)
+        if interval_value is None and interval in M2_SPOT_INTERVALS:
+            interval_value = M2_SPOT_INTERVALS[interval][1]
         if interval_value is None:
             _SPOT_CANDLE_LAST_ERROR.set("Unsupported spot candle interval")
             return None
-        intraday = interval in {"1h", "4h"}
+        intraday = interval in {"1h", "4h"} or interval in M2_SPOT_INTERVALS
         params = {
             "symbol": SPOT_SYMBOL,
             "interval": interval_value,
@@ -358,7 +369,8 @@ def fetch_spot_candles(
             return None
         if require_interval:
             returned_interval = str(meta.get("interval") or payload.get("interval") or "").lower()
-            if returned_interval != interval:
+            allowed_labels = {str(interval).lower(), str(interval_value).lower()}
+            if returned_interval not in allowed_labels:
                 _SPOT_CANDLE_LAST_ERROR.set("Provider interval mismatch in spot history")
                 print("[feeds] rejected Twelve Data response with mismatched interval")
                 return None

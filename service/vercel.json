@@ -12,6 +12,10 @@
     "api/live_candle.py": {
       "maxDuration": 60,
       "memory": 1024
+    },
+    "api/module2.py": {
+      "maxDuration": 60,
+      "memory": 512
     }
   }
 }
