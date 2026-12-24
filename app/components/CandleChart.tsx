@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useReducer, useRef } from "react"
 import { collapseLabelCollisions, collapseMarkerLabels, layoutChartLabels, type ChartLabelCandidate } from "@/lib/chartLabels"
 import {
   createChart,
@@ -20,6 +20,24 @@ import {
 } from "lightweight-charts"
 
 import { dedupeMarkers, type ChartMarker } from "@/lib/chartMarkers"
+import {
+  markerGuideKey,
+  priceLineGuideKey,
+  buildLegendKeys,
+  labelDialogReducer,
+  type LabelGuideKey,
+} from "@/lib/chartLabelGlossary"
+import {
+  buildPaneHitRegions,
+  buildAxisTagHitRegions,
+  hitCandidatesAt,
+} from "@/lib/labelHitTest"
+import {
+  LabelGuideBar,
+  LabelInfoDialog,
+  useLabelGlossary,
+  type OpenLabelOptions,
+} from "./LabelInfoPopup"
 import { resolveDisplayedOverlays } from "@/lib/chartOverlaySync"
 import { liveSpotChartPresentation, resolveLiveChartHistory } from "@/lib/liveChart"
 import { recentCandleLogicalRange } from "@/lib/chartFitRange"
@@ -58,6 +76,8 @@ export interface ZoneSpec {
   color: string
   /** multi-layer "heatmap" fill (1 = flat, 3 = core + 2 soft layers) */
   layers?: number
+  /** Optional glossary key for explaining this shaded zone when tapped. */
+  guideKey?: LabelGuideKey
 }
 
 export interface ContourSpec {
@@ -70,6 +90,8 @@ export interface ContourSpec {
   glow?: string
   /** 1 = subtle, 2 = strong (brighter) */
   strength?: 1 | 2
+  /** Optional glossary key for explaining this band when tapped. */
+  guideKey?: LabelGuideKey
 }
 
 export interface TrendLineSpec {
@@ -173,6 +195,12 @@ interface Props {
    * or older off-screen bars).
    */
   candleRangeOnly?: boolean
+  /**
+   * Enable the tap-to-learn label feature with these base legend label keys
+   * (tappable legend chips below the chart plus tapping labels/markers/tags on
+   * the chart canvas). Omit to leave the chart completely unchanged (PO3 / M2).
+   */
+  labelGuide?: readonly LabelGuideKey[]
 }
 
 /* ------------------------------------------------------------------ */
@@ -619,7 +647,9 @@ export default function CandleChart({
   cachedOverlays = false,
   overlaySourceLabel,
   candleRangeOnly = false,
+  labelGuide,
 }: Props) {
+  const hasLabelGuide = Boolean(labelGuide && labelGuide.length > 0)
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<any>(null)
@@ -629,6 +659,16 @@ export default function CandleChart({
   const cleanDataRef = useRef<ChartCandle[]>([])
   const livePriceLineRef = useRef<IPriceLine | null>(null)
   const candleRangeLiveRunsRef = useRef(0)
+  const labelGuideRef = useRef<readonly LabelGuideKey[]>(labelGuide ?? [])
+  const positionedMarkersRef = useRef<Array<{ time: number; position?: string; shape?: string; color?: string; text?: string }>>([])
+  const markerBarsRef = useRef<ChartCandle[]>([])
+  const markerByObjectIdRef = useRef<Map<string, { time: number; position?: string; shape?: string; color?: string; text?: string }>>(new Map())
+  const priceLineByIdRef = useRef<Map<string, ChartPriceLine>>(new Map())
+  const paneLabelTapRef = useRef<((param: unknown) => void) | null>(null)
+  const axisLabelTapRef = useRef<((clientX: number, clientY: number, container: HTMLDivElement) => void) | null>(null)
+  const openGuideLabelRef = useRef<((key: LabelGuideKey) => void) | null>(null)
+  const sharedLabelGlossary = useLabelGlossary()
+  const [localLabelSelection, dispatchLocalLabel] = useReducer(labelDialogReducer, null)
   const formingMode = liveCandleInterval != null
   const quoteMode = liveSpot && !formingMode
   const quoteState = useOptionalCurrentQuoteState()
@@ -681,6 +721,147 @@ export default function CandleChart({
     formingBarTime,
     cachedOverlays,
   )
+  const guideLegendKeys: LabelGuideKey[] = hasLabelGuide ? buildLegendKeys(labelGuide ?? [], displayMarkers) : []
+  const guideLegendColors: Partial<Record<LabelGuideKey, string>> = {}
+  if (hasLabelGuide) {
+    for (const ema of displayEmas) {
+      if (ema.period === 20 && ema.color) guideLegendColors.ema20 = ema.color
+      if (ema.period === 50 && ema.color) guideLegendColors.ema50 = ema.color
+    }
+  }
+
+  // Keep tap handlers fresh without rebuilding the chart when popups open/close.
+  useEffect(() => {
+    labelGuideRef.current = labelGuide ?? []
+    const guideActive = labelGuideRef.current.length > 0
+    const guideKeys = guideLegendKeys
+    const allowedKeys = new Set<LabelGuideKey>(guideKeys)
+
+    const presentLabel = (key: LabelGuideKey, opts?: OpenLabelOptions) => {
+      const color = opts?.color ?? ((key === "ema20" || key === "ema50") ? guideLegendColors[key] : undefined)
+      const related = opts?.related ?? guideKeys
+      if (sharedLabelGlossary) {
+        sharedLabelGlossary.openLabel(key, {
+          ...(opts?.context ? { context: opts.context } : {}),
+          ...(color ? { color } : {}),
+          ...(opts?.cachedSource !== undefined ? { cachedSource: opts.cachedSource } : {}),
+          related,
+        })
+      } else {
+        dispatchLocalLabel({
+          type: "open",
+          selection: {
+            key,
+            ...(opts?.context ? { context: opts.context } : {}),
+            ...(color ? { color } : {}),
+            ...(opts?.cachedSource !== undefined ? { cachedSource: opts.cachedSource } : {}),
+            related,
+          },
+        })
+      }
+    }
+
+    openGuideLabelRef.current = (key: LabelGuideKey) => presentLabel(key)
+
+    paneLabelTapRef.current = (rawParam: unknown) => {
+      if (!labelGuideRef.current.length) return
+      const chart = chartRef.current
+      const series = seriesRef.current
+      if (!chart || !series) return
+      const param = rawParam as {
+        point?: { x: number; y: number }
+        hoveredInfo?: { objectId?: unknown }
+        hoveredObjectId?: unknown
+      }
+      const oidRaw = param.hoveredInfo?.objectId ?? param.hoveredObjectId
+      const oid = typeof oidRaw === "string" ? oidRaw : null
+      if (oid && markerByObjectIdRef.current.has(oid)) {
+        const m = markerByObjectIdRef.current.get(oid)!
+        const key = markerGuideKey(m)
+        if (key && allowedKeys.has(key)) {
+          presentLabel(key, {
+            context: `On ${new Date(m.time * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC candle`,
+            cachedSource: cachedOverlays,
+          })
+          return
+        }
+      }
+      if (oid && priceLineByIdRef.current.has(oid)) {
+        const l = priceLineByIdRef.current.get(oid)!
+        const key = priceLineGuideKey(l)
+        if (key && allowedKeys.has(key)) {
+          presentLabel(key, { context: `Level ${l.price.toFixed(2)}`, color: l.color, cachedSource: cachedOverlays })
+          return
+        }
+      }
+
+      const point = param.point
+      if (!point) return
+      const ts = chart.timeScale()
+      const containerWidth = ref.current?.clientWidth ?? 300
+      const axisScaleWidth = chart.priceScale("right").width()
+      const paneWidth = Math.max(1, axisScaleWidth > 0 ? containerWidth - axisScaleWidth : containerWidth)
+      const regions = buildPaneHitRegions({
+        paneWidth,
+        markers: positionedMarkersRef.current,
+        bars: markerBarsRef.current,
+        lines: displayLines,
+        zones: displayZones,
+        contours: displayContours,
+        emas: displayEmas,
+        allowedKeys,
+        xForTime: (t) => {
+          const v = ts.timeToCoordinate(t as Time)
+          return v == null ? null : Number(v)
+        },
+        yForPrice: (p) => {
+          const v = series.priceToCoordinate(p)
+          return v == null ? null : Number(v)
+        },
+      })
+      const best = hitCandidatesAt(point, regions)[0]
+      if (!best) return
+      presentLabel(best.key, {
+        context: best.context,
+        color: best.color,
+        cachedSource: cachedOverlays,
+      })
+    }
+
+    axisLabelTapRef.current = (clientX: number, clientY: number, container: HTMLDivElement) => {
+      if (!labelGuideRef.current.length) return
+      const chart = chartRef.current
+      const series = seriesRef.current
+      if (!chart || !series) return
+      const axisWidth = chart.priceScale("right").width()
+      if (!(axisWidth > 0)) return
+      const rect = container.getBoundingClientRect()
+      const xRel = clientX - rect.left
+      const yRel = clientY - rect.top
+      const paneWidth = container.clientWidth - axisWidth
+      if (xRel < paneWidth) return // pane interior handled via subscribeClick
+      const paneHeight = chart.panes?.()[0]?.getHeight?.() ?? container.clientHeight
+      if (yRel < 0 || yRel > paneHeight + 4) return
+
+      const regions = buildAxisTagHitRegions(
+        displayLines,
+        allowedKeys,
+        xRel,
+        (p) => {
+          const v = series.priceToCoordinate(p)
+          return v == null ? null : Number(v)
+        },
+      )
+      const best = hitCandidatesAt({ x: xRel, y: yRel }, regions)[0]
+      if (!best) return
+      presentLabel(best.key, {
+        context: best.context,
+        color: best.color,
+        cachedSource: cachedOverlays,
+      })
+    }
+  })
+
   const liveCandleBadge = liveCandleInterval ? (
     <div
       className={`chart-live-price chart-forming-candle${formingCandle ? "" : " is-unavailable"}${liveHistory?.mode === "cached-stale" ? " is-stale" : ""}`}
@@ -884,18 +1065,35 @@ export default function CandleChart({
       ? layoutMarkers(displayMarkers, markerBars, container.clientWidth)
       : []
     const formingTime = formingChartCandle?.time ?? null
-    const closedMarkers = cleanMarkers.filter((marker) => marker.time !== formingTime)
-    const liveMarkers = cleanMarkers.filter((marker) => marker.time === formingTime)
+    positionedMarkersRef.current = cleanMarkers
+    markerBarsRef.current = markerBars
+    const guideActive = labelGuideRef.current.length > 0
+    markerByObjectIdRef.current = guideActive
+      ? new Map(cleanMarkers.map((m, i) => [`gm-${i}`, m]))
+      : new Map()
+    const markerItems = guideActive ? cleanMarkers.map((m, i) => ({ ...m, id: `gm-${i}` })) : cleanMarkers
+    const closedMarkers = markerItems.filter((marker) => marker.time !== formingTime)
+    const liveMarkers = markerItems.filter((marker) => marker.time === formingTime)
     const markerPlugin = closedMarkers.length ? createSeriesMarkers(series, closedMarkers) : null
     const liveMarkerPlugin = liveSeries ? createSeriesMarkers(liveSeries, liveMarkers) : null
     markerPluginRef.current = markerPlugin
     liveMarkerPluginRef.current = liveMarkerPlugin
 
     const seenLines = new Set<number>()
+    const seenIds = new Set<string>()
+    priceLineByIdRef.current = new Map()
     for (const line of displayLines) {
       if (!isFinite(line.price) || seenLines.has(line.price)) continue
       seenLines.add(line.price)
+      const gKey = guideActive ? priceLineGuideKey(line) : null
+      const baseId = gKey ? `gl-${Math.round(line.price * 100)}` : null
+      const lineId = baseId && !seenIds.has(baseId) ? baseId : null
+      if (lineId) {
+        seenIds.add(lineId)
+        priceLineByIdRef.current.set(lineId, line)
+      }
       series.createPriceLine({
+        ...(lineId ? { id: lineId } : {}),
         price: line.price,
         color: line.color ?? "#f5c542",
         lineStyle: line.lineStyle ?? LineStyle.Dashed,
@@ -969,7 +1167,24 @@ export default function CandleChart({
     })
     observer.observe(container)
 
+    const handleChartLabelClick = (param: unknown) => paneLabelTapRef.current?.(param)
+    const handleAxisLabelClick = (ev: MouseEvent) => axisLabelTapRef.current?.(ev.clientX, ev.clientY, container)
+    // Touch taps on the right price-axis tags do not go through pane subscribeClick;
+    // listen to pointerup (touch only) so iOS/Android tag taps open reliably.
+    const handleAxisLabelPointerUp = (ev: PointerEvent) => {
+      if (ev.pointerType !== "touch") return
+      axisLabelTapRef.current?.(ev.clientX, ev.clientY, container)
+    }
+    if (labelGuideRef.current.length > 0) {
+      chart.subscribeClick(handleChartLabelClick)
+      container.addEventListener("click", handleAxisLabelClick)
+      container.addEventListener("pointerup", handleAxisLabelPointerUp)
+    }
+
     return () => {
+      try { chart.unsubscribeClick(handleChartLabelClick) } catch { /* ignore */ }
+      container.removeEventListener("click", handleAxisLabelClick)
+      container.removeEventListener("pointerup", handleAxisLabelPointerUp)
       observer.disconnect()
       markerPluginRef.current?.detach()
       liveMarkerPluginRef.current?.detach()
@@ -1035,8 +1250,16 @@ export default function CandleChart({
     const positioned = markerBars.length
       ? layoutMarkers(displayMarkers, markerBars, ref.current?.clientWidth ?? 800)
       : []
-    const closedMarkers = positioned.filter((marker) => marker.time !== formingTime)
-    const liveMarkers = positioned.filter((marker) => marker.time === formingTime)
+    positionedMarkersRef.current = positioned
+    markerBarsRef.current = markerBars
+    if (labelGuideRef.current.length > 0) {
+      markerByObjectIdRef.current = new Map(positioned.map((m, i) => [`gm-${i}`, m]))
+    }
+    const guideMarkers = labelGuideRef.current.length > 0
+      ? positioned.map((m, i) => ({ ...m, id: `gm-${i}` }))
+      : positioned
+    const closedMarkers = guideMarkers.filter((marker) => marker.time !== formingTime)
+    const liveMarkers = guideMarkers.filter((marker) => marker.time === formingTime)
     if (!markerPluginRef.current && closedMarkers.length && seriesRef.current) {
       markerPluginRef.current = createSeriesMarkers(seriesRef.current, closedMarkers)
     } else {
@@ -1103,6 +1326,20 @@ export default function CandleChart({
       {title ? <figcaption>{title}</figcaption> : null}
       <div ref={ref} className="chart-container" style={{ height }} />
       {statusBadge}
+      {guideLegendKeys.length ? (
+        <LabelGuideBar
+          keys={guideLegendKeys}
+          colors={guideLegendColors}
+          onSelect={(key) => openGuideLabelRef.current?.(key)}
+        />
+      ) : null}
+      {sharedLabelGlossary ? null : (
+        <LabelInfoDialog
+          selection={localLabelSelection}
+          onClose={() => dispatchLocalLabel({ type: "close" })}
+          onSelectRelated={(key) => dispatchLocalLabel({ type: "open-related", key })}
+        />
+      )}
     </figure>
   )
 }
