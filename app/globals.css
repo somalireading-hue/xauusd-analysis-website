@@ -2316,6 +2316,12 @@ body {
 .m2-table-wrap { width: 100%; overflow-x: auto; min-width: 0; -webkit-overflow-scrolling: touch; }
 .m2-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 480px; }
 .m2-table-compact { min-width: 420px; }
+/* Pool table: 3 compact columns sized to fit mobile cards without overflowing */
+.m2-pool-table { min-width: 0; }
+.m2-pool-table th:nth-child(1) { width: 44%; }
+.m2-pool-table th:nth-child(2) { width: 30%; }
+.m2-pool-table th:nth-child(3) { width: 26%; }
+.m2-pool-table td { overflow-wrap: break-word; }
 .m2-table th {
   text-align: left;
   padding: 6px 8px;
@@ -2555,6 +2561,10 @@ body {
   .m2-row-2 { grid-template-columns: minmax(0, 1fr); }
   .m2-kv-strip, .m2-kv-compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .m2-card { padding: 11px; }
+  .m2-pool-table th { white-space: normal; padding: 6px 6px; line-height: 1.3; }
+  .m2-pool-table td { padding: 8px 6px; font-size: 11.5px; }
+  .m2-pool-table small.m2-dim { font-size: 10.5px; }
+  .m2-pool-table .m2-tag-warn { margin-right: 0; }
   .m2-card-head-row { flex-direction: column; align-items: stretch; }
   .m2-bt-controls { flex-direction: column; align-items: stretch; }
   .m2-bt-controls .m2-btn { width: 100%; }

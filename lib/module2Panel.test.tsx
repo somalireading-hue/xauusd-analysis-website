@@ -95,3 +95,25 @@ test("Module2Panel degrades gracefully when 5m feed failed (keeps honesty notes,
   assert.match(txt, /Twelve Data spot 5m candles unavailable/)
   assert.doesNotMatch(txt, /TWELVE_DATA_API_KEY=/)
 })
+
+
+test("every Module 2 table sits inside an overflow-x auto wrapper so mobile cards never spill", () => {
+  const bars = buildPanelBars()
+  const html = renderToStaticMarkup(
+    React.createElement(Module2Panel, {
+      defaultExpanded: true,
+      initialBars: bars,
+      initialAsOf: nyEpoch("2026-12-21", 12),
+      initialFetchedAt: "2026-12-21T17:00:01Z",
+      initialDataQuality: { input_rows: bars.length, excluded_incomplete_candles: 0, gap_count: 3 },
+      initialError: null,
+      initialOptions: { ...DEFAULT_MODULE2_OPTIONS, models: "fvg", fvgEntry: "limit-ce" },
+      initialDayKey: "2026-12-21",
+    }),
+  )
+  const tableCount = (html.match(/<table\b/g) ?? []).length
+  assert.ok(tableCount >= 3, `expected Module 2 tables, got ${tableCount}`)
+  const wrappedCount = (html.match(/<div class="[^"]*\bm2-table-wrap\b[^"]*">\s*<table\b/g) ?? []).length
+  assert.equal(wrappedCount, tableCount, "every m2 table must be wrapped in m2-table-wrap (overflow-x: auto)")
+  assert.match(html, /<div class="m2-table-wrap">\s*<table class="m2-table m2-pool-table">/)
+})

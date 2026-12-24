@@ -581,8 +581,8 @@ export default function Module2Panel({
             <div><strong>D check:</strong> {ctx.bias.dailyText}</div>
             <div><strong>4H check:</strong> {ctx.bias.fourHourText}</div>
           </div>
-          <div className="m2-pool-table-wrap">
-            <table className="m2-table m2-table-compact">
+          <div className="m2-table-wrap">
+            <table className="m2-table m2-pool-table">
               <thead>
                 <tr><th>Pool</th><th>High / Low</th><th>Swept in Asian?</th></tr>
               </thead>
