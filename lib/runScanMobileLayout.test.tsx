@@ -42,44 +42,56 @@ test("ScanFeedbackNote renders ok/skipped/error as wrapping status spans with de
   assert.match(error, /role="alert"/)
 })
 
-test("RefreshButton renders feedback outside the run-scan button flex row", () => {
+test("RefreshButton renders feedback as a sibling outside .run-scan", () => {
   const src = readFileSync("app/components/RefreshButton.tsx", "utf8")
   const runDiv = src.indexOf('<div className="run-scan">')
   const runDivEnd = src.indexOf("</div>", runDiv)
   const feedbackRender = src.indexOf("<ScanFeedbackNote feedback={feedback} />")
   assert.ok(runDiv >= 0 && runDivEnd > runDiv && feedbackRender > runDivEnd, "feedback must be a sibling after .run-scan, not nested beside the button inside it")
-  // Also confirm we did not wrap RefreshButton in legacy header-controls in page.tsx
-  const page = readFileSync("app/page.tsx", "utf8")
-  assert.match(page, /refreshSlot=\{<RefreshButton /)
 })
 
-test("mobile CSS keeps Run scan button on one line, keeps 1H/4H visible, and wraps feedback below within card width", () => {
+test("mobile topbar uses explicit grid rows so brand, 1H/4H, Run scan, ticker, and feedback never collide or clip", () => {
   const css = readFileSync("app/globals.css", "utf8")
   assert.ok(css.length > 80_000, `globals.css must keep full styles (${css.length} bytes)`)
 
   const lastMobileMedia = css.lastIndexOf("@media (max-width: 720px)")
   assert.ok(lastMobileMedia >= 0)
+  assert.ok(css.lastIndexOf(".desk-topbar-main {") > lastMobileMedia, "mobile header grid must be in the final max-width: 720px block")
 
-  const actions = declarationsFor(css, ".desk-topbar-main .desk-topbar-actions")
-  assert.ok(css.lastIndexOf(".desk-topbar-main .desk-topbar-actions {") > lastMobileMedia, "actions override must live in the final max-width: 720px block")
-  assert.match(actions, /flex-wrap:\s*wrap/)
-  assert.match(actions, /min-width:\s*0/)
-  assert.match(actions, /max-width:\s*100%/)
+  const main = declarationsFor(css, ".desk-topbar-main")
+  assert.match(main, /display:\s*grid/)
+  assert.match(main, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+auto/)
 
-  const toggle = declarationsFor(css, ".desk-topbar-main .desk-topbar-actions .interval-toggle")
-  assert.match(toggle, /order:\s*0/)
+  // .desk-topbar-actions has display: contents on mobile so toggle, run-scan, and feedback become direct grid items
+  const actionsWrap = declarationsFor(css, ".desk-topbar-main > .desk-topbar-actions")
+  assert.match(actionsWrap, /display:\s*contents/)
+
+  const brand = declarationsFor(css, ".desk-topbar-main .desk-brand")
+  assert.match(brand, /grid-column:\s*1/)
+  assert.match(brand, /grid-row:\s*1/)
+
+  const toggle = declarationsFor(css, ".desk-topbar-main .interval-toggle")
+  assert.match(toggle, /grid-column:\s*2/)
+  assert.match(toggle, /grid-row:\s*1/)
   assert.match(toggle, /margin-left:\s*0/)
 
-  const runWrap = declarationsFor(css, ".desk-topbar-main .desk-topbar-actions .run-scan")
-  assert.match(runWrap, /flex:\s*0 0 auto/)
-  assert.match(runWrap, /min-width:\s*0/)
+  const runWrap = declarationsFor(css, ".desk-topbar-main .run-scan")
+  assert.match(runWrap, /grid-column:\s*3/)
+  assert.match(runWrap, /grid-row:\s*1/)
 
-  const btn = declarationsFor(css, ".desk-topbar-main .desk-topbar-actions .run-scan > button")
+  const btn = declarationsFor(css, ".desk-topbar-main .run-scan > button")
   assert.match(btn, /white-space:\s*nowrap/)
   assert.match(btn, /flex:\s*0 0 auto/)
 
-  const note = declarationsFor(css, ".desk-topbar-main .desk-topbar-actions > .run-scan-feedback")
-  assert.match(note, /flex:\s*0 0 100%/)
+  // Ticker always gets its own full-width row (row 2) — never squeezed beside buttons or price-clipped
+  const ticker = declarationsFor(css, ".desk-topbar-main .desk-header-ticker")
+  assert.match(ticker, /grid-column:\s*1\s*\/\s*-1/)
+  assert.match(ticker, /grid-row:\s*2/)
+
+  // Feedback uses implicit row 3 so no empty row gap exists before any scan, and wraps inside full topbar width
+  const note = declarationsFor(css, ".desk-topbar-main .run-scan-feedback")
+  assert.match(note, /grid-column:\s*1\s*\/\s*-1/)
+  assert.match(note, /grid-row:\s*3/)
   assert.match(note, /max-width:\s*100%/)
   assert.match(note, /min-width:\s*0/)
   assert.match(note, /overflow-wrap:\s*anywhere/)

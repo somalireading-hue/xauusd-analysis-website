@@ -3854,7 +3854,7 @@ h3 .label-tip-plain.m2-h3-tip,
 }
 .gold-four-note strong { color: #e2e8f0; }
 
-/* Run scan feedback inside the sticky desk topbar: bounded wrapping text, never floating over prices */
+/* Scan feedback note in the topbar: bounded wrapping text in flow, never floating over prices */
 .desk-topbar .desk-topbar-actions > .run-scan-feedback {
   flex: 0 1 auto;
   min-width: 0;
@@ -3870,56 +3870,101 @@ h3 .label-tip-plain.m2-h3-tip,
 }
 
 @media (max-width: 720px) {
-  /* Let 1H/4H and Run scan sit together on the brand row; scan results wrap on their own line below. */
-  .desk-topbar-main .desk-topbar-actions {
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: 100%;
-    flex-wrap: wrap;
+  /* Explicit mobile header grid: row 1 brand + 1H/4H + Run scan; row 2 full-width ticker; row 3 (only after scan) feedback. */
+  .desk-topbar-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    justify-content: flex-end;
-    gap: 5px 8px;
+    column-gap: 8px;
+    row-gap: 8px;
+    width: 100%;
   }
-  .desk-topbar-main .desk-topbar-actions .interval-toggle {
+  /* Transparent layout wrapper on mobile so controls and feedback become direct grid items of .desk-topbar-main */
+  .desk-topbar-main > .desk-topbar-actions {
+    display: contents;
+  }
+  .desk-topbar-main .desk-brand {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .desk-topbar-main .desk-brand > div {
+    min-width: 0;
+  }
+  .desk-topbar-main .desk-brand h1 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .desk-topbar-main .interval-toggle {
     order: 0;
     margin-left: 0;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
     flex: 0 0 auto;
   }
-  .desk-topbar-main .desk-topbar-actions .run-scan {
-    order: 1;
+  .desk-topbar-main .interval-toggle a {
+    padding: 5px 8px;
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+  }
+  .desk-topbar-main .run-scan {
+    order: 0;
+    display: flex;
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
     flex: 0 0 auto;
     min-width: 0;
     margin: 0;
     gap: 0;
   }
-  .desk-topbar-main .desk-topbar-actions .run-scan > button {
+  .desk-topbar-main .run-scan > button {
     flex: 0 0 auto;
     white-space: nowrap;
-    min-height: 32px;
-    padding: 5px 10px;
+    min-height: 30px;
+    padding: 5px 9px;
     font-size: 10.5px;
     letter-spacing: 0.04em;
     border-radius: 8px;
   }
-  .desk-topbar-main .desk-topbar-actions .run-scan .run-scan-note {
+  .desk-topbar-main .run-scan .run-scan-note {
     display: none;
   }
-  .desk-topbar-main .desk-topbar-actions > .run-scan-feedback {
-    order: 2;
-    display: block;
-    flex: 0 0 100%;
+  .desk-topbar-main .desk-header-ticker {
+    order: 0;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: stretch;
+    width: auto;
+    min-width: 0;
+  }
+  .desk-topbar-main .desk-header-ticker .spot-ticker {
     width: 100%;
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  /* Placed on implicit row 3, which is only generated when feedback exists (zero empty gap beforehand) */
+  .desk-topbar-main .run-scan-feedback {
+    order: 0;
+    display: block;
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: stretch;
+    align-self: start;
+    width: auto;
     max-width: 100%;
     min-width: 0;
     box-sizing: border-box;
-    margin: 2px 0 0;
-    padding: 6px 8px;
+    margin: 0;
+    padding: 6px 9px;
     text-align: left;
     font-size: 10px;
     line-height: 1.45;
     letter-spacing: 0.01em;
     white-space: normal;
     overflow-wrap: anywhere;
-    word-break: break-word;
   }
 }
