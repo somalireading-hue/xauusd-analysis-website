@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { readFileSync } from "node:fs"
 import { renderToStaticMarkup } from "react-dom/server"
 
 import { GoldExtraQuotesView } from "../app/components/GoldExtraQuotes"
@@ -92,4 +93,24 @@ test("unavailable benchmark or GLD renders UNAVAILABLE without borrowing spot pr
   assert.equal((html.match(/UNAVAILABLE/g) ?? []).length, 2)
   assert.ok(html.includes("REFRESH FAILED · LAST CHECK SHOWN"))
   assert.ok(!html.includes("$3,636.50") && !html.includes("$3,581.75") && !html.includes("$332.44"))
+})
+
+test("globals.css keeps all core layout, desk, price-card, explainer and honesty styles alongside the new benchmark/ETF cards", () => {
+  const css = readFileSync("app/globals.css", "utf8")
+  assert.ok(css.length > 80_000, `globals.css must contain full app styles, got ${css.length} bytes`)
+  for (const selector of [
+    ".current-quotes-grid",
+    ".current-quote-value",
+    ".current-quote-futures",
+    ".official-cache-note",
+    ".desk-tab-btn",
+    ".gf-explainer",
+    ".po3-panel",
+    ".m2-panel",
+    ".strategy-lab",
+    ".gold-quote-benchmark",
+    ".gold-quote-etf",
+  ]) {
+    assert.ok(css.includes(selector), `missing stylesheet rule for ${selector}`)
+  }
 })
