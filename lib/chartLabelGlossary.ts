@@ -1603,7 +1603,7 @@ export const LABEL_GUIDE_ENTRIES: Record<LabelGuideKey, LabelGuideEntry> = {
       "Fast news moves often hit deep COMEX futures order books first and banks reprice spot seconds later. Bank arbitrage (buying spot and selling rich futures) plus GLD ETF share creation/redemption and twice-daily LBMA auctions tie the markets back together.",
       "Scroll below the price cards in Feed and source status for the full 4-point breakdown and why prices do not match.",
     ],
-    note: "GC=F candles in the GC=F Futures badge and Strategy Lab backtests come from yfinance (Yahoo Finance) stored in Supabase, separate from Twelve Data XAU/USD spot candles. GLD and LBMA fix prices are explained but not fetched live here.",
+    note: "All 4 comparison prices now sit together inside Feed & source status: Spot XAU/USD (Twelve Data), Futures GC=F (Yahoo Finance), Benchmark LBMA Gold Price AM and PM in USD per troy oz (from World Gold Council Goldhub, published daily on LBMA delayed schedule, not a live tick), and ETF GLD share price (Yahoo Finance — about 0.09 troy oz of gold per share, not 1 oz). GC=F candles in the GC=F Futures badge and Strategy Lab come from yfinance stored in Supabase.",
     related: [],
   },
 }

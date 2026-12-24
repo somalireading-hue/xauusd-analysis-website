@@ -91,11 +91,17 @@ function Body(): ReactNode {
             {" "}<code>GCG27</code> is the CME exchange symbol for that same February 2027 gold contract (<code>GC</code> = gold, <code>G</code> = February, <code>27</code> = 2027). Yahoo writes it as <code>Gold Feb 27</code> and tracks it under rolling ticker <code>GC=F</code>, which moves to the next active month when front-month contracts roll.
           </li>
           <li>
+            <strong>LBMA Gold Price benchmark card</strong> (the <b>BENCHMARK</b> card above, <code>LBMA</code>): official London Gold Price <b>AM</b> (10:30 London) and <b>PM</b> (15:00 London) auctions in USD per troy ounce, from <b>World Gold Council Goldhub</b> (benchmark owned by LBMA, administered by ICE Benchmark Administration / IBA). Published daily with LBMA&apos;s public release delay — <b>not a live tick</b>, and its date is the auction fix date.
+          </li>
+          <li>
+            <strong>GLD ETF card</strong> (the <b>GOLD ETF</b> card above, <code>GLD</code>): <b>Yahoo Finance</b> quote for <code>GLD</code> (<b>SPDR Gold Shares</b> on NYSE Arca, verified ETF instrument — uses Yahoo&apos;s regularMarketPrice, never a candle close). Priced in <b>USD per share</b> (about 0.09 troy oz of gold per share after fund expenses — roughly 1/11 of spot XAU/USD, not 1 oz).
+          </li>
+          <li>
             <strong>GC=F Futures badge and Strategy Lab backtests / paper accounts</strong>: <b>GC=F candles via yfinance</b> (Yahoo Finance), fetched by the Python service and stored in Supabase (<code>source: futures</code>, <code>provider: yfinance</code>) — completely separate from Twelve Data spot scans.
           </li>
         </ul>
         <p className="gf-not-live-note">
-          <strong>Important note about the prices in the examples below:</strong> Figures like GCG27 $3,651.50, spot $3,638.13, GLD $332.44, LBMA ~$3,643.00 and Oct 2028 $3,991.40 are <strong>worked example prices used to illustrate how the markets interact (illustrative snapshot, not live quotes fetched by this site)</strong>. This site fetches live quotes only for XAU/USD (Twelve Data) and front-month GC=F (Yahoo Finance) — it does not fetch live GLD or LBMA fix prices, and it does not fetch the futures curve for months like Oct 2028.
+          <strong>Real price cards above vs. worked examples below:</strong> The 4 price cards above are <strong>real fetched prices</strong> (Spot XAU/USD and Futures GC=F from live quote feeds, GLD share price from Yahoo Finance, and the LBMA AM/PM benchmark via World Gold Council — published daily with delay, not real-time ticks). The specific prices written inside the 4 explanation paragraphs below (GCG27 $3,651.50, spot $3,638.13, GLD $332.44, LBMA ~$3,643.00 and Oct 2028 $3,991.40) are <strong>worked example prices for the story, not numbers read off the cards above</strong>. Also, this site fetches front-month GC=F only — it does <strong>not</strong> fetch deferred futures curves for months like Oct 2028 ($3,991.40 is example-only).
         </p>
       </div>
 
@@ -114,12 +120,12 @@ function Body(): ReactNode {
         <li className="gf-point">
           <h4>3. ETFs follow spot, and big ETF flows push spot back</h4>
           <p>During stock market hours, specialized firms called authorized participants keep GLD ($332.44) tied to the gold held in its vaults. When everyday and institutional buyers pile into GLD and push its share price above its gold value, those firms create new shares and buy physical bullion in the spot market—which directly lifts XAU/USD. Heavy GLD selling does the reverse.</p>
-          <small className="gf-mini-tip">GLD is a stock-market ETF (NYSE Arca, regular US stock hours 09:30–16:00 New York). The $332.44 share price above is an illustrative example, not a live GLD feed on this site.</small>
+          <small className="gf-mini-tip">GLD is a stock-market ETF (NYSE Arca, regular US stock hours 09:30–16:00 New York), priced per share (roughly 0.09 troy oz of gold per share after fund fees — about 1/11 of spot gold, not 1 oz). The $332.44 in this paragraph is an example figure — the GOLD ETF GLD card above has Yahoo Finance&apos;s latest quote from our server.</small>
         </li>
         <li className="gf-point">
           <h4>4. The London benchmark reflects the market, then settles big orders</h4>
           <p>The LBMA Gold Price (~$3,643.00 AM fix) starts from current spot trading, then matches huge buy and sell orders from mines, refineries, and central banks. If a giant buyer or seller shows up inside that auction, it can briefly nudge spot and futures toward the clearing price while the auction runs.</p>
-          <small className="gf-mini-tip">Small timing detail: the LBMA Gold Price benchmark runs as twice-daily auctions at 10:30 (AM) and 15:00 (PM) London time on London business days (administered by ICE Benchmark Administration) — ~$3,643.00 here is an example figure, and XAU/USD spot keeps trading OTC between auctions.</small>
+          <small className="gf-mini-tip">Small timing detail: the LBMA Gold Price benchmark runs as twice-daily auctions at 10:30 (AM) and 15:00 (PM) London time on London business days (administered by ICE Benchmark Administration) — ~$3,643.00 here is an example figure, and XAU/USD spot keeps trading OTC between auctions. For the latest published AM and PM fix prices, look at the LBMA BENCHMARK card above (released on LBMA&apos;s delayed public schedule).</small>
         </li>
       </ol>
 

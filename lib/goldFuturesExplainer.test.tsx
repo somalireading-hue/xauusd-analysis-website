@@ -114,13 +114,17 @@ test("sources explainer includes all 4 points, 3 mismatch reasons, and full prov
   assert.ok(plain.includes("Supabase") && plain.includes("Strategy Lab"))
 })
 
-test("explainer explicitly labels example prices as illustrative and never claims live GLD, LBMA, or Oct 2028 feeds", () => {
+test("explainer separates real fetched price cards from worked-example paragraph numbers and Oct 2028", () => {
   const html = renderToStaticMarkup(<GoldFuturesExplainer variant="sources" />)
   const plain = text(html)
-  assert.ok(plain.includes("worked example prices used to illustrate how the markets interact (illustrative snapshot, not live quotes fetched by this site)"))
-  assert.ok(plain.includes("does not fetch live GLD or LBMA fix prices"))
-  assert.ok(plain.includes("does not fetch the futures curve for months like Oct 2028"))
-  assert.ok(plain.includes("not a live GLD feed on this site"))
+  assert.ok(plain.includes("Real price cards above vs. worked examples below:"))
+  assert.ok(plain.includes("worked example prices for the story, not numbers read off the cards above"))
+  assert.ok(plain.includes("published daily with delay, not real-time ticks"))
+  assert.ok(plain.includes("does not") && plain.includes("deferred futures curves for months like Oct 2028 ($3,991.40 is example-only)"))
+  assert.ok(plain.includes("The $332.44 in this paragraph is an example figure"))
+  assert.ok(plain.includes("World Gold Council Goldhub"))
+  assert.ok(plain.includes("SPDR Gold Shares"))
+  assert.ok(plain.includes("USD per share"))
 })
 
 test("live basis strip uses real CurrentQuote prices and timestamps (never example numbers or candle fallbacks)", () => {
@@ -205,5 +209,6 @@ test("app/page.tsx places the explainer directly under LivePrices (CURRENT GOLD 
   const liveSlotIdx = pageSrc.indexOf("livePricesSlot={")
   assert.ok(liveSlotIdx > feedStart && liveSlotIdx < feedEnd)
   const liveBlock = pageSrc.slice(liveSlotIdx, feedEnd)
-  assert.ok(liveBlock.indexOf("<LivePrices initialData={currentQuotes} />") < liveBlock.indexOf('<GoldFuturesExplainer variant="sources" />'))
+  assert.ok(liveBlock.indexOf("<LivePrices initialData={currentQuotes} />") < liveBlock.indexOf("<GoldExtraQuotes initialData={marketExtras} />"))
+  assert.ok(liveBlock.indexOf("<GoldExtraQuotes initialData={marketExtras} />") < liveBlock.indexOf('<GoldFuturesExplainer variant="sources" />'))
 })

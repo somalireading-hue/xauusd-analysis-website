@@ -25,6 +25,7 @@ import {
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
 import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
+import GoldExtraQuotes from "@/app/components/GoldExtraQuotes"
 import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 import LivePowerOf3Panel from "@/app/components/LivePowerOf3Panel"
 import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
@@ -35,6 +36,7 @@ import RefreshButton from "@/app/components/RefreshButton"
 import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
 import { getLiveCandleHistory } from "@/lib/liveCandles"
 import { getCurrentQuotes } from "@/lib/quotes"
+import { getMarketExtras } from "@/lib/marketExtras"
 import { feedLabel } from "@/lib/feed"
 import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
@@ -426,7 +428,7 @@ export default async function Page({
   // PO3 always uses 1H candles so its entry hour is exact. The original four
   // panels keep their selected 1H/4H timeframe. Module 2 has its own 5m spot feed
   // (read-only, non-fatal) and never touches the 1h/4h endpoints.
-  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed] = await Promise.all([
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed, marketExtras] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
@@ -441,6 +443,7 @@ export default async function Page({
       dataQuality: null,
       error: "Module 2 5m spot feed is temporarily unavailable",
     })),
+    getMarketExtras(),
   ])
   const m2AsOfClock = m2Feed.asOf ?? (m2Feed.bars.length ? m2Feed.bars[m2Feed.bars.length - 1].time + 300 : null)
   const m2Days = listModule2Days(m2Feed.bars, m2Settings.options.exitHour, m2AsOfClock ?? undefined)
@@ -542,6 +545,7 @@ export default async function Page({
               livePricesSlot={
                 <>
                   <LivePrices initialData={currentQuotes} />
+                  <GoldExtraQuotes initialData={marketExtras} />
                   <GoldFuturesExplainer variant="sources" />
                 </>
               }
