@@ -37,7 +37,7 @@ import { feedLabel } from "@/lib/feed"
 import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
-import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
+import { toSeconds, emaOf, tailBars, utcDateTime } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
 import Module2Panel from "@/app/components/Module2Panel"
@@ -328,8 +328,8 @@ const WAVES_THEME: ChartTheme = {
 function waveEmas(candles: ChartCandle[]): { ema20: ChartEMA; ema50: ChartEMA; ribbon: RibbonSpec | null } {
   const ema20Data = emaOf(candles, 20)
   const ema50Data = emaOf(candles, 50)
-  const ema20: ChartEMA = { color: "#22d3ee", data: ema20Data, width: 1.6 }
-  const ema50: ChartEMA = { color: "#a78bfa", data: ema50Data, width: 1.6 }
+  const ema20: ChartEMA = { color: "#22d3ee", data: ema20Data, width: 1.6, period: 20 }
+  const ema50: ChartEMA = { color: "#a78bfa", data: ema50Data, width: 1.6, period: 50 }
   const ribbon: RibbonSpec | null =
     ema20Data.length && ema50Data.length
       ? {
@@ -337,6 +337,8 @@ function waveEmas(candles: ChartCandle[]): { ema20: ChartEMA; ema50: ChartEMA; r
           bottom: ema50Data,
           topColor: "rgba(34, 211, 238, 0.34)",
           bottomColor: "rgba(99, 102, 241, 0.30)",
+          topPeriod: 20,
+          bottomPeriod: 50,
         }
       : null
   return { ema20, ema50, ribbon }
@@ -394,8 +396,8 @@ const SIGNALS_THEME: ChartTheme = {
 
 function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
   return [
-    { color: "#2dd4bf", data: emaOf(candles, 20), width: 1.6 },
-    { color: "#e8ecf5", data: emaOf(candles, 50), width: 1.4 },
+    { color: "#2dd4bf", data: emaOf(candles, 20), width: 1.6, period: 20 },
+    { color: "#e8ecf5", data: emaOf(candles, 50), width: 1.4, period: 50 },
   ]
 }
 
@@ -476,6 +478,9 @@ export default async function Page({
   const liqMarkersData = liqMarkers(data, lastTime)
   const waveMarkersData = waveMarkers(data, lastTime)
   const signalsMarkersData = buildSignalMarkers(data, chartData)
+
+  const scanIso = data.scan?.finished_at ?? data.scan?.created_at ?? null
+  const scanOverlayLabel = `SCAN OVERLAYS · LAST SCAN ${scanIso ? utcDateTime(scanIso) : "TIME UNAVAILABLE"}`
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
@@ -564,6 +569,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={hmsMarkersData}
                 lines={hmsLinesData}
                 zones={hmsZonesData}
@@ -593,6 +599,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={liqMarkersData}
                 lines={liqLinesData}
                 contours={liqContoursData}
@@ -622,6 +629,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={waveMarkersData}
                 emas={waveEmasData}
                 ribbon={waveRibbon}
@@ -650,6 +658,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
                 theme={SIGNALS_THEME}
