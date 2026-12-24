@@ -1,4 +1,5 @@
 "use client"
+import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 
 import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
@@ -240,14 +241,14 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
               <h3>{spec.name}{spec.id === DEFAULT_STRATEGY_ID ? <span className="default-badge">PLAN RULE</span> : null}</h3>
               <p>{spec.description}</p>
               <div className="strategy-metrics">
-                <div><span>Realized P&amp;L</span><strong className={(summary?.net_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.net_pnl) : "—"}</strong></div>
-                <div><span>Open P&amp;L</span><strong className={(summary?.open_unrealized_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.open_unrealized_pnl) : "—"}</strong></div>
-                <div><span>Total P&amp;L</span><strong className={totalPnl(row) >= 0 ? "positive" : "negative"}>{row ? money(totalPnl(row)) : "—"}</strong></div>
-                <div><span>Total return</span><strong>{row ? `${number(summary?.total_return_pct ?? summary?.return_pct)}%` : "—"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="sl-pnl" label="Realized P&L" className="label-tip-plain" /></span><strong className={(summary?.net_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.net_pnl) : "—"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="sl-pnl" label="Open P&L" className="label-tip-plain" /></span><strong className={(summary?.open_unrealized_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.open_unrealized_pnl) : "—"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="sl-pnl" label="Total P&L" className="label-tip-plain" /></span><strong className={totalPnl(row) >= 0 ? "positive" : "negative"}>{row ? money(totalPnl(row)) : "—"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="sl-pnl" label="Total return" className="label-tip-plain" /></span><strong>{row ? `${number(summary?.total_return_pct ?? summary?.return_pct)}%` : "—"}</strong></div>
                 <div><span>Closed / open</span><strong>{row ? `${summary?.closed_trades} / ${summary?.open_trades}` : "—"}</strong></div>
-                <div><span>Win rate</span><strong>{row ? `${number(summary?.win_rate)}%` : "—"}</strong></div>
-                <div><span>Profit factor</span><strong>{row ? <ProfitFactor row={row} /> : "—"}</strong></div>
-                <div title={summary?.drawdown_basis ?? "Includes open mark-to-market P&L"}><span>Max DD · incl. open</span><strong>{row ? `${number(summary?.max_drawdown_pct)}%` : "—"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="sl-winrate" label="Win rate" context={row && summary ? `${number(summary.win_rate)}% of ${summary.closed_trades} closed trades` : undefined} className="label-tip-plain" /></span><strong>{row ? `${number(summary?.win_rate)}%` : "—"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="sl-pf" label="Profit factor" className="label-tip-plain" /></span><strong>{row ? <ProfitFactor row={row} /> : "—"}</strong></div>
+                <div title={summary?.drawdown_basis ?? "Includes open mark-to-market P&L"}><span><LabelInfoTriggerButton labelKey="sl-maxdd" label="Max DD · incl. open" className="label-tip-plain" /></span><strong>{row ? `${number(summary?.max_drawdown_pct)}%` : "—"}</strong></div>
               </div>
               <button type="button" className="strategy-card-select" disabled={!row} onClick={() => { setSelectedId(spec.id); setTab("backtest") }}>
                 {row ? "View backtest positions" : "Not backtested yet"}
