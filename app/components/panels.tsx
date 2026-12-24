@@ -3,6 +3,8 @@ import { hhmm } from "@/lib/indicators"
 import { currentStrategySetup, DEFAULT_STRATEGY_ID } from "@/lib/strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL, SPOT_FEED_LABEL } from "@/lib/market"
 import { feedLabel } from "@/lib/feed"
+import { LabelInfoTriggerButton } from "./LabelInfoPopup"
+import { CONFLUENCE_LIGHT_KEYS } from "@/lib/chartLabelGlossary"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -162,19 +164,28 @@ export function ConfluenceLights({ data }: { data: DashboardData }) {
   const waves = latest?.c?.signal ?? false
 
   return (
-    <div className="confluence-lights" role="presentation" aria-label="3-way confluence">
-      <span className={`light ${structure ? "is-lit" : "is-dim"}`} data-kind="struct">
-        <i />
-        [STRUCT]
-      </span>
-      <span className={`light ${liquidity ? "is-lit" : "is-dim"}`} data-kind="liq">
-        <i />
-        [LIQ]
-      </span>
-      <span className={`light ${waves ? "is-lit" : "is-dim"}`} data-kind="waves">
-        <i />
-        [WAVES]
-      </span>
+    <div className="confluence-lights" role="group" aria-label="3-way confluence — tap a light to learn what it means">
+      <LabelInfoTriggerButton
+        labelKey="light-struct"
+        related={[...CONFLUENCE_LIGHT_KEYS]}
+        className={`light ${structure ? "is-lit" : "is-dim"}`}
+        dataKind="struct"
+        withDot
+      />
+      <LabelInfoTriggerButton
+        labelKey="light-liq"
+        related={[...CONFLUENCE_LIGHT_KEYS]}
+        className={`light ${liquidity ? "is-lit" : "is-dim"}`}
+        dataKind="liq"
+        withDot
+      />
+      <LabelInfoTriggerButton
+        labelKey="light-waves"
+        related={[...CONFLUENCE_LIGHT_KEYS]}
+        className={`light ${waves ? "is-lit" : "is-dim"}`}
+        dataKind="waves"
+        withDot
+      />
     </div>
   )
 }

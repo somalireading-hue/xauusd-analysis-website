@@ -41,6 +41,8 @@ import { toSeconds, emaOf, tailBars, utcDateTime } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
 import Module2Panel from "@/app/components/Module2Panel"
+import { LabelGlossaryProvider } from "@/app/components/LabelInfoPopup"
+import { SPOT_PANE_LABEL_GUIDES } from "@/lib/chartLabelGlossary"
 import { getModule2SpotHistory } from "@/lib/module2Server"
 import { defaultModule2DayKey, listModule2Days, parseModule2Params } from "@/lib/module2"
 import { LineStyle } from "lightweight-charts"
@@ -151,6 +153,7 @@ function hmsZones(data: DashboardData, lastTime: number): ZoneSpec[] {
       bottom: Math.min(f.top, f.bottom),
       color: bull ? "rgba(167, 139, 250, 0.38)" : "rgba(255, 42, 109, 0.36)",
       layers: 3,
+      guideKey: "fvg",
     })
   }
   for (const ob of data.orderBlocks.slice(0, 6)) {
@@ -163,6 +166,7 @@ function hmsZones(data: DashboardData, lastTime: number): ZoneSpec[] {
       bottom: Math.min(ob.top, ob.bottom),
       color: bull ? "rgba(139, 92, 246, 0.44)" : "rgba(255, 42, 109, 0.42)",
       layers: 3,
+      guideKey: "ob",
     })
   }
   return zones
@@ -261,6 +265,7 @@ function liqContours(data: DashboardData): ContourSpec[] {
       bottom: l.level - tol,
       color: high ? "#eab308" : "#14b8a6",
       strength: l.swept ? 1 : 2,
+      guideKey: "liq-band",
     })
   }
   return contours
@@ -554,6 +559,7 @@ export default async function Page({
         </div>
       ) : null}
 
+      <LabelGlossaryProvider>
       <main className="pane-grid">
         {/* ---------------- PANE 1 — HMS ---------------- */}
         <section className="pane pane-hms" id="hms">
@@ -576,6 +582,7 @@ export default async function Page({
                 trendLines={hmsTrendLinesData}
                 theme={HMS_THEME}
                 height={300}
+                labelGuide={SPOT_PANE_LABEL_GUIDES.hms}
               />
             </div>
             <aside className="pane-side">
@@ -605,6 +612,7 @@ export default async function Page({
                 contours={liqContoursData}
                 theme={LIQ_THEME}
                 height={300}
+                labelGuide={SPOT_PANE_LABEL_GUIDES.liquidity}
               />
             </div>
             <aside className="pane-side">
@@ -635,6 +643,7 @@ export default async function Page({
                 ribbon={waveRibbon}
                 theme={WAVES_THEME}
                 height={300}
+                labelGuide={SPOT_PANE_LABEL_GUIDES.waves}
               />
             </div>
             <aside className="pane-side">
@@ -665,6 +674,7 @@ export default async function Page({
                 height={220}
                 hidePriceLine
                 rightOffsetPixels={48}
+                labelGuide={SPOT_PANE_LABEL_GUIDES.signals}
               />
             </div>
             <aside className="pane-side">
@@ -675,11 +685,13 @@ export default async function Page({
             <SignalLog
               signals={data.signals}
               scannedAt={data.scan?.finished_at ?? data.scan?.created_at}
+              interval={interval}
             />
           </div>
           <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
         </section>
       </main>
+      </LabelGlossaryProvider>
 
       <StrategyLab
         interval={interval}
