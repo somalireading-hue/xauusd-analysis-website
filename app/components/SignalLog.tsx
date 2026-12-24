@@ -39,10 +39,12 @@ export default function SignalLog({
   signals,
   validSetup = null,
   scannedAt,
+  interval = "1h",
 }: {
   signals: SignalRow[]
   validSetup?: ValidSetupAlert | null
   scannedAt?: string | null
+  interval?: string
 }) {
   const logRef = useRef<HTMLUListElement>(null)
   // time-ordered, newest first (matches the Supabase query)
@@ -62,9 +64,19 @@ export default function SignalLog({
   }, [rows.length])
 
   if (!rows.length) {
+    const hasScanned = Boolean(scannedAt && Number.isFinite(new Date(scannedAt).getTime()))
+    const intervalLabel = String(interval).toUpperCase()
     return (
       <div className="log-empty">
-        <p>[AWAITING] Waiting for the scanner — press <strong>Run scan</strong> in the header to generate SCAN / SWEEP / SIGNAL rows.</p>
+        {hasScanned ? (
+          <p>
+            [SCANNED] Last scan <strong>{utcDateTime(scannedAt)}</strong> completed — none of the three confluence rules
+            fired in the last 20 closed {intervalLabel} bars yet, so there are 0 signal rows to show.
+            Fresh SCAN / SWEEP / SIGNAL rows are saved here automatically when a rule triggers (no need to press Run scan again for the same bar).
+          </p>
+        ) : (
+          <p>[AWAITING] Waiting for the first scan — press <strong>Run scan</strong> in the header to generate SCAN / SWEEP / SIGNAL rows.</p>
+        )}
       </div>
     )
   }

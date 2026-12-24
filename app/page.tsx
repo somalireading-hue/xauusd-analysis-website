@@ -685,6 +685,7 @@ export default async function Page({
             <SignalLog
               signals={data.signals}
               scannedAt={data.scan?.finished_at ?? data.scan?.created_at}
+              interval={interval}
             />
           </div>
           <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
