@@ -49,6 +49,7 @@ test("Module2Panel renders engine title, clocks, branches, pre-midnight touch wa
   const bars = buildPanelBars()
   const html = renderToStaticMarkup(
     React.createElement(Module2Panel, {
+      defaultExpanded: true,
       initialBars: bars,
       initialAsOf: nyEpoch("2026-12-21", 12),
       initialFetchedAt: "2026-12-21T17:00:01Z",
@@ -79,6 +80,7 @@ test("Module2Panel renders engine title, clocks, branches, pre-midnight touch wa
 test("Module2Panel degrades gracefully when 5m feed failed (keeps honesty notes, never crashes)", () => {
   const html = renderToStaticMarkup(
     React.createElement(Module2Panel, {
+      defaultExpanded: true,
       initialBars: [],
       initialAsOf: null,
       initialFetchedAt: null,

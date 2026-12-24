@@ -1,4 +1,5 @@
 import { LineStyle } from "lightweight-charts"
+import { useState } from "react"
 
 import CandleChart, {
   type ChartMarker,
@@ -90,6 +91,8 @@ interface Props {
   historicalOnly?: boolean
   /** Explanation for the current-unavailable banner in historical mode. */
   unavailableReason?: string | null
+  /** Initial expanded state; panels start collapsed by default. */
+  defaultExpanded?: boolean
 }
 
 export default function PowerOf3Panel({
@@ -99,7 +102,9 @@ export default function PowerOf3Panel({
   liveHistory,
   historicalOnly = false,
   unavailableReason,
+  defaultExpanded = false,
 }: Props) {
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const { settings } = result
   const chartData = tailBars(result.candles, 180)
   const firstTime = chartData[0]?.time ?? 0
@@ -441,8 +446,19 @@ export default function PowerOf3Panel({
         <span className="po3-engine-badge">{historicalOnly
           ? `HISTORICAL ${intervalLabel} CACHE · ${result.tradeCount} MARKED`
           : `${liveHistory ? "LIVE " : ""}${intervalLabel} ENGINE · ${result.tradeCount} MARKED`}</span>
+        <button
+          type="button"
+          className="engine-collapse-btn po3-collapse-btn"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          <span className="collapse-chevron" aria-hidden="true" />
+          {expanded ? "Hide Power of 3" : "Show Power of 3"}
+        </button>
       </div>
 
+      {expanded ? (
+      <>
       <form className="po3-controls" method="get" action="/">
         <input type="hidden" name="interval" value={selectedInterval} />
         <label>
@@ -517,9 +533,9 @@ export default function PowerOf3Panel({
             verticalLines={verticalLines}
             lines={priceLines}
             theme={PO3_THEME}
-            height={560}
+            height={250}
             lastValueVisible={false}
-            preserveEdgeSpace
+            candleRangeOnly
           />
           <div className="po3-chart-legend" aria-label="Chart marker legend">
             <span><i className="legend-o" />O open</span>
@@ -686,6 +702,8 @@ export default function PowerOf3Panel({
           ? "Cached historical records only; current PO3 is unavailable. Forming candles cannot confirm any phase, entry, signal, backtest, position, or trade."
           : "Closed-candle signals and next-open entries. Forming sweeps/reclaims are pending. Counter-bias breaks are conflicts, not entries. Labels are limited to the latest two sessions; older labels and collisions are collapsed. Rules-based historical markers, not orders or profitability claims."}</span>
       </div>
+      </>
+      ) : null}
     </section>
   )
 }

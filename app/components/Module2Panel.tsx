@@ -67,6 +67,8 @@ export interface Module2PanelProps {
   initialError: string | null
   initialOptions: ResolvedModule2Options
   initialDayKey: string | null
+  /** Initial expanded state; panel starts collapsed by default. */
+  defaultExpanded?: boolean
 }
 
 function fmtUtc(epochSec: number | null | undefined): string {
@@ -177,7 +179,9 @@ export default function Module2Panel({
   initialError,
   initialOptions,
   initialDayKey,
+  defaultExpanded = false,
 }: Module2PanelProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [opts, setOpts] = useState<ResolvedModule2Options>(initialOptions)
   const [bars, setBars] = useState<M2Bar[]>(initialBars)
   const [dataQuality, setDataQuality] = useState<M2DataQuality | null>(initialDataQuality)
@@ -420,6 +424,15 @@ export default function Module2Panel({
           </p>
         </div>
         <div className="m2-refresh-box">
+          <button
+            type="button"
+            className="m2-btn engine-collapse-btn"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            <span className="collapse-chevron" aria-hidden="true" />
+            {expanded ? "Hide Module 2" : "Show Module 2"}
+          </button>
           <button type="button" className="m2-btn m2-btn-primary" onClick={refreshSpot} disabled={refreshing}>
             {refreshing ? "Refreshing 5m…" : "Refresh 5m spot"}
           </button>
@@ -430,6 +443,8 @@ export default function Module2Panel({
         </div>
       </div>
 
+      {expanded ? (
+      <>
       {feedError ? (
         <div className="m2-alert m2-alert-warn" role="alert">
           5m feed note: {feedError} {bars.length > 0 ? "Showing the last loaded candles below (may be stale)." : "No 5m bars available — branch cards below show missing-data reasons."}
@@ -1021,6 +1036,8 @@ export default function Module2Panel({
           </p>
         </div>
       </details>
+      </>
+      ) : null}
     </section>
   )
 }

@@ -1829,7 +1829,7 @@ body {
 @media (max-width: 900px) {
   .po3-body { grid-template-columns: 1fr; }
   .po3-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .po3-side { order: -1; }
+  .po3-side { order: 0; }
   .po3-controls button { margin-left: 0; }
 }
 
@@ -2562,4 +2562,50 @@ body {
   .m2-trade-grid, .m2-trade-metrics { grid-template-columns: minmax(0, 1fr); }
   .m2-timeline { grid-template-columns: minmax(0, 1fr); }
   .m2-panel select { font-size: 15px; }
+}
+
+/* Collapsible engine panels (Power of 3 + Module 2) */
+.engine-collapse-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.po3-head .engine-collapse-btn {
+  margin-left: auto;
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 1px solid rgba(245, 197, 66, 0.45);
+  background: rgba(245, 197, 66, 0.1);
+  color: #f5c542;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+.po3-head .engine-collapse-btn:hover { background: rgba(245, 197, 66, 0.18); }
+.m2-refresh-box .engine-collapse-btn {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+.m2-refresh-box .engine-collapse-btn:hover:not(:disabled) { background: rgba(56, 189, 248, 0.2); }
+.engine-collapse-btn .collapse-chevron {
+  width: 6px;
+  height: 6px;
+  border-top: 1.8px solid currentColor;
+  border-right: 1.8px solid currentColor;
+  transform: rotate(45deg);
+  flex: none;
+}
+.engine-collapse-btn[aria-expanded="true"] .collapse-chevron { transform: rotate(135deg); }
+
+@media (max-width: 720px) {
+  .po3-head .po3-engine-badge { margin-left: 0; }
+  .po3-head .engine-collapse-btn { min-height: 34px; }
+  .m2-refresh-box .engine-collapse-btn { width: 100%; min-height: 44px; }
 }
