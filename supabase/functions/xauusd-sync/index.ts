@@ -1,7 +1,7 @@
 /**
  * xauusd-sync — stateless cTrader → Postgres minute-candle pipeline.
  *
- * pg_cron (every minute) → pg_net → this function:
+ * cron-job.org (every minute) → POST /api/cron/ctrader-sync → this function:
  *
  *   wss://demo.ctraderapi.com:5036 (JSON)
  *     → ApplicationAuthReq → AccountAuthReq

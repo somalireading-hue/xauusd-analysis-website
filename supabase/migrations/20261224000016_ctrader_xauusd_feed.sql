@@ -2,8 +2,9 @@
 -- cTrader XAUUSD minute feed (2026-12-24)
 --
 -- Data-only cTrader Open API integration: a Supabase Edge Function
--- (supabase/functions/xauusd-sync) polls ProtoOAGetTrendbarsReq every
--- minute via pg_cron + pg_net and upserts M1 candles here. The table is
+-- (supabase/functions/xauusd-sync) is triggered every minute by
+-- cron-job.org via POST /api/cron/ctrader-sync, pulls
+-- ProtoOAGetTrendbarsReq and upserts M1 candles here. The table is
 -- intentionally separate from public.candles: that table's market-identity
 -- checks (20261220000014) only admit GC=F/futures or XAU/USD/spot rows, and
 -- a third-party broker feed is a distinct source, not a relabelled one.
