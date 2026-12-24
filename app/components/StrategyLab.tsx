@@ -1,5 +1,6 @@
 "use client"
 import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
+import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
 
 import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
@@ -203,6 +204,8 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
       <div className="backtest-assumptions">
         <span>${STARTING_EQUITY.toLocaleString()} start</span><span>{RISK_PCT * 100}% equity risk</span><span>{STOP_ATRS}× ATR stop</span><span>{TARGET_R}R target</span><span>next-open entry</span><span>{SLIPPAGE_PCT * 100}% slippage / fill</span><span>stop-first ambiguity</span><span>rank: total P&amp;L · 5+ closed</span><span>drawdown includes open</span>
       </div>
+
+      <GoldFuturesExplainer variant="lab" />
 
       {feedback ? <div className={`backtest-feedback ${feedback.error ? "error" : "ok"}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</div> : null}
       {!configured ? <div className="strategy-empty">Configure Supabase to run and store virtual strategy results.</div> : null}

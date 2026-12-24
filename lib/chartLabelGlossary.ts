@@ -34,6 +34,7 @@ export type LabelGuideKey =
   | "light-struct"
   | "light-liq"
   | "light-waves"
+  | "fut-price-gap"
   | "ms-anchor-flow"
   | "ms-struct"
   | "ms-wave"
@@ -1585,6 +1586,25 @@ export const LABEL_GUIDE_ENTRIES: Record<LabelGuideKey, LabelGuideEntry> = {
     ],
     note: "Leaderboard ranking uses Total P&L, requires at least 5 closed trades and excludes accounts with analysis errors.",
     related: ["sl-maxdd", "sl-winrate", "sl-pf"],
+  },
+  "fut-price-gap": {
+    key: "fut-price-gap",
+    badge: "FUTURES GAP",
+    title: "Why Gold Futures Price Differs from Spot",
+    color: "#38bdf8",
+    visual: "chip",
+    meaning: [
+      "COMEX gold futures (GC=F on this dashboard) and global OTC spot gold (XAU/USD) are two different markets on two different data feeds, so they rarely print the exact same number.",
+      "Futures prices include financing (interest rates), storage and insurance until delivery — a positive gap is called contango — while XAU/USD is the immediate OTC spot price.",
+    ],
+    onThisChart: [
+      "The GOLD FUTURES card comes from Yahoo Finance COMEX (exchange CMX/COMEX) under rolling symbol GC=F — a front-month ticker whose contract label (e.g. Gold Feb 27, exchange code GCG27 where G = February and 27 = 2027) tells you which delivery month it tracks.",
+      "The GOLD PRICE spot card comes from Twelve Data. CHECKED is when our server fetched the quote; QUOTE on the futures card is Yahoo's last-trade timestamp, which can lag during exchange delays, market breaks or holiday early closes like Christmas Eve.",
+      "Fast news moves often hit deep COMEX futures order books first and banks reprice spot seconds later. Bank arbitrage (buying spot and selling rich futures) plus GLD ETF share creation/redemption and twice-daily LBMA auctions tie the markets back together.",
+      "Scroll below the price cards in Feed and source status for the full 4-point breakdown and why prices do not match.",
+    ],
+    note: "GC=F candles in the GC=F Futures badge and Strategy Lab backtests come from yfinance (Yahoo Finance) stored in Supabase, separate from Twelve Data XAU/USD spot candles. GLD and LBMA fix prices are explained but not fetched live here.",
+    related: [],
   },
 }
 

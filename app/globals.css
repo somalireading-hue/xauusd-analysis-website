@@ -3544,5 +3544,256 @@ h3 .label-tip-plain.m2-h3-tip,
 @media (max-width: 720px) {
   .desk-sub-full { display: none; }
   .desk-sub-short { display: inline; }
-  .desk-subtab-btn { font-size: 11px; letter-spacing: 0.01em; }
+  .desk-subtab-btn { font-size: 10px; padding: 6px 2px; letter-spacing: 0; }
+}
+
+/* ================================================================== */
+/*  Gold futures sources & basis explainer (GC=F vs XAU/USD, GLD, LBMA) */
+/* ================================================================== */
+
+.gf-quick-chip {
+  appearance: none;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 116, 144, 0.14);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 4px 9px;
+  min-height: 26px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gf-quick-chip:hover,
+.gf-quick-chip:focus-visible {
+  background: rgba(14, 116, 144, 0.28);
+  border-color: #38bdf8;
+  outline: none;
+}
+
+.desk-live-prices-details { margin-top: 10px; }
+.desk-live-prices-details .current-quotes { width: 100%; max-width: 520px; }
+
+.gf-explainer {
+  margin: 12px 0 4px;
+  border: 1px solid rgba(245, 197, 66, 0.22);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(14, 20, 33, 0.96), rgba(9, 14, 24, 0.96));
+  padding: 12px 13px;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.6;
+  max-width: 780px;
+}
+
+.gf-main-title {
+  margin: 0 0 10px;
+  color: #f5c542;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.45;
+  text-transform: uppercase;
+}
+
+.gf-section-title {
+  margin: 16px 0 8px;
+  color: #f8fafc;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.gf-explainer-fold {
+  padding: 0;
+  overflow: hidden;
+}
+.gf-explainer-fold > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 11px 13px;
+  color: #fcd34d;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  background: rgba(245, 197, 66, 0.06);
+  border-bottom: 1px solid transparent;
+}
+.gf-explainer-fold.is-open > summary {
+  border-bottom-color: rgba(245, 197, 66, 0.16);
+}
+.gf-explainer-fold > summary::-webkit-details-marker { display: none; }
+.gf-explainer-fold > summary::before {
+  content: "+ ";
+  color: #38bdf8;
+  font-weight: 700;
+}
+.gf-explainer-fold.is-open > summary::before {
+  content: "− ";
+}
+.gf-explainer-fold .gf-explainer-body { padding: 12px 13px 14px; }
+
+.gf-live-box {
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 10px;
+  background: rgba(8, 47, 73, 0.2);
+  padding: 10px 11px;
+}
+.gf-live-head {
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+.gf-live-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.gf-live-pair > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: rgba(2, 6, 23, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+.gf-live-pair span {
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+.gf-live-pair strong {
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  line-height: 1.2;
+}
+.gf-live-pair > div:first-child strong { color: #00f0ff; }
+.gf-live-pair > div:last-child strong { color: #f5c542; }
+.gf-live-gap {
+  margin: 8px 0 0;
+  color: #e2e8f0;
+  font-size: 11.5px;
+}
+.gf-live-gap strong { color: #38bdf8; font-family: var(--font-mono); }
+.gf-live-time {
+  margin: 6px 0 0;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.gf-sources-block {
+  margin-top: 12px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.gf-sources-block h4 {
+  margin: 0 0 7px;
+  color: #f8fafc;
+  font-size: 12.5px;
+}
+.gf-source-list {
+  margin: 0;
+  padding-left: 17px;
+  display: grid;
+  gap: 7px;
+}
+.gf-source-list li { line-height: 1.55; }
+.gf-source-list strong { color: #f5c542; }
+.gf-source-list b { color: #7dd3fc; }
+.gf-explainer code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: #e2e8f0;
+}
+
+.gf-not-live-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 197, 66, 0.08);
+  border-left: 3px solid #f5c542;
+  color: #e2e8f0;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.gf-not-live-note strong { color: #fde047; }
+
+.gf-points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 9px;
+}
+.gf-point {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 10px;
+  padding: 10px 11px;
+}
+.gf-point h4 {
+  margin: 0 0 6px;
+  color: #38bdf8;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.gf-point p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.gf-mini-tip {
+  display: block;
+  margin-top: 7px;
+  color: #94a3b8;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.gf-mismatch-block {
+  margin-top: 4px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(167, 139, 250, 0.24);
+  border-radius: 10px;
+  padding: 4px 12px 11px;
+}
+.gf-mismatch-block .gf-section-title { color: #c4b5fd; }
+.gf-mismatch-list {
+  margin: 0;
+  padding-left: 17px;
+  display: grid;
+  gap: 9px;
+}
+.gf-mismatch-list > li {
+  line-height: 1.6;
+  padding-left: 2px;
+}
+.gf-mismatch-list > li strong { color: #e9d5ff; }
+
+@media (max-width: 720px) {
+  .gf-explainer { padding: 11px 10px; margin: 10px 0 4px; border-radius: 10px; }
+  .gf-explainer-fold { padding: 0; }
+  .gf-explainer-fold .gf-explainer-body { padding: 10px; }
+  .gf-points { grid-template-columns: minmax(0, 1fr); }
+  .gf-live-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gf-live-pair span { font-size: 8.5px; }
+  .gf-live-pair strong { font-size: 15px; }
 }

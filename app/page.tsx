@@ -24,6 +24,8 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
+import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
+import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 import LivePowerOf3Panel from "@/app/components/LivePowerOf3Panel"
 import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
 import { LiveCandleProvider } from "@/app/components/LiveCandles"
@@ -529,10 +531,20 @@ export default async function Page({
                 <>
                   <FeedBadge data={data} />
                   <FuturesFeedBadge data={strategyData} />
+                  <LabelInfoTriggerButton
+                    labelKey="fut-price-gap"
+                    label="Why prices differ?"
+                    className="gf-quick-chip"
+                  />
                   <ScanMeta data={data} />
                 </>
               }
-              livePricesSlot={<LivePrices initialData={currentQuotes} />}
+              livePricesSlot={
+                <>
+                  <LivePrices initialData={currentQuotes} />
+                  <GoldFuturesExplainer variant="sources" />
+                </>
+              }
               statusDetailsSlot={
                 <>
                   <StatusBar data={data} />
