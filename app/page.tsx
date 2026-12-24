@@ -42,9 +42,11 @@ import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
 import { toSeconds, emaOf, tailBars, utcDateTime } from "@/lib/indicators"
-import { isConfigured } from "@/lib/supabase"
+import { isConfigured, getAnonClient } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
 import Module2Panel from "@/app/components/Module2Panel"
+import GoldIntensityPanel from "@/app/components/GoldIntensityPanel"
+import { fetchLatestGoldVenueBars } from "@/lib/gold-intensity/store"
 import { LabelGlossaryProvider } from "@/app/components/LabelInfoPopup"
 import DeskShell, { type DeskChartSubId, type DeskTabId } from "@/app/components/DeskShell"
 import { SPOT_PANE_LABEL_GUIDES } from "@/lib/chartLabelGlossary"
@@ -428,7 +430,7 @@ export default async function Page({
   // PO3 always uses 1H candles so its entry hour is exact. The original four
   // panels keep their selected 1H/4H timeframe. Module 2 has its own 5m spot feed
   // (read-only, non-fatal) and never touches the 1h/4h endpoints.
-  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed, marketExtras] = await Promise.all([
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed, marketExtras, giData] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
@@ -444,6 +446,7 @@ export default async function Page({
       error: "Module 2 5m spot feed is temporarily unavailable",
     })),
     getMarketExtras(),
+    fetchLatestGoldVenueBars(getAnonClient(), 120),
   ])
   const m2AsOfClock = m2Feed.asOf ?? (m2Feed.bars.length ? m2Feed.bars[m2Feed.bars.length - 1].time + 300 : null)
   const m2Days = listModule2Days(m2Feed.bars, m2Settings.options.exitHour, m2AsOfClock ?? undefined)
@@ -738,6 +741,10 @@ export default async function Page({
                   adminConfigured={strategyAdminConfigured}
                 />
               }
+            />
+            <GoldIntensityPanel
+              initialData={giData}
+              adminConfigured={strategyAdminConfigured}
             />
             <footer className="ops-footer">
               <div className="footer-row">
