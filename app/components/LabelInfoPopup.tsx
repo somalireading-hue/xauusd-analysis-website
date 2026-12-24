@@ -15,7 +15,6 @@ import {
 import { createPortal } from "react-dom"
 import {
   LABEL_GUIDE_ENTRIES,
-  CONFLUENCE_LIGHT_KEYS,
   getLabelGuide,
   labelDialogReducer,
   legendLabelOf,
@@ -301,6 +300,11 @@ export function LabelGlossaryProvider({ children }: { children: ReactNode }) {
 export interface LabelInfoTriggerButtonProps {
   labelKey: LabelGuideKey
   related?: LabelGuideKey[]
+  /** Visible button text (defaults to the glossary entry's short badge). */
+  label?: string
+  /** Extra context line inside the popup (e.g. the current value on screen). */
+  context?: string
+  cachedSource?: boolean
   className?: string
   dataKind?: string
   /** Render the small status dot `<i>` used by confluence lights. */
@@ -314,6 +318,9 @@ export interface LabelInfoTriggerButtonProps {
 export function LabelInfoTriggerButton({
   labelKey,
   related,
+  label,
+  context,
+  cachedSource,
   className,
   dataKind,
   withDot = false,
@@ -321,10 +328,16 @@ export function LabelInfoTriggerButton({
   const shared = useLabelGlossary()
   const local = useLocalLabelDialog()
   const entry = LABEL_GUIDE_ENTRIES[labelKey]
-  const handleClick = () => {
-    const rel = related ?? CONFLUENCE_LIGHT_KEYS.filter((k) => k !== labelKey)
-    if (shared) shared.openLabel(labelKey, { related: rel })
-    else local.openLabel(labelKey, { related: rel })
+  const handleClick = (event: { preventDefault: () => void }) => {
+    // Prevent an enclosing <label>/<summary> from toggling its input/details.
+    event.preventDefault()
+    const opts = {
+      ...(related ? { related } : {}),
+      ...(context ? { context } : {}),
+      ...(cachedSource !== undefined ? { cachedSource } : {}),
+    }
+    if (shared) shared.openLabel(labelKey, opts)
+    else local.openLabel(labelKey, opts)
   }
   return (
     <>
@@ -334,11 +347,11 @@ export function LabelInfoTriggerButton({
         data-kind={dataKind}
         data-label-key={labelKey}
         aria-haspopup="dialog"
-        aria-label={`What does ${entry?.badge ?? labelKey} mean?`}
+        aria-label={`What does ${label ?? entry?.badge ?? labelKey} mean?`}
         onClick={handleClick}
       >
         {withDot ? <i /> : null}
-        {entry?.badge ?? labelKey}
+        {label ?? entry?.badge ?? labelKey}
       </button>
       {shared ? null : local.dialog}
     </>

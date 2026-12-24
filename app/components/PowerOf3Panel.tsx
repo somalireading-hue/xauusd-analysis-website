@@ -16,6 +16,8 @@ import {
   type PowerOf3Result,
   type PowerOf3Session,
 } from "@/lib/powerOf3"
+import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
+import { PO3_CHART_LABEL_GUIDE, type LabelGuideKey } from "@/lib/chartLabelGlossary"
 
 const PO3_THEME: ChartTheme = {
   background: { type: "solid", color: "#070b14" },
@@ -215,6 +217,7 @@ export default function PowerOf3Panel({
         bottom: accumulation.low,
         color: "rgba(96, 165, 250, 0.20)",
         layers: 1,
+        guideKey: "po3-a",
       })
       addMarker(
         {
@@ -459,8 +462,11 @@ export default function PowerOf3Panel({
 
       {expanded ? (
       <>
+      <details className="po3-fold po3-settings-fold">
+        <summary>Session &amp; rule settings · {settings.timeZone} · open {String(settings.sessionOpenHour).padStart(2, "0")}:00 · entry {String(settings.entryHour).padStart(2, "0")}:00</summary>
       <form className="po3-controls" method="get" action="/">
         <input type="hidden" name="interval" value={selectedInterval} />
+        <input type="hidden" name="tab" value="po3" />
         <label>
           <span>Timezone</span>
           <select name="po3tz" defaultValue={settings.timeZone}>
@@ -485,6 +491,7 @@ export default function PowerOf3Panel({
         </label>
         <button type="submit">Apply rules</button>
       </form>
+      </details>
 
       {settingsError ? <div className="po3-settings-error" role="alert">{settingsError}. Invalid values were replaced with safe defaults.</div> : null}
 
@@ -536,18 +543,8 @@ export default function PowerOf3Panel({
             height={250}
             lastValueVisible={false}
             candleRangeOnly
+            labelGuide={PO3_CHART_LABEL_GUIDE}
           />
-          <div className="po3-chart-legend" aria-label="Chart marker legend">
-            <span><i className="legend-o" />O open</span>
-            <span><i className="legend-a" />A accumulation</span>
-            <span><i className="legend-m" />M manipulation · M? pending</span>
-            <span><i className="legend-r" />R reclaim · R? pending</span>
-            <span><i className="legend-entry" />entry marker</span>
-            <span><i className="legend-entry-line" />entry line</span>
-            <span><i className="legend-stop" />stop line</span>
-            <span><i className="legend-target" />target line</span>
-            <span><i className="legend-d" />D distribution</span>
-          </div>
         </div>
 
         <aside className="po3-side">
@@ -559,8 +556,8 @@ export default function PowerOf3Panel({
             {latestSession ? (
               <>
                 <div className="po3-bias-line">
-                  <span className={`po3-bias ${latestSession.bias}`}>{latestSession.bias.toUpperCase()}</span>
-                  <span className={`po3-status status-${latestSession.status}`}>{STATUS_LABELS[latestSession.status]}</span>
+                  <LabelInfoTriggerButton labelKey="po3-bias" label={latestSession.bias.toUpperCase()} context={`Bias badge: ${latestSession.bias.toUpperCase()}`} className={`po3-bias label-tap-chip ${latestSession.bias}`} />
+                  <LabelInfoTriggerButton labelKey="po3-status" label={STATUS_LABELS[latestSession.status]} context={`Status badge: ${STATUS_LABELS[latestSession.status]}`} className={`po3-status label-tap-chip status-${latestSession.status}`} />
                 </div>
                 <div className={`po3-path ${latestSession.bias}`}>{latestSession.expectedPath.replace(/→/g, ">")}</div>
                 <div className="po3-phases">
@@ -568,7 +565,12 @@ export default function PowerOf3Panel({
                     const state = latestSession.phases[kind]
                     return (
                       <div key={kind} className={`po3-phase phase-${phaseVisual(kind)}`} title={state.reason}>
-                        <i>{kind}</i>
+                        <LabelInfoTriggerButton
+                          labelKey={kind === "A" ? "po3-a" : kind === "M" ? "po3-m" : "po3-d"}
+                          label={kind}
+                          context={`Phase ${kind} (${kind === "A" ? "Accumulation" : kind === "M" ? "Manipulation" : "Distribution"}): ${state.status.replace(/-/g, " ")}`}
+                          className="po3-phase-letter label-tap-letter"
+                        />
                         <span>{kind === "A" ? "Accum." : kind === "M" ? "Manip." : "Distrib."}</span>
                         <small>{state.status.replace(/-/g, " ")}</small>
                       </div>
@@ -577,16 +579,16 @@ export default function PowerOf3Panel({
                 </div>
                 <p className="po3-reason">{latestSession.reason}</p>
                 <dl className="po3-facts">
-                  <div><dt>Open</dt><dd>{money(latestSession.openPrice)} · {clock(latestSession.openTime, settings.timeZone)}</dd></div>
-                  <div><dt>Candles</dt><dd>{latestSession.closedCandleCount} closed · {latestSession.formingCandleCount} forming</dd></div>
-                  <div><dt>{historicalOnly ? "Cached snapshot" : "Data snapshot"}</dt><dd>{formatPo3Time(result.asOf / 1000, settings.timeZone)}</dd></div>
-                  <div><dt>A range</dt><dd>{latestSession.accumulation ? `${money(latestSession.accumulation.low)} – ${money(latestSession.accumulation.high)}` : "Not confirmed"}</dd></div>
-                  <div><dt>M sweep</dt><dd>{latestManipulation ? `${money(latestManipulation.sweepPrice)} · ${clock(latestManipulation.time, settings.timeZone)}${latestSession.manipulation ? "" : " · pending"}` : "Not set"}</dd></div>
-                  {latestSession.manipulation && latestSession.pendingManipulation ? <div><dt>Forming sweep</dt><dd>{`${money(latestSession.pendingManipulation.sweepPrice)} · ${clock(latestSession.pendingManipulation.time, settings.timeZone)} · pending`}</dd></div> : null}
-                  <div><dt>Reclaim</dt><dd>{latestSession.manipulation?.reclaimTime != null ? `${money(latestSession.manipulation.reclaimPrice)} · ${clock(latestSession.manipulation.reclaimTime, settings.timeZone)}` : latestPendingReclaim ? `${money(latestPendingReclaim.price)} · forming / pending` : latestSession.manipulation ? `Awaiting close · ${money(latestSession.manipulation.reclaimLevel)}` : "Not evaluated"}</dd></div>
-                  {latestSession.manipulation && latestSession.manipulation.extremeTime !== latestSession.manipulation.time ? <div><dt>Sweep extreme</dt><dd>{`${money(latestSession.manipulation.price)} · ${clock(latestSession.manipulation.extremeTime, settings.timeZone)}`}</dd></div> : null}
-                  <div><dt>Sweep stop</dt><dd>{money(latestSession.manipulation?.stop)}</dd></div>
-                  {!latestSession.conflicts.length ? <div><dt>Bias conflicts</dt><dd>None</dd></div> : null}
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-open" label="Open" context={`Session open price: ${money(latestSession.openPrice)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{money(latestSession.openPrice)} · {clock(latestSession.openTime, settings.timeZone)}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-candles" label="Candles" context={`${latestSession.closedCandleCount} closed · ${latestSession.formingCandleCount} forming`} className="label-tap-btn po3-dt-btn" /></dt><dd>{latestSession.closedCandleCount} closed · {latestSession.formingCandleCount} forming</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-candles" label={historicalOnly ? "Cached snapshot" : "Data snapshot"} context={`Snapshot reference time: ${formatPo3Time(result.asOf / 1000, settings.timeZone)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{formatPo3Time(result.asOf / 1000, settings.timeZone)}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-a" label="A range" context={latestSession.accumulation ? `A range ${money(latestSession.accumulation.low)} – ${money(latestSession.accumulation.high)}` : "A range not confirmed yet"} className="label-tap-btn po3-dt-btn" /></dt><dd>{latestSession.accumulation ? `${money(latestSession.accumulation.low)} – ${money(latestSession.accumulation.high)}` : "Not confirmed"}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-m" label="M sweep" context={latestManipulation ? `${latestSession.manipulation ? "Confirmed" : "PENDING"} M sweep ${money(latestManipulation.sweepPrice)}` : "No M sweep recorded"} className="label-tap-btn po3-dt-btn" /></dt><dd>{latestManipulation ? `${money(latestManipulation.sweepPrice)} · ${clock(latestManipulation.time, settings.timeZone)}${latestSession.manipulation ? "" : " · pending"}` : "Not set"}</dd></div>
+                  {latestSession.manipulation && latestSession.pendingManipulation ? <div><dt><LabelInfoTriggerButton labelKey="po3-m" label="Forming sweep" context="A forming candle made a further sweep wick — PENDING, never confirms M on its own" className="label-tap-btn po3-dt-btn" /></dt><dd>{`${money(latestSession.pendingManipulation.sweepPrice)} · ${clock(latestSession.pendingManipulation.time, settings.timeZone)} · pending`}</dd></div> : null}
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-r" label="Reclaim" context={latestSession.manipulation?.reclaimTime != null ? `Confirmed reclaim at ${money(latestSession.manipulation.reclaimPrice)}` : "Reclaim not confirmed on a closed candle yet"} className="label-tap-btn po3-dt-btn" /></dt><dd>{latestSession.manipulation?.reclaimTime != null ? `${money(latestSession.manipulation.reclaimPrice)} · ${clock(latestSession.manipulation.reclaimTime, settings.timeZone)}` : latestPendingReclaim ? `${money(latestPendingReclaim.price)} · forming / pending` : latestSession.manipulation ? `Awaiting close · ${money(latestSession.manipulation.reclaimLevel)}` : "Not evaluated"}</dd></div>
+                  {latestSession.manipulation && latestSession.manipulation.extremeTime !== latestSession.manipulation.time ? <div><dt><LabelInfoTriggerButton labelKey="po3-m" label="Sweep extreme" context={`Furthest wick of manipulation: ${money(latestSession.manipulation.price)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{`${money(latestSession.manipulation.price)} · ${clock(latestSession.manipulation.extremeTime, settings.timeZone)}`}</dd></div> : null}
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-stop" label="Sweep stop" context={`Sweep stop level: ${money(latestSession.manipulation?.stop)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{money(latestSession.manipulation?.stop)}</dd></div>
+                  {!latestSession.conflicts.length ? <div><dt><LabelInfoTriggerButton labelKey="po3-bias" label="Bias conflicts" context="No counter-bias conflicts recorded in this session" className="label-tap-btn po3-dt-btn" /></dt><dd>None</dd></div> : null}
                 </dl>
                 {latestSession.conflicts.length ? (
                   <details className="po3-conflict">
@@ -621,10 +623,10 @@ export default function PowerOf3Panel({
                   <span>{clock(levelSession.trade.time, settings.timeZone)}</span>
                 </div>
                 <dl className="po3-level-grid">
-                  <div><dt>Entry</dt><dd>{money(levelSession.trade.price)}</dd></div>
-                  <div><dt>Stop</dt><dd>{money(levelSession.trade.stop)}</dd></div>
-                  <div><dt>Range target</dt><dd>{money(levelSession.trade.target)}</dd></div>
-                  <div><dt>Risk</dt><dd>{money(levelSession.trade.risk)}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-entry" label="Entry" context={`Entry price ${money(levelSession.trade.price)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{money(levelSession.trade.price)}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-stop" label="Stop" context={`Sweep stop ${money(levelSession.trade.stop)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{money(levelSession.trade.stop)}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-target" label="Range target" context={`Range target ${money(levelSession.trade.target)}`} className="label-tap-btn po3-dt-btn" /></dt><dd>{money(levelSession.trade.target)}</dd></div>
+                  <div><dt><LabelInfoTriggerButton labelKey="po3-risk" label="Risk" context={`Entry-to-stop distance $${money(levelSession.trade.risk)} per oz`} className="label-tap-btn po3-dt-btn" /></dt><dd>{money(levelSession.trade.risk)}</dd></div>
                 </dl>
                 <p className="po3-signal-note">
                   Recorded {formatPo3Time(levelSession.trade.signalTime, settings.timeZone)} · {levelSession.trade.entryType === "entry-window-open" ? "entry-window open" : "next-candle open"}. {historicalOnly
@@ -646,6 +648,8 @@ export default function PowerOf3Panel({
       </div>
 
       {historicalOnly ? (
+      <details className="po3-fold po3-history-fold">
+        <summary>Previous session opens &amp; entries (historical record)</summary>
         <div className="po3-history-records" aria-label="Previous session opens and entries">
           <div className="po3-history-records-head">
             <strong>PREVIOUS SESSION OPENS &amp; ENTRIES</strong>
@@ -668,7 +672,10 @@ export default function PowerOf3Panel({
             )
           }) : <p className="po3-reason">No complete cached sessions are available.</p>}
         </div>
+      </details>
       ) : (
+      <details className="po3-fold po3-table-fold">
+        <summary>Session history table · {tableSessions.length} sessions in visible cache</summary>
       <div className="po3-table-wrap">
         <table className="po3-session-table">
           <thead><tr><th>Session</th><th>Bias</th><th>Accumulation</th><th>Manipulation</th><th>Reclaim</th><th>Entry</th><th>Sweep stop</th><th>State</th></tr></thead>
@@ -694,6 +701,7 @@ export default function PowerOf3Panel({
           </tbody>
         </table>
       </div>
+      </details>
       )}
 
       <div className="pane-foot po3-foot">
