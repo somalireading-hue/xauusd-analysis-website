@@ -141,6 +141,10 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _is_module2_request(self):
+        path = getattr(self, "path", "") or ""
+        return path.split("?", 1)[0].rstrip("/") == "/api/module2"
+
     def _is_quotes_request(self):
         # Vercel's configured Python entrypoint receives every request path.
         # Delegate quote routes without changing their public contract.
@@ -152,6 +156,11 @@ class handler(BaseHTTPRequestHandler):
         return path.split("?", 1)[0].rstrip("/") == "/api/live_candle"
 
     def do_GET(self):
+        if self._is_module2_request():
+            from api.module2 import handler as module2_handler
+
+            module2_handler.do_GET(self)
+            return
         if self._is_live_candle_request():
             from api.live_candle import handler as live_candle_handler
 
@@ -177,6 +186,11 @@ class handler(BaseHTTPRequestHandler):
         return True, 200, ""
 
     def do_POST(self):
+        if self._is_module2_request():
+            from api.module2 import handler as module2_handler
+
+            module2_handler.do_POST(self)
+            return
         if self._is_live_candle_request():
             from api.live_candle import handler as live_candle_handler
 

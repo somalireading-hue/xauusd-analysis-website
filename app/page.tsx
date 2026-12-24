@@ -37,9 +37,12 @@ import { feedLabel } from "@/lib/feed"
 import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
 import { computeRiskPlan } from "@/lib/risk"
-import { toSeconds, emaOf, tailBars } from "@/lib/indicators"
+import { toSeconds, emaOf, tailBars, utcDateTime } from "@/lib/indicators"
 import { isConfigured } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
+import Module2Panel from "@/app/components/Module2Panel"
+import { getModule2SpotHistory } from "@/lib/module2Server"
+import { defaultModule2DayKey, listModule2Days, parseModule2Params } from "@/lib/module2"
 import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
@@ -69,6 +72,7 @@ interface PageSearchParams {
   po3entry?: string
   po3bias?: string
   po3acc?: string
+  [key: string]: string | undefined
 }
 
 function boundedInteger(value: string | undefined, fallback: number, min: number, max: number) {
@@ -324,8 +328,8 @@ const WAVES_THEME: ChartTheme = {
 function waveEmas(candles: ChartCandle[]): { ema20: ChartEMA; ema50: ChartEMA; ribbon: RibbonSpec | null } {
   const ema20Data = emaOf(candles, 20)
   const ema50Data = emaOf(candles, 50)
-  const ema20: ChartEMA = { color: "#22d3ee", data: ema20Data, width: 1.6 }
-  const ema50: ChartEMA = { color: "#a78bfa", data: ema50Data, width: 1.6 }
+  const ema20: ChartEMA = { color: "#22d3ee", data: ema20Data, width: 1.6, period: 20 }
+  const ema50: ChartEMA = { color: "#a78bfa", data: ema50Data, width: 1.6, period: 50 }
   const ribbon: RibbonSpec | null =
     ema20Data.length && ema50Data.length
       ? {
@@ -333,6 +337,8 @@ function waveEmas(candles: ChartCandle[]): { ema20: ChartEMA; ema50: ChartEMA; r
           bottom: ema50Data,
           topColor: "rgba(34, 211, 238, 0.34)",
           bottomColor: "rgba(99, 102, 241, 0.30)",
+          topPeriod: 20,
+          bottomPeriod: 50,
         }
       : null
   return { ema20, ema50, ribbon }
@@ -390,8 +396,8 @@ const SIGNALS_THEME: ChartTheme = {
 
 function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
   return [
-    { color: "#2dd4bf", data: emaOf(candles, 20), width: 1.6 },
-    { color: "#e8ecf5", data: emaOf(candles, 50), width: 1.4 },
+    { color: "#2dd4bf", data: emaOf(candles, 20), width: 1.6, period: 20 },
+    { color: "#e8ecf5", data: emaOf(candles, 50), width: 1.4, period: 50 },
   ]
 }
 
@@ -407,17 +413,33 @@ export default async function Page({
   const params = await searchParams
   const interval = params.interval === "4h" ? "4h" : "1h"
   const po3Settings = parsePo3Settings(params)
+  const m2Settings = parseModule2Params(params)
 
   // PO3 always uses 1H candles so its entry hour is exact. The original four
-  // panels keep their selected 1H/4H timeframe.
-  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h] = await Promise.all([
+  // panels keep their selected 1H/4H timeframe. Module 2 has its own 5m spot feed
+  // (read-only, non-fatal) and never touches the 1h/4h endpoints.
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
     getCurrentQuotes(),
     getLiveCandleHistory("1h"),
     getLiveCandleHistory("4h"),
+    getModule2SpotHistory().catch(() => ({
+      ok: false,
+      bars: [],
+      fetchedAt: null,
+      asOf: null,
+      dataQuality: null,
+      error: "Module 2 5m spot feed is temporarily unavailable",
+    })),
   ])
+  const m2AsOfClock = m2Feed.asOf ?? (m2Feed.bars.length ? m2Feed.bars[m2Feed.bars.length - 1].time + 300 : null)
+  const m2Days = listModule2Days(m2Feed.bars, m2Settings.options.exitHour, m2AsOfClock ?? undefined)
+  const m2InitialDay = m2Settings.initialDay
+    ?? (m2AsOfClock != null ? defaultModule2DayKey(m2Days, m2AsOfClock, m2Settings.options.exitHour) : null)
+    ?? m2Days[0]?.dayKey
+    ?? null
   const po3Data = interval === "1h" ? data : separatePo3Data!
   const po3Result = analyzePowerOf3(validChartCandles(po3Data), {
     ...po3Settings.options,
@@ -456,6 +478,9 @@ export default async function Page({
   const liqMarkersData = liqMarkers(data, lastTime)
   const waveMarkersData = waveMarkers(data, lastTime)
   const signalsMarkersData = buildSignalMarkers(data, chartData)
+
+  const scanIso = data.scan?.finished_at ?? data.scan?.created_at ?? null
+  const scanOverlayLabel = `SCAN OVERLAYS · LAST SCAN ${scanIso ? utcDateTime(scanIso) : "TIME UNAVAILABLE"}`
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
@@ -513,6 +538,16 @@ export default async function Page({
         settingsError={po3Settings.error}
       />
 
+      <Module2Panel
+        initialBars={m2Feed.bars}
+        initialAsOf={m2Feed.asOf}
+        initialFetchedAt={m2Feed.fetchedAt}
+        initialDataQuality={m2Feed.dataQuality}
+        initialError={m2Feed.error}
+        initialOptions={m2Settings.options}
+        initialDayKey={m2InitialDay}
+      />
+
       {data.error || po3Data.error ? (
         <div className="error-banner" role="alert">
           Dashboard data issue: <code>{data.error ?? po3Data.error}</code> — showing partial data.
@@ -534,6 +569,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={hmsMarkersData}
                 lines={hmsLinesData}
                 zones={hmsZonesData}
@@ -563,6 +599,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={liqMarkersData}
                 lines={liqLinesData}
                 contours={liqContoursData}
@@ -592,6 +629,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={waveMarkersData}
                 emas={waveEmasData}
                 ribbon={waveRibbon}
@@ -620,6 +658,7 @@ export default async function Page({
                 data={chartData}
                 liveCandleInterval={interval}
                 cachedOverlays
+                overlaySourceLabel={scanOverlayLabel}
                 markers={signalsMarkersData}
                 emas={signalsEmasData}
                 theme={SIGNALS_THEME}

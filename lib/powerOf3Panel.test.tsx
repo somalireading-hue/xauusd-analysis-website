@@ -23,7 +23,7 @@ function textOf(html: string): string {
 }
 
 function panelText(result: ReturnType<typeof analyzePowerOf3>): string {
-  return textOf(renderToStaticMarkup(<PowerOf3Panel result={result} selectedInterval="1h" />))
+  return textOf(renderToStaticMarkup(<PowerOf3Panel result={result} selectedInterval="1h" defaultExpanded />))
 }
 
 test("nonempty PO3 panel renders its chart, historical entry record and session table", () => {
@@ -32,11 +32,12 @@ test("nonempty PO3 panel renders its chart, historical entry record and session 
   const trade = result.sessions.find((item) => item.key === "2026-12-14")?.trade
   assert.ok(trade)
 
-  const html = renderToStaticMarkup(<PowerOf3Panel result={result} selectedInterval="1h" />)
+  const html = renderToStaticMarkup(<PowerOf3Panel result={result} selectedInterval="1h" defaultExpanded />)
   const text = textOf(html)
 
   assert.match(html, /chart-container/)
-  assert.match(html, /height:560px/)
+  assert.match(html, /height:250px/)
+  assert.doesNotMatch(html, /height:560px/)
   assert.match(html, /po3-session-table/)
   assert.match(text, /10 AM Power of 3 · Trade Map/)
   assert.match(text, /Open > Low > High/)
@@ -60,7 +61,7 @@ test("unavailable live history keeps historical phases and previous opens visibl
   assert.ok(trade)
 
   const html = renderToStaticMarkup(
-    <LivePowerOf3Panel fallbackResult={result} options={{}} selectedInterval="1h" />,
+    <LivePowerOf3Panel fallbackResult={result} options={{}} selectedInterval="1h" defaultExpanded />,
   )
   const text = textOf(html)
 

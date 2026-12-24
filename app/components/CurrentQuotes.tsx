@@ -93,7 +93,8 @@ export function useCurrentQuotes(initialData: CurrentQuotesPayload) {
 
   useEffect(() => {
     let active = true
-    const refresh = async () => {
+    const refresh = async (force = true) => {
+      if (!force && typeof document !== "undefined" && document.visibilityState === "hidden") return
       try {
         const response = await fetch("/api/quotes", { cache: "no-store" })
         if (!response.ok) throw new Error("quote refresh failed")
@@ -106,10 +107,10 @@ export function useCurrentQuotes(initialData: CurrentQuotesPayload) {
       }
     }
 
-    // Refresh immediately as well as on the interval so the ticker does not
-    // remain on the server-rendered value after the page opens.
-    void refresh()
-    const timer = window.setInterval(refresh, REFRESH_MS)
+    // SSR already supplied fresh quotes; re-fetching immediately doubled the
+    // Twelve Data credit spend and produced a seconds-apart price delta.
+    if (!initialData.quotes.length) void refresh()
+    const timer = window.setInterval(() => void refresh(false), REFRESH_MS)
     return () => {
       active = false
       window.clearInterval(timer)

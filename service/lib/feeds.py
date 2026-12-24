@@ -12,6 +12,7 @@ import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -26,6 +27,15 @@ UTC = datetime.timezone.utc
 PROVIDER_CLOCK_SKEW = datetime.timedelta(minutes=5)
 
 INTERVAL_SECONDS = {"1h": 3_600, "4h": 14_400, "1d": 86_400, "1wk": 604_800}
+
+# Read-only spot intraday intervals for the separate Module 2 NY-midnight engine.
+# Kept OUT of INTERVAL_SECONDS on purpose so POST /api/analyze, INTERVAL_SECONDS
+# consumers, and Strategy Lab scans keep their exact supported interval set.
+M2_SPOT_INTERVALS = {
+    "5m": (300, "5min"),
+    "15m": (900, "15min"),
+    "30m": (1800, "30min"),
+}
 
 def _iso(ts):
     if hasattr(ts, "isoformat"):
@@ -265,6 +275,44 @@ def fetch_futures_candles(symbol="GC=F", interval="1h", period="1mo"):
         return None
 
 
+class _TwelveDataRateLimitError(Exception):
+    """Marker for provider API-credit exhaustion; never carries URLs or keys."""
+
+
+_SPOT_CANDLE_LAST_ERROR = ContextVar("twelve_data_spot_candle_last_error", default=None)
+
+
+def _is_rate_limit_payload(payload):
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("status") != "error":
+        return False
+    message = str(payload.get("message") or "").lower()
+    return payload.get("code") == 429 or (
+        "credit" in message or "rate limit" in message or "too many" in message
+    )
+
+
+def _safe_twelve_data_error(exc, fallback):
+    """Return a short public reason without ever echoing URLs or the API key.
+
+    ``requests`` exception strings include the full request URL (which contains
+    ``apikey=...``), so only HTTP status codes, known marker classes, and fixed
+    strings may reach API responses or application logs.
+    """
+    if isinstance(exc, _TwelveDataRateLimitError):
+        return "Twelve Data rate limit reached — retry after this minute resets"
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status == 429:
+        return "Twelve Data rate limit reached — retry after this minute resets"
+    if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
+        return f"Twelve Data provider HTTP {status}"
+    if "Timeout" in type(exc).__name__:
+        return "Twelve Data request timed out"
+    return fallback
+
+
 def fetch_spot_candles(
     symbol=SPOT_SYMBOL, interval="1h", period="1mo", outputsize=5000, require_interval=False,
 ):
@@ -281,16 +329,21 @@ def fetch_spot_candles(
         raise ValueError("outputsize must be an integer between 1 and 5000")
     api_key = os.getenv("TWELVE_DATA_API_KEY")
     if not api_key:
+        _SPOT_CANDLE_LAST_ERROR.set("Twelve Data API key is not configured")
         return None
+    _SPOT_CANDLE_LAST_ERROR.set(None)
     try:
         import requests
 
         interval_value = {
             "1h": "1h", "4h": "4h", "1d": "1day", "1wk": "1week",
         }.get(interval)
+        if interval_value is None and interval in M2_SPOT_INTERVALS:
+            interval_value = M2_SPOT_INTERVALS[interval][1]
         if interval_value is None:
+            _SPOT_CANDLE_LAST_ERROR.set("Unsupported spot candle interval")
             return None
-        intraday = interval in {"1h", "4h"}
+        intraday = interval in {"1h", "4h"} or interval in M2_SPOT_INTERVALS
         params = {
             "symbol": SPOT_SYMBOL,
             "interval": interval_value,
@@ -306,18 +359,24 @@ def fetch_spot_candles(
         )
         response.raise_for_status()
         payload = response.json()
+        if _is_rate_limit_payload(payload):
+            raise _TwelveDataRateLimitError()
         meta = payload.get("meta") or {}
         returned_symbol = str(meta.get("symbol") or payload.get("symbol") or "").upper()
         if returned_symbol != SPOT_SYMBOL:
+            _SPOT_CANDLE_LAST_ERROR.set("Provider symbol mismatch (spot feed requires XAU/USD)")
             print(f"[feeds] rejected non-spot Twelve Data response: {returned_symbol or 'missing symbol'}")
             return None
         if require_interval:
             returned_interval = str(meta.get("interval") or payload.get("interval") or "").lower()
-            if returned_interval != interval:
+            allowed_labels = {str(interval).lower(), str(interval_value).lower()}
+            if returned_interval not in allowed_labels:
+                _SPOT_CANDLE_LAST_ERROR.set("Provider interval mismatch in spot history")
                 print("[feeds] rejected Twelve Data response with mismatched interval")
                 return None
         values = payload.get("values")
         if not values:
+            _SPOT_CANDLE_LAST_ERROR.set("Twelve Data returned no spot candles")
             return None
         rows = []
         current = _utc_now()
@@ -343,7 +402,9 @@ def fetch_spot_candles(
         out.attrs["provider"] = "twelvedata"
         return out
     except Exception as exc:  # noqa: BLE001 - network boundary fails soft
-        print(f"[feeds] twelvedata spot fetch failed: {exc}")
+        reason = _safe_twelve_data_error(exc, "Twelve Data spot candles unavailable")
+        _SPOT_CANDLE_LAST_ERROR.set(reason)
+        print(f"[feeds] twelvedata spot fetch failed: {type(exc).__name__} ({reason})")
         return None
 
 
@@ -414,6 +475,8 @@ def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
             current = _live_candle_clock()
         response.raise_for_status()
         payload = response.json()
+        if _is_rate_limit_payload(payload):
+            raise _TwelveDataRateLimitError()
         if payload.get("status") != "ok":
             raise ValueError("provider returned an error")
         meta = payload.get("meta") or {}
@@ -484,8 +547,9 @@ def fetch_spot_live_candle(symbol=SPOT_SYMBOL, interval="1h", now=None):
             "error": None,
         }
     except Exception as exc:  # noqa: BLE001 - provider/network boundary
-        print(f"[feeds] twelvedata live candle failed: {type(exc).__name__}")
-        return _live_candle_error(symbol, interval, "Twelve Data live candle unavailable", fetched_at)
+        reason = _safe_twelve_data_error(exc, "Twelve Data live candle unavailable")
+        print(f"[feeds] twelvedata live candle failed: {type(exc).__name__} ({reason})")
+        return _live_candle_error(symbol, interval, reason, fetched_at)
 
 
 def _live_history_error(symbol, interval, error, fetched_at=None):
@@ -605,14 +669,21 @@ def fetch_spot_live_history(symbol=SPOT_SYMBOL, interval="1h", now=None):
     if not os.getenv("TWELVE_DATA_API_KEY"):
         return _live_history_error(symbol, interval, "Twelve Data API key is not configured", fetched_at)
     try:
-        frame = fetch_spot_candles(
-            symbol=SPOT_SYMBOL, interval=interval, outputsize=200, require_interval=True,
-        )
+        token = _SPOT_CANDLE_LAST_ERROR.set(None)
+        try:
+            frame = fetch_spot_candles(
+                symbol=SPOT_SYMBOL, interval=interval, outputsize=200, require_interval=True,
+            )
+        finally:
+            spot_reason = _SPOT_CANDLE_LAST_ERROR.get()
+            _SPOT_CANDLE_LAST_ERROR.reset(token)
         if now is None:
             current = _live_candle_clock()
         fetched_at = current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         if frame is None:
-            return _live_history_error(symbol, interval, "Twelve Data spot history unavailable", fetched_at)
+            return _live_history_error(
+                symbol, interval, spot_reason or "Twelve Data spot history unavailable", fetched_at,
+            )
         rows, candle, truncated, error, history_fresh = _live_history_from_frame(
             frame, interval, current, fetched_at,
         )

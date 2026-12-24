@@ -11,6 +11,8 @@ interface Props {
   options: PowerOf3Options
   selectedInterval: string
   settingsError?: string | null
+  /** Initial expanded state forwarded to PowerOf3Panel (collapsed by default). */
+  defaultExpanded?: boolean
 }
 
 function UnavailablePo3({
@@ -54,6 +56,7 @@ export default function LivePowerOf3Panel({
   options,
   selectedInterval,
   settingsError,
+  defaultExpanded = false,
 }: Props) {
   const liveState = useOptionalLiveCandleState()
   const analysis = analyzeLivePowerOf3(liveState?.data["1h"], options)
@@ -69,6 +72,7 @@ export default function LivePowerOf3Panel({
         settingsError={settingsError}
         historicalOnly
         unavailableReason={error}
+        defaultExpanded={defaultExpanded}
       />
     )
   }
@@ -82,6 +86,7 @@ export default function LivePowerOf3Panel({
         truncated: analysis.truncated,
         hasForming: analysis.hasForming,
       }}
+      defaultExpanded={defaultExpanded}
     />
   )
 }
