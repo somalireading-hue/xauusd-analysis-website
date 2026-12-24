@@ -105,7 +105,7 @@ Apply the migrations in filename order through Supabase:
   `save_spot_scan` RPC. It requires an active `XAU/USD` claim and `source=spot`,
   validates unique closed candles, and writes the complete spot snapshot in one
   transaction. It does not create synthetic strategy setups or paper positions.
-- `20261224000015_ctrader_xauusd_feed.sql` adds the data-only cTrader feed:
+- `20261224000016_ctrader_xauusd_feed.sql` adds the data-only cTrader feed:
   `xauusd_candles` (M1 OHLC, separate from `candles` so the `GC=F/futures` or
   `XAU/USD/spot` market-identity checks stay untouched), the non-sensitive
   `ctrader_meta` key/value store (broker symbol id, digits, sync status),
@@ -145,10 +145,14 @@ with `supabase secrets set` — never on Vercel and never in the database):
 
 A separate, stateless pipeline syncs XAUUSD M1 candles from the cTrader Open
 API JSON transport (port 5036) into `public.xauusd_candles` every minute and
-streams them to the `/ctrader` chart via Supabase Realtime. The transport
-whitelists only read-only payload types — order messages cannot be sent — and
-the OAuth grant uses the view-only `accounts` scope. Setup, cron SQL,
-backfill, and token refresh: [`docs/CTRADER_SETUP.md`](docs/CTRADER_SETUP.md).
+streams them to the `/ctrader` chart via Supabase Realtime. The minute tick
+comes from cron-job.org (the repo's existing external scheduler, same pattern
+as `/api/gold-intensity/ingest`) hitting `POST /api/cron/ctrader-sync` with
+`CRON_SECRET`, which invokes the Supabase Edge Function server-side so the
+service-role key never leaves Vercel. The transport whitelists only read-only
+payload types — order messages cannot be sent — and the OAuth grant uses the
+view-only `accounts` scope. Setup, scheduler SQL, backfill, and token
+refresh: [`docs/CTRADER_SETUP.md`](docs/CTRADER_SETUP.md).
 
 ## Development and verification
 

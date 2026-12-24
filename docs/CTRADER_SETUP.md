@@ -6,16 +6,22 @@ candles into Supabase every minute and streams them to the Next.js chart at
 cTrader demo account).
 
 ```text
-pg_cron (every minute) → pg_net → Supabase Edge Function "xauusd-sync"
-      connect wss://demo.ctraderapi.com:5036  (JSON protocol, no protobuf deps)
-        → ApplicationAuthReq (2100)
-        → AccountAuthReq     (2102)
-        → GetTrendbarsReq    (2137)  { symbolId: XAUUSD, period: M1, count: 10 }
-        → upsert changed rows into public.xauusd_candles
-        → close socket            (total runtime ≈ 3–5s, well under the 150s limit)
+cron-job.org (every minute) → POST /api/cron/ctrader-sync  (Bearer CRON_SECRET)
+      → Supabase Edge Function "xauusd-sync"
+        connect wss://demo.ctraderapi.com:5036  (JSON protocol, no protobuf deps)
+          → ApplicationAuthReq (2100)
+          → AccountAuthReq     (2102)
+          → GetTrendbarsReq    (2137)  { symbolId: XAUUSD, period: M1, count: 10 }
+          → upsert changed rows into public.xauusd_candles
+          → close socket            (total runtime ≈ 3–5s, well under all limits)
 
 public.xauusd_candles ── Realtime ──▶ /ctrader page (supabase.channel + lightweight-charts)
 ```
+
+This is the same external-scheduler pattern the repo already uses for
+`POST /api/gold-intensity/ingest`: cron-job.org is free, fires as often as
+once per minute, and only ever holds `CRON_SECRET` — the Supabase
+service-role key stays server-side on Vercel.
 
 Design properties:
 
@@ -54,7 +60,7 @@ Design properties:
 
 ## 3. Apply the database migration
 
-From this repo (or paste `supabase/migrations/20261224000015_ctrader_xauusd_feed.sql`
+From this repo (or paste `supabase/migrations/20261224000016_ctrader_xauusd_feed.sql`
 into the Supabase SQL editor):
 
 ```bash
@@ -131,9 +137,46 @@ The symbol lookup (`ProtoOASymbolsListReq` → find `XAUUSD` →
 `ProtoOASymbolByIdReq` for `digits`) runs automatically once and is cached in
 `ctrader_meta.symbol`. Force a re-run with `?action=discover`.
 
-## 7. Schedule the every-minute cron
+## 7. Schedule every minute with cron-job.org
 
-Run once in the SQL editor (or `psql`):
+This repo schedules sub-hourly jobs with the free external scheduler
+[cron-job.org](https://cron-job.org) (60 executions/hour, custom headers and
+POST supported, 30s per-request timeout) — the same way
+`/api/gold-intensity/ingest` is triggered every 5 minutes. Vercel's own
+schedule is only used for the 15-minute scanner.
+
+**One-time env:** set `CRON_SECRET` on the Vercel project (any long random
+string) and redeploy — the route fails closed without it.
+
+**Create the job** (dashboard → *Create cronjob*):
+
+| Field | Value |
+|---|---|
+| URL | `https://<VERCEL-PROJECT>.vercel.app/api/cron/ctrader-sync` |
+| Request method | `POST` |
+| Headers | `Authorization: Bearer <CRON_SECRET>` |
+| Schedule | every minute (`minutes: [-1]` / "every minute"), your timezone |
+| Request body | empty |
+
+Then press **Test Run** — expect HTTP 200 with `"ok": true` and
+`"written": N` (or `"written": 0` on weekends). The job's execution history
+(response code + body, kept 2 days) is your per-minute observability; enable
+the failure email notification so an expired cTrader token pages you instead
+of failing silently.
+
+What happens each minute:
+
+1. cron-job.org `POST /api/cron/ctrader-sync` with `Bearer $CRON_SECRET`
+   (`app/api/cron/ctrader-sync/route.ts`, timing-safe compare).
+2. The route server-side invokes the `xauusd-sync` Edge Function with the
+   Supabase service-role key — that key never reaches cron-job.org.
+3. The function runs the 3–5s socket flow and upserts only changed bars.
+   The route aborts at 25s so cron-job.org's 30s cutoff is never hit blind.
+
+### Alternative: Supabase-side pg_cron (no third party)
+
+If you prefer not to depend on an external scheduler, run once in the SQL
+editor (or `psql`):
 
 ```sql
 create extension if not exists pg_cron;
@@ -156,7 +199,7 @@ select cron.schedule(
 );
 ```
 
-Notes:
+Notes for this variant:
 
 - The service-role key is stored inside the pg_cron job definition (superuser
   readable only). This is the standard Supabase pg_net pattern.
@@ -164,6 +207,9 @@ Notes:
   `select * from cron.job where jobname = 'xauusd-sync';` and
   `select cron.unschedule('xauusd-sync');`.
 - Weekend/holiday runs return `"fetched": 0, "written": 0` — that is normal.
+- Don't run both schedulers at once; one minute-level job is enough (the
+  upsert is idempotent, but two would double the socket connections for no
+  benefit).
 
 ## 8. Backfill history (optional)
 
@@ -265,16 +311,22 @@ Other facts worth remembering:
 | `INCORRECT_BOUNDARIES` | Requested time span too large for the period | Backfill auto-halves; manual syncs don't hit this |
 | `CTRADER_PROVENANCE_MISMATCH` | Response for a different account/symbol | Check `CTRADER_ACCOUNT_ID` / host environment |
 | `CTRADER_OPERATION_NOT_ALLOWED` | Someone asked the transport to send a non-read message | By design — this pipeline never trades |
-| chart says "No cTrader candles yet" | Table empty | Run `?action=sync` once, confirm cron is scheduled |
+| cron route returns 401 | `CRON_SECRET` mismatch between Vercel and the cron-job.org header | Make both sides the same string, redeploy Vercel, re-test |
+| cron route returns 500 "CRON_SECRET is not set" | Vercel env missing | Set `CRON_SECRET` and redeploy |
+| cron route returns 502 "unreachable or timed out" | Edge Function deploy missing or slow | `supabase functions deploy xauusd-sync`, check function logs |
+| cron-job.org job shows failures | Scheduler-side (URL, header, network) | Use the job's execution history + Test Run; enable failure emails |
+| chart says "No cTrader candles yet" | Table empty | Run `?action=sync` once, confirm the cron-job.org job is enabled |
 | badge stuck OFFLINE | Realtime channel dropped | It auto-retries every 5s; check `supabase_realtime` publication |
 
 ## Files
 
 | File | Role |
 |---|---|
-| `supabase/migrations/20261224000015_ctrader_xauusd_feed.sql` | Tables, RLS, Realtime publication |
+| `supabase/migrations/20261224000016_ctrader_xauusd_feed.sql` | Tables, RLS, Realtime publication |
 | `supabase/functions/xauusd-sync/index.ts` | Edge Function: sync / discover / accounts / backfill |
 | `supabase/functions/xauusd-sync/ctrader.ts` | Read-only JSON transport + decoders (shared with tests) |
 | `lib/ctraderFeed.ts` | Browser history reads + Realtime subscription |
 | `app/components/XauusdLiveChart.tsx`, `app/ctrader/page.tsx` | The `/ctrader` live chart |
+| `app/api/cron/ctrader-sync/route.ts` | cron-job.org entry point: `CRON_SECRET` → Edge Function |
 | `tests/ctrader.test.ts` | Protocol/decode/session tests (mock socket, no network) |
+| `tests/ctrader-cron.test.ts` | Cron route auth + forwarding tests (mocked fetch) |
