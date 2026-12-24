@@ -86,6 +86,7 @@ export interface GuideMarkerInput {
 export interface GuideLineInput {
   price: number
   title?: string
+  guideKey?: LabelGuideKey
   color?: string
   axisLabelVisible?: boolean
 }

@@ -10,6 +10,8 @@ import CandleChart, {
   type ChartTheme,
   type ZoneSpec,
 } from "@/app/components/CandleChart"
+import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
+import { M2_CHART_LABEL_GUIDE, type LabelGuideKey } from "@/lib/chartLabelGlossary"
 import type { M2DataQuality } from "@/lib/module2Server"
 import {
   M2_ASIAN_START_HOUR,
@@ -342,6 +344,7 @@ export default function Module2Panel({
         color: "rgba(56, 189, 248, 0.07)",
         from: ctx.asianStart,
         to: ctx.midnight,
+        guideKey: "m2-ar",
       })
       lines.push({ price: ctx.asian.high, color: "#38bdf8", title: "ARH", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
       lines.push({ price: ctx.asian.low, color: "#38bdf8", title: "ARL", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
@@ -349,10 +352,11 @@ export default function Module2Panel({
     if (ctx.midO != null) {
       lines.push({ price: ctx.midO, color: "#f59e0b", title: "O (00:00 NY)", lineStyle: LineStyle.Solid, axisLabelVisible: false })
     }
-    if (ctx.pools.pdh != null) lines.push({ price: ctx.pools.pdh, color: "#fb923c", title: "PDH", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
-    if (ctx.pools.pdl != null) lines.push({ price: ctx.pools.pdl, color: "#fb923c", title: "PDL", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
-    if (ctx.pools.weekHigh != null) lines.push({ price: ctx.pools.weekHigh, color: "#cbd5e1", title: "Prior Wk H", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
-    if (ctx.pools.weekLow != null) lines.push({ price: ctx.pools.weekLow, color: "#cbd5e1", title: "Prior Wk L", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
+    // Module 2 PDH/PDL are NY weekday 00:00-24:00 levels (not the spot UTC-day PDH) — open the M2 pool explainer.
+    if (ctx.pools.pdh != null) lines.push({ price: ctx.pools.pdh, color: "#fb923c", title: "PDH", guideKey: "m2-pools", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
+    if (ctx.pools.pdl != null) lines.push({ price: ctx.pools.pdl, color: "#fb923c", title: "PDL", guideKey: "m2-pools", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
+    if (ctx.pools.weekHigh != null) lines.push({ price: ctx.pools.weekHigh, color: "#cbd5e1", title: "Prior Wk H", guideKey: "m2-pools", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
+    if (ctx.pools.weekLow != null) lines.push({ price: ctx.pools.weekLow, color: "#cbd5e1", title: "Prior Wk L", guideKey: "m2-pools", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
 
     if (fvg && ctx.fvg.eligible) {
       zones.push({
@@ -361,6 +365,7 @@ export default function Module2Panel({
         color: fvg.direction === "bullish" ? "rgba(34, 211, 238, 0.16)" : "rgba(244, 114, 182, 0.16)",
         from: Math.max(fvg.b1Time, ctx.asianStart),
         to: ctx.exitTime,
+        guideKey: "m2-fvg-zone",
       })
       lines.push({
         price: fvg.mid,
@@ -416,7 +421,7 @@ export default function Module2Panel({
     <section className="m2-panel" id="inside-the-circle-module-2" aria-label="InsideTheCircle Module 2 engine">
       <div className="m2-panel-head">
         <div className="m2-title-wrap">
-          <div className="m2-eyebrow">OWN ENGINE · SEPARATE FROM UTC PO3 ABOVE · XAU/USD SPOT 5M</div>
+          <div className="m2-eyebrow">OWN ENGINE · SEPARATE FROM UTC PO3 · XAU/USD SPOT 5M</div>
           <h2>InsideTheCircle Module 2</h2>
           <p className="m2-subtitle">
             NY-midnight Power of 3 after <code>@silkyXBT</code> &ldquo;Inside The Circle M2&rdquo; (3rd ed., community PDF — not official ICT). Times in{" "}
@@ -463,6 +468,7 @@ export default function Module2Panel({
           <span>New York · <code>America/New_York</code></span>
           <strong>{nowReady ? fmtHmsNy(nowSec) : formatClockNy(nowSec)}</strong>
           <small>{nyZoneName(nowSec)} · {nyWallParts(nowSec).date} ({WD_SHORT[nyWallParts(nowSec).weekday]}) · UTC{nyUtcOffsetHours(nowSec) < 0 ? "−" : "+"}{Math.abs(nyUtcOffsetHours(nowSec))}</small>
+          <LabelInfoTriggerButton labelKey="m2-timezones" label="How clocks relate" className="m2-tap-link-btn" />
         </div>
         <div className="m2-clock-card">
           <span>UTC</span>
@@ -478,10 +484,15 @@ export default function Module2Panel({
           <span>Phase at NY clock ({lastFeedAsOf != null && simAsOf > lastFeedAsOf + 1800 ? "live wall clock; sim uses closed bars" : "sim cutoff"})</span>
           <strong>{phaseLabel(ctx.phase)}</strong>
           <small>Sim as-of: {formatDateTimeNy(simAsOf)} NY ({fmtUtc(simAsOf)}) · Borama {formatClockBorama(simAsOf)}</small>
+          <LabelInfoTriggerButton labelKey="m2-phase" label="Explain this phase" className="m2-tap-link-btn" />
         </div>
       </div>
 
-      {/* Controls */}
+      {/* Controls — folded into a collapsible block so today's levels & trade come first */}
+      <details className="m2-fold m2-controls-fold">
+        <summary>
+          Model settings &amp; filters · {effectiveDayKey} · Bias: {opts.biasSource} · {opts.models === "both" ? "Both branches" : opts.models === "stophunt" ? "Stophunt only" : "FVG only"}
+        </summary>
       <div className="m2-controls">
         <div className="m2-control">
           <label htmlFor="m2-day-select">Trading day (Mon–Fri NY date)</label>
@@ -493,7 +504,7 @@ export default function Module2Panel({
           </select>
         </div>
         <div className="m2-control">
-          <label htmlFor="m2-bias-select">Daily Bias source (PDF gives no formula)</label>
+          <div className="m2-label-with-tip"><label htmlFor="m2-bias-select">Daily Bias source (PDF gives no formula)</label><LabelInfoTriggerButton labelKey="m2-daily-bias" label="Explain bias" className="m2-tap-link-btn" /></div>
           <select id="m2-bias-select" value={opts.biasSource} onChange={(e) => setOpt("biasSource", e.target.value as M2BiasSource)}>
             <option value="prev-daily">D — prior Mon–Fri NY C vs O (default proxy)</option>
             <option value="prev-4h">4H — last closed NY-aligned 4H C vs prior 4H C (proxy)</option>
@@ -519,6 +530,7 @@ export default function Module2Panel({
           </select>
         </div>
       </div>
+      </details>
 
       {/* Clock map + bias + pools */}
       <div className="m2-overview-grid">
@@ -558,11 +570,15 @@ export default function Module2Panel({
             </table>
           </div>
           <div className="m2-kv-strip">
-            <div><span>ARH</span><strong>{money(ctx.asian.high)}</strong></div>
-            <div><span>ARL</span><strong>{money(ctx.asian.low)}</strong></div>
-            <div><span>AR width</span><strong>{ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"}</strong></div>
-            <div><span>Asian 5m bars</span><strong className={ctx.asian.count < M2_MIN_ASIAN_BARS ? "m2-bad" : "m2-ok"}>{ctx.asian.count}/60</strong></div>
-            <div><span>midO (00:00)</span><strong>{money(ctx.midO)}</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="ARH" context={`Asian high (19:00–00:00 NY): ${money(ctx.asian.high)}`} className="label-tip-plain" /></span><strong>{money(ctx.asian.high)}</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="ARL" context={`Asian low (19:00–00:00 NY): ${money(ctx.asian.low)}`} className="label-tip-plain" /></span><strong>{money(ctx.asian.low)}</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="AR width" context={`AR width = ${ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"} (${ctx.asian.count}/60 Asian bars)`} className="label-tip-plain" /></span><strong>{ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"}</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="Asian 5m bars" context={`Closed Asian 5m bars counted: ${ctx.asian.count} (needs ≥60)`} className="label-tip-plain" /></span><strong className={ctx.asian.count < M2_MIN_ASIAN_BARS ? "m2-bad" : "m2-ok"}>{ctx.asian.count}/60</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-mido" label="midO (00:00)" context={`00:00 NY open (midO): ${money(ctx.midO)}`} className="label-tip-plain" /></span><strong>{money(ctx.midO)}</strong></div>
+          </div>
+          <div className="m2-tap-links-row">
+            <LabelInfoTriggerButton labelKey="m2-windows" label="Explain session windows" className="m2-tap-link-btn" />
+            <LabelInfoTriggerButton labelKey="m2-mido" label="What is midO?" className="m2-tap-link-btn" />
           </div>
           <p className="m2-note-line">
             Asian <code>19:00–00:00 NY</code> is the standard ICT Asian range (3rd-party ICT tutorial convention) — the PDF itself never states Asian clock hours. AR bar requirement ≥{M2_MIN_ASIAN_BARS} is our data-coverage proxy. December (EST, UTC−5): 19:00 NY = 00:00 UTC next calendar day = 03:00 Borama; 00:00 NY = 05:00 UTC = 08:00 Borama; 12:00 NY = 17:00 UTC = 20:00 Borama. In July (EDT, UTC−4): 12:00 NY = 16:00 UTC = 19:00 Borama.
@@ -572,19 +588,26 @@ export default function Module2Panel({
         <div className="m2-card">
           <h3>Daily Bias &amp; Liquidity Pools</h3>
           <div className="m2-bias-banner">
-            <span className={`m2-bias-pill ${ctx.bias.direction ?? "none"}`}>
-              {ctx.bias.direction ? ctx.bias.direction.toUpperCase() : "NO BIAS — NO TRADE"}
-            </span>
+            <LabelInfoTriggerButton
+              labelKey="m2-daily-bias"
+              label={ctx.bias.direction ? ctx.bias.direction.toUpperCase() : "NO BIAS — NO TRADE"}
+              context={`Bias source: ${opts.biasSource} · ${ctx.bias.detail}`}
+              className={`m2-bias-pill label-tip-chip ${ctx.bias.direction ?? "none"}`}
+            />
             <p>{ctx.bias.detail}</p>
           </div>
           <div className="m2-subtext">
             <div><strong>D check:</strong> {ctx.bias.dailyText}</div>
             <div><strong>4H check:</strong> {ctx.bias.fourHourText}</div>
           </div>
+          <div className="m2-tap-links-row m2-pool-tap-head">
+            <LabelInfoTriggerButton labelKey="m2-pools" label="Pools & PDH/PDL" className="m2-tap-link-btn" context="Module 2 uses NY-day pools (00:00–24:00 New York weekday), unlike the UTC PDH/PDL on Pane 02" />
+            <LabelInfoTriggerButton labelKey="m2-daily-bias" label="Daily bias formula" className="m2-tap-link-btn" />
+          </div>
           <div className="m2-table-wrap">
             <table className="m2-table m2-pool-table">
               <thead>
-                <tr><th>Pool</th><th>High / Low</th><th>Swept in Asian?</th></tr>
+                <tr><th><LabelInfoTriggerButton labelKey="m2-pools" label="Pool" className="label-tip-plain" /></th><th>High / Low</th><th><LabelInfoTriggerButton labelKey="m2-pools" label="Swept in Asian?" className="label-tip-plain" /></th></tr>
               </thead>
               <tbody>
                 {ctx.poolStatus.map((p) => (
@@ -614,10 +637,10 @@ export default function Module2Panel({
         <div className={`m2-card m2-branch-card ${ctx.stophunt.eligible ? "is-eligible" : ""}`}>
           <div className="m2-branch-head">
             <div>
-              <span className="m2-branch-kicker">Branch 1 · Quiet Asian</span>
-              <h3>Stophunt / Turtle Soup</h3>
+              <LabelInfoTriggerButton labelKey="m2-stophunt" label="Branch 1 · Quiet Asian" context="Stophunt / Turtle Soup branch — meant for when Asian stayed quiet (no pool swept in 19:00–00:00 NY)" className="m2-branch-kicker label-tip-plain" />
+              <h3><LabelInfoTriggerButton labelKey="m2-stophunt" label="Stophunt / Turtle Soup" className="label-tip-plain m2-h3-tip" /></h3>
             </div>
-            <span className={`m2-status-pill ${ctx.stophunt.eligible ? "ok" : "neutral"}`}>{ctx.stophunt.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"}</span>
+            <LabelInfoTriggerButton labelKey="m2-stophunt" label={ctx.stophunt.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"} context={ctx.stophunt.summary} className={`m2-status-pill label-tip-chip ${ctx.stophunt.eligible ? "ok" : "neutral"}`} />
           </div>
           <p className="m2-branch-summary">{ctx.stophunt.summary}</p>
           {!ctx.stophunt.eligible ? (
@@ -626,7 +649,14 @@ export default function Module2Panel({
             </ul>
           ) : null}
 
+          <details className="m2-fold m2-knobs-fold">
+            <summary>Trigger &amp; pool filters</summary>
           <div className="m2-mini-controls">
+            <div className="m2-tap-links-row m2-knobs-tip-head">
+              <LabelInfoTriggerButton labelKey="m2-st-trigger" label="5m MSS vs Turtle Soup" context={`Selected trigger: ${opts.stTrigger === "mss" ? "5m MSS close" : "Turtle Soup close back inside AR"}`} className="m2-tap-link-btn" />
+              <LabelInfoTriggerButton labelKey="m2-quiet" label="Quiet Asian rule" context={`Quiet pools currently checked: ${opts.quietPools.length ? opts.quietPools.join(", ") : "NONE (fails)"}`} className="m2-tap-link-btn" />
+              <LabelInfoTriggerButton labelKey="m2-judas" label="Judas window & O cross" context={`Judas window 00:00–${p2(opts.judasEndHour)}:00 NY · O-cross required: ${opts.requireOpenCross ? "yes" : "no"}`} className="m2-tap-link-btn" />
+            </div>
             <label className="m2-control-inline">
               <span>Entry trigger (proxy — diagram JPG missing)</span>
               <select value={opts.stTrigger} onChange={(e) => setOpt("stTrigger", e.target.value as M2StTrigger)}>
@@ -650,16 +680,17 @@ export default function Module2Panel({
               Quiet pool defaults to <code>PDH/PDL</code> only — Asian crosses LO 02–05 or NY 07–16 levels ~46–59% of days, making multi-pool quiet too rare. Stophunt always uses Judas extreme ∓ SL buffer for SL.
             </small>
           </div>
+          </details>
           <BranchOutcome branch={stBranch} dayTrade={trade} accent="cyan" simAsOf={simAsOf} />
         </div>
 
         <div className={`m2-card m2-branch-card ${ctx.fvg.eligible ? "is-eligible" : ""}`}>
           <div className="m2-branch-head">
             <div>
-              <span className="m2-branch-kicker">Branch 2 · Asian swept liquidity</span>
-              <h3>FVG Displacement Model</h3>
+              <LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Branch 2 · Asian swept liquidity" context="FVG Displacement Model — meant for when Asian already swept liquidity" className="m2-branch-kicker label-tip-plain" />
+              <h3><LabelInfoTriggerButton labelKey="m2-fvg-zone" label="FVG Displacement Model" className="label-tip-plain m2-h3-tip" /></h3>
             </div>
-            <span className={`m2-status-pill ${ctx.fvg.eligible ? "ok" : "neutral"}`}>{ctx.fvg.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"}</span>
+            <LabelInfoTriggerButton labelKey="m2-fvg-zone" label={ctx.fvg.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"} context={ctx.fvg.summary} className={`m2-status-pill label-tip-chip ${ctx.fvg.eligible ? "ok" : "neutral"}`} />
           </div>
           <p className="m2-branch-summary">{ctx.fvg.summary}</p>
           {!ctx.fvg.eligible ? (
@@ -670,11 +701,15 @@ export default function Module2Panel({
 
           {fvg ? (
             <div className="m2-fvg-info">
+              <div className="m2-tap-links-row">
+                <LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Selected FVG zone" className="m2-tap-link-btn" />
+                {fvg.preMidnightWickTapped ? <LabelInfoTriggerButton labelKey="m2-premidnight" label="Pre-midnight touch flag" context={`Pre-midnight extreme ${money(fvg.preMidnightExtreme)}${fvg.preMidnightPiercedFar ? " (pierced far edge)" : ""}`} className="m2-tap-link-btn is-warn" /> : null}
+              </div>
               <div className="m2-kv-strip m2-kv-compact">
-                <div><span>Zone ({fvg.timeframe})</span><strong>{money(fvg.lo)} – {money(fvg.hi)}</strong></div>
-                <div><span>CE (mid)</span><strong>{money(fvg.mid)}</strong></div>
-                <div><span>Width</span><strong>${money(fvg.width)}</strong></div>
-                <div><span>Confirmed at</span><strong>{formatClockNy(fvg.confirmTime)} NY ({fmtUtc(fvg.confirmTime)})</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-fvg-zone" label={`Zone (${fvg.timeframe})`} context={`FVG zone lo–hi: ${money(fvg.lo)} – ${money(fvg.hi)} on ${fvg.timeframe}`} className="label-tip-plain" /></span><strong>{money(fvg.lo)} – {money(fvg.hi)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-ce" label="CE (mid)" context={`CE midpoint: ${money(fvg.mid)}`} className="label-tip-plain" /></span><strong>{money(fvg.mid)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Width" context={`Zone width (hi − lo): $${money(fvg.width)}`} className="label-tip-plain" /></span><strong>${money(fvg.width)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Confirmed at" context={`3rd candle closed (confirmed time): ${formatClockNy(fvg.confirmTime)} NY`} className="label-tip-plain" /></span><strong>{formatClockNy(fvg.confirmTime)} NY ({fmtUtc(fvg.confirmTime)})</strong></div>
               </div>
               {fvg.preMidnightWickTapped ? (
                 <div className="m2-alert m2-alert-warn m2-badge-prewarn">
@@ -687,6 +722,13 @@ export default function Module2Panel({
             </div>
           ) : null}
 
+          <details className="m2-fold m2-knobs-fold">
+            <summary>FVG timeframe, entry mode &amp; pool filters</summary>
+            <div className="m2-tap-links-row">
+              <LabelInfoTriggerButton labelKey="m2-fvg-entry" label="Entry mode: MSS vs Limit CE" context={`Selected FVG entry mode: ${opts.fvgEntry === "mss" ? "Judas touch + 5m MSS" : "Limit at CE (50%)"}`} className="m2-tap-link-btn" />
+              <LabelInfoTriggerButton labelKey="m2-fvg-pools" label="Sweep pool rules" context={`Selected pool groups: ${opts.fvgPools.join(", ") || "none"} · Either side allowed: ${opts.fvgAnyPoolSide ? "yes" : "no (counter-bias only)"}`} className="m2-tap-link-btn" />
+              <LabelInfoTriggerButton labelKey="m2-premidnight" label="Pre-midnight filter" context={`Skip wick-tapped FVGs pre-midnight: ${opts.skipPreMidnightFvgTouch ? "ON (filtered out)" : "OFF (warning flag only)"}`} className="m2-tap-link-btn" />
+            </div>
           <div className="m2-mini-controls">
             <div className="m2-row-2">
               <label className="m2-control-inline">
@@ -730,6 +772,7 @@ export default function Module2Panel({
               </p>
             )}
           </div>
+          </details>
           <BranchOutcome branch={fvgBranch} dayTrade={trade} accent="pink" simAsOf={simAsOf} />
         </div>
       </div>
@@ -739,6 +782,12 @@ export default function Module2Panel({
         <div className="m2-card-head-row">
           <h3>Stop Loss (Ch 11 / proxy), Targets &amp; Partial Model</h3>
           <span className="m2-tag-neutral">FVG SL clause cut off mid-sentence in PDF</span>
+        </div>
+        <div className="m2-tap-links-row">
+          <LabelInfoTriggerButton labelKey="m2-sl" label="How SL works" context={`FVG SL anchor: ${opts.slAnchor} · Buffer: ${opts.stopBufferAtr}× ATR5`} className="m2-tap-link-btn" />
+          <LabelInfoTriggerButton labelKey="m2-targets" label="Targets & XAU pip scale" context={`Target mode: ${opts.targetMode}`} className="m2-tap-link-btn" />
+          <LabelInfoTriggerButton labelKey="m2-lunch" label="Lunch flat rule" context={`Flat by ${p2(opts.exitHour)}:00 NY (${formatClockBorama(ctx.exitTime)} Borama)`} className="m2-tap-link-btn" />
+          <LabelInfoTriggerButton labelKey="m2-cost" label="Cost assumption" context={`Round-trip cost assumption: $${money(opts.costPerOz)}/oz`} className="m2-tap-link-btn" />
         </div>
         <div className="m2-risk-controls">
           <label className="m2-control-inline">
@@ -833,6 +882,10 @@ export default function Module2Panel({
 
         {/* Day's trade card */}
         <div className="m2-day-trade">
+          <div className="m2-tap-links-row">
+            <LabelInfoTriggerButton labelKey="m2-day-trade" label="Day's trade & max 1/day rule" context={`Day ${effectiveDayKey} · branches: ${opts.models}`} className="m2-tap-link-btn" />
+            <LabelInfoTriggerButton labelKey="m2-targets" label="Current exit plan" context={`Exit plan: ${trade ? trade.targetLabel : "Set at entry using Target mode: " + opts.targetMode}`} className="m2-tap-link-btn" />
+          </div>
           <div className="m2-day-trade-head">
             <div>
               <span className="m2-branch-kicker">Selected day {effectiveDayKey} · max 1 entered trade / day</span>
@@ -845,14 +898,14 @@ export default function Module2Panel({
           {trade ? (
             <div className="m2-trade-body">
               <div className="m2-trade-grid">
-                <div><span>Branch / side</span><strong>{trade.branchLabel} · {trade.direction === "bullish" ? "LONG" : "SHORT"}</strong></div>
-                <div><span>Entry style</span><strong>{trade.entryStyle}</strong></div>
-                <div><span>Entry price</span><strong>{money(trade.entryPrice)}</strong></div>
-                <div><span>Initial SL</span><strong>{money(trade.stopPrice)}</strong></div>
-                <div><span>Risk ($/oz)</span><strong>${money(trade.riskUsd)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-day-trade" label="Branch / side" context={`Trade branch: ${trade.branchLabel} · direction ${trade.direction}`} className="label-tip-plain" /></span><strong>{trade.branchLabel} · {trade.direction === "bullish" ? "LONG" : "SHORT"}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-entry" label="Entry style" context={trade.entryStyle} className="label-tip-plain" /></span><strong>{trade.entryStyle}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-entry" label="Entry price" context={`Entry price: ${money(trade.entryPrice)}`} className="label-tip-plain" /></span><strong>{money(trade.entryPrice)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="Initial SL" context={`Initial SL: ${money(trade.stopPrice)}`} className="label-tip-plain" /></span><strong>{money(trade.stopPrice)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="Risk ($/oz)" context={`Initial risk per oz: $${money(trade.riskUsd)}`} className="label-tip-plain" /></span><strong>${money(trade.riskUsd)}</strong></div>
                 <div><span>Entry bar (NY)</span><strong>{formatClockNy(trade.entryTime)}–{formatClockNy(trade.entryTime + 300)}</strong></div>
-                <div><span>5m ATR at signal</span><strong>${money(trade.atr5)}</strong></div>
-                <div><span>Judas extreme</span><strong>{money(trade.judasExtreme)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="5m ATR at signal" context={`5m ATR(14) at signal bar: $${money(trade.atr5)}`} className="label-tip-plain" /></span><strong>${money(trade.atr5)}</strong></div>
+                <div><span><LabelInfoTriggerButton labelKey="m2-judas" label="Judas extreme" context={`Judas extreme price: ${money(trade.judasExtreme)}`} className="label-tip-plain" /></span><strong>{money(trade.judasExtreme)}</strong></div>
               </div>
               <p className="m2-plan-line"><strong>Exit plan:</strong> {trade.targetLabel}</p>
               {trade.legs.length ? (
@@ -877,19 +930,19 @@ export default function Module2Panel({
               ) : <p className="m2-note-line">In position — no partials, SL or lunch exit triggered on closed 5m bars yet.</p>}
               <div className="m2-trade-metrics">
                 <div>
-                  <span>{trade.status === "open" ? "Mark (last closed 5m)" : "Avg exit price"}</span>
+                  <span><LabelInfoTriggerButton labelKey="m2-net-r" label={trade.status === "open" ? "Mark (last closed 5m)" : "Avg exit price"} context={trade.status === "open" ? "Last closed 5m candle price used to mark open position" : "Weighted average of partial exit prices"} className="label-tip-plain" /></span>
                   <strong>{money(trade.status === "open" ? trade.markPrice : trade.exitPrice)}</strong>
                 </div>
                 <div>
-                  <span>Status / Remaining</span>
+                  <span><LabelInfoTriggerButton labelKey="m2-net-r" label="Status / Remaining" context={trade.status === "open" ? `OPEN (${Math.round(trade.remainingFraction * 100)}% left)` : `CLOSED (${trade.exitReason})`} className="label-tip-plain" /></span>
                   <strong>{trade.status === "open" ? `OPEN (${Math.round(trade.remainingFraction * 100)}% left)` : `CLOSED (${trade.exitReason})`}</strong>
                 </div>
                 <div>
-                  <span>{trade.status === "open" ? "Open mark net R (incl. booked)" : "Net R (after cost)"}</span>
+                  <span><LabelInfoTriggerButton labelKey="m2-net-r" label={trade.status === "open" ? "Open mark net R (incl. booked)" : "Net R (after cost)"} context={`Current Net R: ${tradeNetR(trade).toFixed(2)}R after $${money(trade.costPerOz)}/oz cost`} className="label-tip-plain" /></span>
                   <strong className={tradeNetR(trade) >= 0 ? "m2-ok" : "m2-bad"}>{tradeNetR(trade).toFixed(2)}R</strong>
                 </div>
                 <div>
-                  <span>Cost model</span>
+                  <span><LabelInfoTriggerButton labelKey="m2-cost" label="Cost model" context={`Cost subtracted once per round trip: $${money(trade.costPerOz)}/oz`} className="label-tip-plain" /></span>
                   <strong>−${money(trade.costPerOz)}/oz once</strong>
                 </div>
               </div>
@@ -928,6 +981,7 @@ export default function Module2Panel({
               hidePriceLine={Boolean(trade)}
               lastValueVisible={!trade}
               preserveEdgeSpace
+              labelGuide={M2_CHART_LABEL_GUIDE}
             />
           ) : (
             <div className="m2-empty-chart">No closed 5m bars in this trading day window yet.</div>
@@ -939,7 +993,8 @@ export default function Module2Panel({
       </div>
 
       {/* Backtest */}
-      <div className="m2-card m2-bt-card">
+      <details className="m2-card m2-bt-card m2-fold m2-bt-fold" open>
+        <summary>5m Backtest on loaded history &amp; small-sample study notes</summary>
         <div className="m2-card-head-row">
           <div>
             <h3>Run this exact engine on loaded 5m history</h3>
@@ -959,14 +1014,14 @@ export default function Module2Panel({
         {bt ? (
           <div className="m2-bt-results">
             <div className="m2-bt-stats">
-              <div><span>Days tested</span><strong>{bt.daysTested}</strong></div>
-              <div><span>Trades taken</span><strong>{bt.tradesTaken} <small>(FVG {bt.fvgTrades} / ST {bt.stTrades})</small></strong></div>
-              <div><span>Days no trade</span><strong>{bt.daysNoTrade}</strong></div>
-              <div><span>Win rate (net &gt; 0)</span><strong>{money(bt.winRate, 1)}%</strong></div>
-              <div><span>Mean net R / trade</span><strong className={bt.avgNetR >= 0 ? "m2-ok" : "m2-bad"}>{bt.avgNetR.toFixed(3)}R</strong></div>
-              <div><span>Sum net R</span><strong>{bt.sumNetR.toFixed(2)}R</strong></div>
-              <div><span>Max drawdown</span><strong>{money(bt.maxDrawdownR)}R</strong></div>
-              <div><span>Median SL ($/oz)</span><strong>{bt.medianStopUsd != null ? `$${money(bt.medianStopUsd)}` : "—"}</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-backtest" label="Days tested" context={`Window: ${bt.firstDay ?? "—"} to ${bt.lastDay ?? "—"} (${bt.daysTested} NY weekdays)`} className="label-tip-plain" /></span><strong>{bt.daysTested}</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-day-trade" label="Trades taken" context={`${bt.tradesTaken} trades: FVG ${bt.fvgTrades} / Stophunt ${bt.stTrades}`} className="label-tip-plain" /></span><strong>{bt.tradesTaken} <small>(FVG {bt.fvgTrades} / ST {bt.stTrades})</small></strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-backtest" label="Days no trade" context={`${bt.daysNoTrade} days had no entry`} className="label-tip-plain" /></span><strong>{bt.daysNoTrade}</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-backtest" label="Win rate (net > 0)" context={`${money(bt.winRate, 1)}% of trades ended with net > 0 after cost`} className="label-tip-plain" /></span><strong>{money(bt.winRate, 1)}%</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-net-r" label="Mean net R / trade" context={`Average net R per trade: ${bt.avgNetR.toFixed(3)}R`} className="label-tip-plain" /></span><strong className={bt.avgNetR >= 0 ? "m2-ok" : "m2-bad"}>{bt.avgNetR.toFixed(3)}R</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-net-r" label="Sum net R" context={`Total sum of net R: ${bt.sumNetR.toFixed(2)}R`} className="label-tip-plain" /></span><strong>{bt.sumNetR.toFixed(2)}R</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-backtest" label="Max drawdown" context={`Max drawdown in R: ${money(bt.maxDrawdownR)}R`} className="label-tip-plain" /></span><strong>{money(bt.maxDrawdownR)}R</strong></div>
+              <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="Median SL ($/oz)" context={`Median stop distance: ${bt.medianStopUsd != null ? `$${money(bt.medianStopUsd)}` : "—"} per oz`} className="label-tip-plain" /></span><strong>{bt.medianStopUsd != null ? `$${money(bt.medianStopUsd)}` : "—"}</strong></div>
             </div>
             <p className="m2-note-line">
               Window: {bt.firstDay ?? "—"} → {bt.lastDay ?? "—"} (last complete trading days). TP mode: <code>{bt.tpModeLabel}</code>. {bt.universeNote}
@@ -983,7 +1038,7 @@ export default function Module2Panel({
         <div className="m2-alert m2-alert-info m2-bt-honesty">
           <strong>Small-sample caveat:</strong> live loaded 5m history from Twelve Data covers roughly 2–4 recent trading weeks, which is far too few sessions for statistical confidence. For context, the earlier 16-month MT5 5m study (<code>N=346</code> Mon–Fri, 2025-01-09 → 2026-05-15) had <strong>0 out of 90</strong> PO3 combos with <code>N≥10</code> showing a 95% confidence interval above zero at <code>$0.30/oz</code> round-trip cost (at <code>$0</code> cost only <code>1/90</code> had CI lower bound &gt; 0). Dec 21 numbers quoted in notes (<code>ARH 3687.86</code>, pre-midnight <code>3670.13</code>) came from Twelve Data <strong>1H</strong> bars, while this panel runs on live <strong>5m spot</strong> bars whose 5m highs/lows can differ slightly.
         </div>
-      </div>
+      </details>
 
       {/* Verbatim vs proxy & honesty notes */}
       <details className="m2-card m2-honesty" open>

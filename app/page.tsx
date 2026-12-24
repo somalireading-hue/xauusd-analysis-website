@@ -24,6 +24,9 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
+import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
+import GoldExtraQuotes from "@/app/components/GoldExtraQuotes"
+import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 import LivePowerOf3Panel from "@/app/components/LivePowerOf3Panel"
 import { CurrentQuoteProvider } from "@/app/components/CurrentQuotes"
 import { LiveCandleProvider } from "@/app/components/LiveCandles"
@@ -33,6 +36,7 @@ import RefreshButton from "@/app/components/RefreshButton"
 import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
 import { getLiveCandleHistory } from "@/lib/liveCandles"
 import { getCurrentQuotes } from "@/lib/quotes"
+import { getMarketExtras } from "@/lib/marketExtras"
 import { feedLabel } from "@/lib/feed"
 import { buildSignalMarkers } from "@/lib/signalMarkers"
 import { summarize, rsiOfLast } from "@/lib/summary"
@@ -42,6 +46,7 @@ import { isConfigured } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
 import Module2Panel from "@/app/components/Module2Panel"
 import { LabelGlossaryProvider } from "@/app/components/LabelInfoPopup"
+import DeskShell, { type DeskChartSubId, type DeskTabId } from "@/app/components/DeskShell"
 import { SPOT_PANE_LABEL_GUIDES } from "@/lib/chartLabelGlossary"
 import { getModule2SpotHistory } from "@/lib/module2Server"
 import { defaultModule2DayKey, listModule2Days, parseModule2Params } from "@/lib/module2"
@@ -423,7 +428,7 @@ export default async function Page({
   // PO3 always uses 1H candles so its entry hour is exact. The original four
   // panels keep their selected 1H/4H timeframe. Module 2 has its own 5m spot feed
   // (read-only, non-fatal) and never touches the 1h/4h endpoints.
-  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed] = await Promise.all([
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed, marketExtras] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
@@ -438,6 +443,7 @@ export default async function Page({
       dataQuality: null,
       error: "Module 2 5m spot feed is temporarily unavailable",
     })),
+    getMarketExtras(),
   ])
   const m2AsOfClock = m2Feed.asOf ?? (m2Feed.bars.length ? m2Feed.bars[m2Feed.bars.length - 1].time + 300 : null)
   const m2Days = listModule2Days(m2Feed.bars, m2Settings.options.exitHour, m2AsOfClock ?? undefined)
@@ -489,230 +495,258 @@ export default async function Page({
 
   const sweptCount = data.liquidity.filter((l) => l.swept).length
 
+  const initialTab: DeskTabId =
+    params.tab === "po3" || params.tab === "power-of-3"
+      ? "po3"
+      : params.tab === "m2" || params.tab === "module-2"
+        ? "m2"
+        : params.tab === "lab" || params.tab === "strategy-lab"
+          ? "lab"
+          : "charts"
+
+  const initialSub: DeskChartSubId =
+    params.pane === "liquidity" || params.pane === "waves" || params.pane === "signals"
+      ? params.pane
+      : "hms"
+
+  // Keep every current search param (po3*, m2*, tab, pane) when switching 1H/4H.
+  const intervalHref = (nextInterval: string) => {
+    const sp = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      if (typeof value === "string" && value !== "") sp.set(key, value)
+    }
+    sp.set("interval", nextInterval)
+    return `/?${sp.toString()}`
+  }
+
   return (
     <CurrentQuoteProvider initialData={currentQuotes}>
       <LiveCandleProvider initialData={{ "1h": live1h, "4h": live4h }}>
-      <div className="ops-shell">
-      <header className="ops-header">
-        <div className="brand">
-          <span className="brand-mark" />
-          <div>
-            <h1>XAU/USD SMC <span>Terminal</span></h1>
-            <p>Smart Money Concepts · Institutional</p>
-          </div>
-        </div>
-        <div className="header-cluster">
-          <div className="price-cluster">
-            <LivePrices initialData={currentQuotes} />
-          </div>
-          <div className="header-controls">
-            <FeedBadge data={data} />
-            <FuturesFeedBadge data={strategyData} />
-            <ScanMeta data={data} />
-            <nav className="interval-toggle" aria-label="Timeframe">
-              <a href={`/?interval=1h&${po3Query}`} className={interval === "1h" ? "active" : ""}>1H</a>
-              <a href={`/?interval=4h&${po3Query}`} className={interval === "4h" ? "active" : ""}>4H</a>
-            </nav>
-            <RefreshButton interval={interval} adminConfigured={strategyAdminConfigured} />
-          </div>
-        </div>
-      </header>
-
-      {!isConfigured() ? (
-        <div className="setup-banner" role="alert">
-          <h2>Supabase is not configured</h2>
-          <p>
-            Dashboard needs <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>{" "}
-            (anon, read-only). See <strong>README → Environment</strong>, then redeploy.
-          </p>
-        </div>
-      ) : null}
-
-      <StatusBar data={data} />
-      <div className="official-cache-note" role="status">
-        <strong>OFFICIAL SCAN / SIGNAL ROWS · CACHED SUPABASE CLOSED-CANDLE SNAPSHOT</strong>
-        <span>Charts and PO3 may use fresher validated Twelve Data spot history. Cached BOS/CHoCH, microstructure, and signal rows are historical records, not live provider signals.</span>
-      </div>
-
-      <RiskMap plan={riskPlan} />
-
-      <LivePowerOf3Panel
-        fallbackResult={po3Result}
-        options={po3Settings.options}
-        selectedInterval={interval}
-        settingsError={po3Settings.error}
-      />
-
-      <Module2Panel
-        initialBars={m2Feed.bars}
-        initialAsOf={m2Feed.asOf}
-        initialFetchedAt={m2Feed.fetchedAt}
-        initialDataQuality={m2Feed.dataQuality}
-        initialError={m2Feed.error}
-        initialOptions={m2Settings.options}
-        initialDayKey={m2InitialDay}
-      />
-
-      {data.error || po3Data.error ? (
-        <div className="error-banner" role="alert">
-          Dashboard data issue: <code>{data.error ?? po3Data.error}</code> — showing partial data.
-        </div>
-      ) : null}
-
-      <LabelGlossaryProvider>
-      <main className="pane-grid">
-        {/* ---------------- PANE 1 — HMS ---------------- */}
-        <section className="pane pane-hms" id="hms">
-          <div className="pane-head">
-            <span className="pane-tag">01</span>
-            <h2 className="pane-title">Holographic Microstructure</h2>
-            <span className="pane-hint">OB · FVG · STRUCTURE</span>
-          </div>
-          <div className="pane-body">
-            <div className="pane-chart">
-              <CandleChart
-                title="HMS — Holographic Microstructure"
-                data={chartData}
-                liveCandleInterval={interval}
-                cachedOverlays
-                overlaySourceLabel={scanOverlayLabel}
-                markers={hmsMarkersData}
-                lines={hmsLinesData}
-                zones={hmsZonesData}
-                trendLines={hmsTrendLinesData}
-                theme={HMS_THEME}
-                height={300}
-                labelGuide={SPOT_PANE_LABEL_GUIDES.hms}
-              />
-            </div>
-            <aside className="pane-side">
-              <MicrostructurePanel summary={summary} rsi={rsi} />
-            </aside>
-          </div>
-          <div className="pane-foot">Order blocks · FVGs · structure lines · swing markers (×)</div>
-        </section>
-
-        {/* ---------------- PANE 2 — Liquidity ---------------- */}
-        <section className="pane pane-liq" id="liquidity">
-          <div className="pane-head">
-            <span className="pane-tag">02</span>
-            <h2 className="pane-title">Liquidity Contour Map</h2>
-            <span className="pane-hint">PDH/PDL · EQH/EQL</span>
-          </div>
-          <div className="pane-body">
-            <div className="pane-chart">
-              <CandleChart
-                title="Liq Contour Map"
-                data={chartData}
-                liveCandleInterval={interval}
-                cachedOverlays
-                overlaySourceLabel={scanOverlayLabel}
-                markers={liqMarkersData}
-                lines={liqLinesData}
-                contours={liqContoursData}
-                theme={LIQ_THEME}
-                height={300}
-                labelGuide={SPOT_PANE_LABEL_GUIDES.liquidity}
-              />
-            </div>
-            <aside className="pane-side">
-              <ContourStats data={data} />
-              <ContourLegend sweptCount={sweptCount} />
-            </aside>
-          </div>
-          <div className="pane-foot">Glowing density bands · swept markers · previous-day levels</div>
-        </section>
-
-        {/* ---------------- PANE 3 — Waves ---------------- */}
-        <section className="pane pane-waves" id="waves">
-          <div className="pane-head">
-            <span className="pane-tag">03</span>
-            <h2 className="pane-title">Market Waves Pro</h2>
-            <span className="pane-hint">EMA20 / EMA50 ribbon</span>
-          </div>
-          <div className="pane-body">
-            <div className="pane-chart">
-              <CandleChart
-                title="Market Waves Pro"
-                data={chartData}
-                liveCandleInterval={interval}
-                cachedOverlays
-                overlaySourceLabel={scanOverlayLabel}
-                markers={waveMarkersData}
-                emas={waveEmasData}
-                ribbon={waveRibbon}
-                theme={WAVES_THEME}
-                height={300}
-                labelGuide={SPOT_PANE_LABEL_GUIDES.waves}
-              />
-            </div>
-            <aside className="pane-side">
-              <MtfTrend data={data} />
-            </aside>
-          </div>
-          <div className="pane-foot">Dual-EMA ribbon · reversal markers · MTF trend alignment</div>
-        </section>
-
-        {/* ---------------- PANE 4 — Signal Engine ---------------- */}
-        <section className="pane pane-signals" id="signals">
-          <div className="pane-head">
-            <span className="pane-tag">04</span>
-            <h2 className="pane-title">Signal Engine // 3-Way Confluence</h2>
-            <ConfluenceLights data={data} />
-          </div>
-          <div className="pane-body">
-            <div className="pane-chart">
-              <CandleChart
-                title="Signal Engine — Confluence"
-                data={chartData}
-                liveCandleInterval={interval}
-                cachedOverlays
-                overlaySourceLabel={scanOverlayLabel}
-                markers={signalsMarkersData}
-                emas={signalsEmasData}
-                theme={SIGNALS_THEME}
-                height={220}
-                hidePriceLine
-                rightOffsetPixels={48}
-                labelGuide={SPOT_PANE_LABEL_GUIDES.signals}
-              />
-            </div>
-            <aside className="pane-side">
-              <ConfluenceTable data={data} />
-            </aside>
-          </div>
-          <div className="signal-feed-wrap">
-            <SignalLog
-              signals={data.signals}
-              scannedAt={data.scan?.finished_at ?? data.scan?.created_at}
+        <LabelGlossaryProvider>
+          <div className="ops-shell">
+            <DeskShell
               interval={interval}
+              initialTab={initialTab}
+              initialSub={initialSub}
+              intervalHrefs={{ "1h": intervalHref("1h"), "4h": intervalHref("4h") }}
+              refreshSlot={<RefreshButton interval={interval} adminConfigured={strategyAdminConfigured} />}
+              feedBadgesSlot={
+                <>
+                  <FeedBadge data={data} />
+                  <FuturesFeedBadge data={strategyData} />
+                  <LabelInfoTriggerButton
+                    labelKey="fut-price-gap"
+                    label="Why prices differ?"
+                    className="gf-quick-chip"
+                  />
+                  <ScanMeta data={data} />
+                </>
+              }
+              livePricesSlot={
+                <>
+                  <LivePrices initialData={currentQuotes} />
+                  <GoldExtraQuotes initialData={marketExtras} />
+                  <GoldFuturesExplainer variant="sources" />
+                </>
+              }
+              statusDetailsSlot={
+                <>
+                  <StatusBar data={data} />
+                  <div className="official-cache-note" role="status">
+                    <strong>OFFICIAL SCAN / SIGNAL ROWS · CACHED SUPABASE CLOSED-CANDLE SNAPSHOT</strong>
+                    <span>Charts and PO3 may use fresher validated Twelve Data spot history. Cached BOS/CHoCH, microstructure, and signal rows are historical records, not live provider signals.</span>
+                  </div>
+                </>
+              }
+              setupBannerSlot={
+                !isConfigured() ? (
+                  <div className="setup-banner" role="alert">
+                    <h2>Supabase is not configured</h2>
+                    <p>
+                      Dashboard needs <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>{" "}
+                      (anon, read-only). See <strong>README → Environment</strong>, then redeploy.
+                    </p>
+                  </div>
+                ) : null
+              }
+              errorBannerSlot={
+                data.error || po3Data.error ? (
+                  <div className="error-banner" role="alert">
+                    Dashboard data issue: <code>{data.error ?? po3Data.error}</code> — showing partial data.
+                  </div>
+                ) : null
+              }
+              riskSlot={<RiskMap plan={riskPlan} />}
+              hmsPane={
+                <section className="pane pane-hms" id="hms">
+                  <div className="pane-head">
+                    <span className="pane-tag">01</span>
+                    <h2 className="pane-title">Holographic Microstructure</h2>
+                    <span className="pane-hint">OB · FVG · STRUCTURE</span>
+                  </div>
+                  <div className="pane-body">
+                    <div className="pane-chart">
+                      <CandleChart
+                        title="HMS — Holographic Microstructure"
+                        data={chartData}
+                        liveCandleInterval={interval}
+                        cachedOverlays
+                        overlaySourceLabel={scanOverlayLabel}
+                        markers={hmsMarkersData}
+                        lines={hmsLinesData}
+                        zones={hmsZonesData}
+                        trendLines={hmsTrendLinesData}
+                        theme={HMS_THEME}
+                        height={300}
+                        labelGuide={SPOT_PANE_LABEL_GUIDES.hms}
+                      />
+                    </div>
+                    <aside className="pane-side">
+                      <MicrostructurePanel summary={summary} rsi={rsi} />
+                    </aside>
+                  </div>
+                  <div className="pane-foot">Order blocks · FVGs · structure lines · swing markers (×)</div>
+                </section>
+              }
+              liqPane={
+                <section className="pane pane-liq" id="liquidity">
+                  <div className="pane-head">
+                    <span className="pane-tag">02</span>
+                    <h2 className="pane-title">Liquidity Contour Map</h2>
+                    <span className="pane-hint">PDH/PDL · EQH/EQL</span>
+                  </div>
+                  <div className="pane-body">
+                    <div className="pane-chart">
+                      <CandleChart
+                        title="Liq Contour Map"
+                        data={chartData}
+                        liveCandleInterval={interval}
+                        cachedOverlays
+                        overlaySourceLabel={scanOverlayLabel}
+                        markers={liqMarkersData}
+                        lines={liqLinesData}
+                        contours={liqContoursData}
+                        theme={LIQ_THEME}
+                        height={300}
+                        labelGuide={SPOT_PANE_LABEL_GUIDES.liquidity}
+                      />
+                    </div>
+                    <aside className="pane-side">
+                      <ContourStats data={data} />
+                      <ContourLegend sweptCount={sweptCount} />
+                    </aside>
+                  </div>
+                  <div className="pane-foot">Glowing density bands · swept markers · previous-day levels</div>
+                </section>
+              }
+              wavesPane={
+                <section className="pane pane-waves" id="waves">
+                  <div className="pane-head">
+                    <span className="pane-tag">03</span>
+                    <h2 className="pane-title">Market Waves Pro</h2>
+                    <span className="pane-hint">EMA20 / EMA50 ribbon</span>
+                  </div>
+                  <div className="pane-body">
+                    <div className="pane-chart">
+                      <CandleChart
+                        title="Market Waves Pro"
+                        data={chartData}
+                        liveCandleInterval={interval}
+                        cachedOverlays
+                        overlaySourceLabel={scanOverlayLabel}
+                        markers={waveMarkersData}
+                        emas={waveEmasData}
+                        ribbon={waveRibbon}
+                        theme={WAVES_THEME}
+                        height={300}
+                        labelGuide={SPOT_PANE_LABEL_GUIDES.waves}
+                      />
+                    </div>
+                    <aside className="pane-side">
+                      <MtfTrend data={data} />
+                    </aside>
+                  </div>
+                  <div className="pane-foot">Dual-EMA ribbon · reversal markers · MTF trend alignment</div>
+                </section>
+              }
+              signalsPane={
+                <section className="pane pane-signals" id="signals">
+                  <div className="pane-head">
+                    <span className="pane-tag">04</span>
+                    <h2 className="pane-title">Signal Engine // 3-Way Confluence</h2>
+                    <ConfluenceLights data={data} />
+                  </div>
+                  <div className="pane-body">
+                    <div className="pane-chart">
+                      <CandleChart
+                        title="Signal Engine — Confluence"
+                        data={chartData}
+                        liveCandleInterval={interval}
+                        cachedOverlays
+                        overlaySourceLabel={scanOverlayLabel}
+                        markers={signalsMarkersData}
+                        emas={signalsEmasData}
+                        theme={SIGNALS_THEME}
+                        height={220}
+                        hidePriceLine
+                        rightOffsetPixels={48}
+                        labelGuide={SPOT_PANE_LABEL_GUIDES.signals}
+                      />
+                    </div>
+                    <aside className="pane-side">
+                      <ConfluenceTable data={data} />
+                    </aside>
+                  </div>
+                  <div className="signal-feed-wrap">
+                    <SignalLog
+                      signals={data.signals}
+                      scannedAt={data.scan?.finished_at ?? data.scan?.created_at}
+                      interval={interval}
+                    />
+                  </div>
+                  <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
+                </section>
+              }
+              po3Slot={
+                <LivePowerOf3Panel
+                  fallbackResult={po3Result}
+                  options={po3Settings.options}
+                  selectedInterval={interval}
+                  settingsError={po3Settings.error}
+                  defaultExpanded
+                />
+              }
+              m2Slot={
+                <Module2Panel
+                  initialBars={m2Feed.bars}
+                  initialAsOf={m2Feed.asOf}
+                  initialFetchedAt={m2Feed.fetchedAt}
+                  initialDataQuality={m2Feed.dataQuality}
+                  initialError={m2Feed.error}
+                  initialOptions={m2Settings.options}
+                  initialDayKey={m2InitialDay}
+                  defaultExpanded
+                />
+              }
+              strategyLabSlot={
+                <StrategyLab
+                  interval={interval}
+                  backtests={strategyData.backtests}
+                  positions={strategyData.paperPositions}
+                  paperAccounts={strategyData.paperAccounts}
+                  configured={isConfigured()}
+                  adminConfigured={strategyAdminConfigured}
+                />
+              }
             />
+            <footer className="ops-footer">
+              <div className="footer-row">
+                <span>Spot {data.symbol} · official last scan {feedLabel(data.scan?.source)} · cached closed-candle records + validated Twelve Data display history · forming bars pending only · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
+                <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 uses fresh provider history when available</span>
+              </div>
+            </footer>
           </div>
-          <div className="pane-foot">Alert rule: SCAN + SWEEP + SIGNAL must agree — neon rows carry a 3/3 badge</div>
-        </section>
-      </main>
-      </LabelGlossaryProvider>
-
-      <StrategyLab
-        interval={interval}
-        backtests={strategyData.backtests}
-        positions={strategyData.paperPositions}
-        paperAccounts={strategyData.paperAccounts}
-        configured={isConfigured()}
-        adminConfigured={strategyAdminConfigured}
-      />
-
-      <footer className="ops-footer">
-        <div className="footer-cue" aria-hidden="true">
-          <span className="footer-cue-arrow">▲</span>
-          <span>CONTENT ABOVE</span>
-        </div>
-        <div className="footer-row">
-          <span>Spot {data.symbol} · official last scan {feedLabel(data.scan?.source)} · cached closed-candle records + validated Twelve Data display history · forming bars pending only · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
-          <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 uses fresh provider history when available</span>
-        </div>
-      </footer>
-      </div>
+        </LabelGlossaryProvider>
       </LiveCandleProvider>
     </CurrentQuoteProvider>
   )

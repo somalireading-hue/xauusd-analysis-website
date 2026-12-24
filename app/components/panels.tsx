@@ -4,7 +4,7 @@ import { currentStrategySetup, DEFAULT_STRATEGY_ID } from "@/lib/strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL, SPOT_FEED_LABEL } from "@/lib/market"
 import { feedLabel } from "@/lib/feed"
 import { LabelInfoTriggerButton } from "./LabelInfoPopup"
-import { CONFLUENCE_LIGHT_KEYS } from "@/lib/chartLabelGlossary"
+import { CONFLUENCE_LIGHT_KEYS, type LabelGuideKey } from "@/lib/chartLabelGlossary"
 
 /** Latest signal row carrying a confluence object — any of SCAN / SWEEP / SIGNAL
  *  (the scanner stores the same {scan, sweep, signal} triple on each row). */
@@ -251,14 +251,28 @@ export function ContourStats({ data }: { data: DashboardData }) {
   const latest = zones[0]
   const pct = zones.length ? Math.round((swept / zones.length) * 100) : 0
 
+  const rows: Array<{ label: string; value: string; key: LabelGuideKey; context: string }> = [
+    { label: "ZONES", value: String(zones.length), key: "liq-zones", context: `${zones.length} liquidity zones in the cached list` },
+    { label: "HIGH / LOW", value: `${highs} / ${lows}`, key: "liq-high-low", context: `${highs} high-side zones · ${lows} low-side zones` },
+    { label: "SWEPT", value: `${swept} (${pct}%)`, key: "liq-swept-count", context: `${swept} of ${zones.length} cached zones marked swept (${pct}%)` },
+    { label: "UNSWEPT", value: String(unswept), key: "liq-unswept", context: `${unswept} cached zones not marked swept at scan time` },
+    {
+      label: "NEWEST",
+      value: latest ? `${latest.direction.toUpperCase()} ${latest.level.toFixed(2)}` : "—",
+      key: "liq-newest",
+      context: latest ? `Newest row: ${latest.direction.toUpperCase()} at ${latest.level.toFixed(2)}` : "No liquidity zones in cache",
+    },
+  ]
   return (
     <div className="contour-stats">
       <div className="contour-title">LIQUIDITY CONTOUR MAP</div>
-      <div className="contour-row"><span>ZONES</span><span>{zones.length}</span></div>
-      <div className="contour-row"><span>HIGH / LOW</span><span>{highs} / {lows}</span></div>
-      <div className="contour-row"><span>SWEPT</span><span>{swept} ({pct}%)</span></div>
-      <div className="contour-row"><span>UNSWEPT</span><span>{unswept}</span></div>
-      <div className="contour-row"><span>NEWEST</span><span>{latest ? `${latest.direction.toUpperCase()} ${latest.level.toFixed(2)}` : "—"}</span></div>
+      {rows.map((r) => (
+        <div key={r.label} className="contour-row">
+          <LabelInfoTriggerButton labelKey={r.key} label={r.label} context={r.context} cachedSource className="label-tap-btn" />
+          <span>{r.value}</span>
+        </div>
+      ))}
+      <div className="stat-card-hint">Tap a label above for its meaning</div>
     </div>
   )
 }
@@ -266,15 +280,20 @@ export function ContourStats({ data }: { data: DashboardData }) {
 /** Vertical gradient legend — Liquidity Contour Map (right edge). */
 export function ContourLegend({ sweptCount }: { sweptCount: number }) {
   return (
-    <div className="contour-legend" aria-hidden="true">
-      <div className="contour-legend-bar" />
-      <div className="contour-legend-labels">
+    <div className="contour-legend" role="group" aria-label="Liquidity contour glow legend — tap tag to learn what it means">
+      <div className="contour-legend-bar" aria-hidden="true" />
+      <div className="contour-legend-labels" aria-hidden="true">
         <span>90%</span>
         <span>65%</span>
         <span>40%</span>
         <span>15%</span>
       </div>
-      <div className="contour-legend-tag">{sweptCount > 0 ? "SWEPT" : "ACTIVE"}</div>
+      <LabelInfoTriggerButton
+        labelKey="liq-scale"
+        label={sweptCount > 0 ? "SWEPT" : "ACTIVE"}
+        context={sweptCount > 0 ? `${sweptCount} swept zone(s) in cached list → tag shows SWEPT` : "No swept zones in cached list → tag shows ACTIVE"}
+        className="contour-legend-tag"
+      />
     </div>
   )
 }
@@ -297,14 +316,21 @@ export function MtfTrend({ data }: { data: DashboardData }) {
   return (
     <div className="mtf-trend">
       <div className="mtf-title">MTF TREND</div>
-      {rows.map((r) => (
+      {rows.map((r, idx) => (
         <div key={r.label} className="mtf-row">
-          <span className="mtf-label">{r.label}</span>
+          <LabelInfoTriggerButton
+            labelKey={idx === 0 ? "mtf-3m" : "mtf-wave"}
+            label={r.label}
+            context={`Row ${r.label} currently shows ${r.dir} — from ${data.interval.toUpperCase()} cached scan fields, not a separate ${r.label} timeframe scan`}
+            cachedSource
+            className="mtf-label label-tap-btn"
+          />
           <span className={`mtf-dir ${r.dir === "BULL" ? "bull" : r.dir === "BEAR" ? "bear" : "flat"}`}>
             {r.dir}
           </span>
         </div>
       ))}
+      <div className="mtf-honest-note">Not separate 3M/1M/1H charts — derived from this {data.interval.toUpperCase()} scan</div>
     </div>
   )
 }
@@ -327,13 +353,28 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
   const tradeDirection = tradeSetup?.direction?.toUpperCase()
   const signal = tradeSetup?.valid && tradeDirection ? `VALID · ${tradeDirection}` : data.symbol === "GC=F" ? `NO TRADE · ${score}/3` : `SPOT · ${score}/3`
 
-  const rows = [
-    { label: "EMA ALIGN", value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −" },
-    { label: "PRICE RSI", value: rsi.toFixed(1) },
-    { label: "MOMENTUM", value: String(engaged).toUpperCase() },
-    { label: "STRUCTURE", value: String(structure).replace(/^./, (c) => c.toUpperCase()) },
-    { label: "CONFLUENCE", value: score === 3 ? (tradeSetup?.valid ? "3/3 · AGREE" : "3/3 · PRESENT") : `${score}/3` },
-    { label: "TRADE PLAN", value: signal },
+  const rows: Array<{ label: string; value: string; key: LabelGuideKey; context: string }> = [
+    {
+      label: "EMA ALIGN",
+      value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −",
+      key: "cf-ema-align",
+      context: `Cached EMA20 − EMA50 spread = ${emaAlign >= 0 ? "+" : ""}${emaAlign.toFixed(2)} → ${emaAlign >= 0 ? "SPREAD +" : "SPREAD −"}`,
+    },
+    { label: "PRICE RSI", value: rsi.toFixed(1), key: "rsi-14", context: `RSI(14) on cached closed candles: ${rsi.toFixed(1)}` },
+    { label: "MOMENTUM", value: String(engaged).toUpperCase(), key: "cf-momentum", context: `Saved scan momentum state: ${String(engaged).toUpperCase()}` },
+    {
+      label: "STRUCTURE",
+      value: String(structure).replace(/^./, (c) => c.toUpperCase()),
+      key: "cf-structure",
+      context: `Newest cached bos row direction: ${String(structure)}`,
+    },
+    {
+      label: "CONFLUENCE",
+      value: score === 3 ? (tradeSetup?.valid ? "3/3 · AGREE" : "3/3 · PRESENT") : `${score}/3`,
+      key: "cf-score",
+      context: `Score ${score}/3 — [STRUCT] ${lights.scan ? "on" : "off"}, [LIQ] ${lights.sweep ? "on" : "off"}, [WAVES] ${lights.signal ? "on" : "off"}`,
+    },
+    { label: "TRADE PLAN", value: signal, key: "cf-trade-plan", context: `Currently displayed: ${signal} (symbol ${data.symbol})` },
   ]
 
   return (
@@ -341,34 +382,70 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
       <div className="confluence-title">CONFLUENCE</div>
       {rows.map((r) => (
         <div key={r.label} className="confluence-row">
-          <span className="confluence-label">{r.label}</span>
+          <LabelInfoTriggerButton labelKey={r.key} label={r.label} context={r.context} cachedSource className="confluence-label label-tap-btn" />
           <span className="confluence-value">{r.value}</span>
         </div>
       ))}
+      <div className="stat-card-hint">Tap a label to see what your numbers mean</div>
     </div>
   )
 }
 
 /** Violet MICROSTRUCTURE side panel — Holographic Microstructure (right-center overlay). */
 export function MicrostructurePanel({ summary, rsi }: { summary: { flow: string; struct: string; wave: string; liquid: string; divergent: string }; rsi: number }) {
-  const rows = [
-    { label: "ANCHOR FLOW", value: summary.flow, cls: summary.flow === "BULLISH" ? "bull" : summary.flow === "BEARISH" ? "bear" : "flat" },
-    { label: "STRUCTURE", value: summary.struct, cls: summary.struct === "TREND UP" ? "bull" : summary.struct === "TREND DOWN" ? "bear" : "flat" },
-    { label: "WAVE", value: summary.wave, cls: summary.wave === "BULL" ? "bull" : summary.wave === "BEAR" ? "bear" : "flat" },
-    { label: "LIQUIDITY", value: summary.liquid, cls: summary.liquid === "HIGH" ? "bull" : summary.liquid === "SWEPT" ? "sweep" : "flat" },
-    { label: "DIVERGENT", value: summary.divergent, cls: summary.divergent === "BULL DIV" ? "bull" : summary.divergent === "BEAR DIV" ? "bear" : "flat" },
+  const rows: Array<{ label: string; value: string; cls: string; key: LabelGuideKey; context: string }> = [
+    {
+      label: "ANCHOR FLOW",
+      value: summary.flow,
+      cls: summary.flow === "BULLISH" ? "bull" : summary.flow === "BEARISH" ? "bear" : "flat",
+      key: "ms-anchor-flow",
+      context: `Current Anchor Flow: ${summary.flow} (10-bar net price move vs average candle body)`,
+    },
+    {
+      label: "STRUCTURE",
+      value: summary.struct,
+      cls: summary.struct === "TREND UP" ? "bull" : summary.struct === "TREND DOWN" ? "bear" : "flat",
+      key: "ms-struct",
+      context: `Current structure summary: ${summary.struct}`,
+    },
+    {
+      label: "WAVE",
+      value: summary.wave,
+      cls: summary.wave === "BULL" ? "bull" : summary.wave === "BEAR" ? "bear" : "flat",
+      key: "ms-wave",
+      context: `Current wave summary: ${summary.wave}`,
+    },
+    {
+      label: "LIQUIDITY",
+      value: summary.liquid,
+      cls: summary.liquid === "HIGH" ? "bull" : summary.liquid === "SWEPT" ? "sweep" : "flat",
+      key: "ms-liquid",
+      context: `Current liquidity summary: ${summary.liquid}`,
+    },
+    {
+      label: "DIVERGENT",
+      value: summary.divergent,
+      cls: summary.divergent === "BULL DIV" ? "bull" : summary.divergent === "BEAR DIV" ? "bear" : "flat",
+      key: "ms-divergent",
+      context: `Current divergence summary: ${summary.divergent}`,
+    },
   ]
   return (
     <div className="micro-panel">
       <div className="micro-title">MICROSTRUCTURE</div>
       {rows.map((r) => (
         <div key={r.label} className="micro-row">
-          <span className="micro-arrow">▶</span>
-          <span className="micro-label">{r.label}</span>
+          <span className="micro-arrow" aria-hidden="true">▶</span>
+          <LabelInfoTriggerButton labelKey={r.key} label={r.label} context={r.context} cachedSource className="micro-label label-tap-btn" />
           <span className={`micro-value ${r.cls}`}>{r.value}</span>
         </div>
       ))}
-      <div className="micro-rsi">RSI <strong style={{ color: rsi >= 70 ? "#ff5f8a" : rsi <= 30 ? "#2dd4bf" : "#f5c542" }}>{rsi.toFixed(1)}</strong></div>
+      <div className="micro-rsi">
+        <LabelInfoTriggerButton labelKey="rsi-14" label="RSI" context={`RSI(14) on cached closed candles: ${rsi.toFixed(1)}`} cachedSource className="label-tap-btn micro-rsi-btn" />
+        {" "}
+        <strong style={{ color: rsi >= 70 ? "#ff5f8a" : rsi <= 30 ? "#2dd4bf" : "#f5c542" }}>{rsi.toFixed(1)}</strong>
+      </div>
+      <div className="stat-card-hint">Tap a label to see how it is calculated</div>
     </div>
   )
 }
@@ -390,24 +467,24 @@ export function RiskMap({ plan }: { plan: RiskPlan | null }) {
     return (
       <section className="risk-strip" role="region" aria-label="ATR volatility reference, independent of PO3">
         <div className="risk-strip-head">
-          <span className="risk-kicker">ATR(14) volatility · not a trade signal</span>
+          <LabelInfoTriggerButton labelKey="risk-atr" label="ATR(14) volatility · not a trade signal" className="risk-kicker label-tap-btn" context={`ATR(14) = ${fmt(plan.atr)} (${fmt(plan.atrPct)}% of price)`} />
           <span className="risk-atr">{fmt(plan.atr)}</span>
           <span className="risk-atr-pct">{fmt(plan.atrPct)}% of price</span>
           <span className="risk-bias neutral">INDEPENDENT OF PO3</span>
         </div>
         <div className="risk-cells">
           <div className="risk-cell">
-            <span className="risk-label">Reference price</span>
+            <LabelInfoTriggerButton labelKey="risk-ref" label="Reference price" className="risk-label label-tap-btn" context={`Last closed price: ${fmt(plan.entry)}`} />
             <span className="risk-value">{fmt(plan.entry)}</span>
             <span className="risk-sub">last close · not an entry</span>
           </div>
           <div className="risk-cell">
-            <span className="risk-label">1.5×ATR distance</span>
+            <LabelInfoTriggerButton labelKey="risk-dist" label="1.5×ATR distance" className="risk-label label-tap-btn" context={`1.5 × ATR = ${fmt(plan.risk)} (${fmt(plan.riskPct)}% of price)`} />
             <span className="risk-value">{fmt(plan.risk)}</span>
             <span className="risk-sub">{fmt(plan.riskPct)}% of price · volatility only</span>
           </div>
           <div className="risk-cell">
-            <span className="risk-label">PO3 entry / stop</span>
+            <LabelInfoTriggerButton labelKey="po3-entry" label="PO3 entry / stop" className="risk-label label-tap-btn" context="PO3 entries and stops only appear in the Power of 3 panel under its own rules" />
             <span className="risk-value">PO3 panel only</span>
             <span className="risk-sub">no generic ATR entry, SL or TP</span>
           </div>
@@ -424,7 +501,7 @@ export function RiskMap({ plan }: { plan: RiskPlan | null }) {
   return (
     <section className="risk-strip" role="region" aria-label="Validated paper trade plan">
       <div className="risk-strip-head">
-        <span className="risk-kicker">Risk · ATR(14)</span>
+        <LabelInfoTriggerButton labelKey="risk-atr" label="Risk · ATR(14)" className="risk-kicker label-tap-btn" context={`ATR(14) = ${plan.atr > 0 ? plan.atr.toFixed(2) : "—"}`} />
         <span className="risk-atr">{plan.atr > 0 ? plan.atr.toFixed(2) : "—"}</span>
         <span className="risk-atr-pct">{plan.atr > 0 ? `${plan.atrPct.toFixed(2)}% of price` : "ATR unavailable"}</span>
         <span className={`risk-bias ${biasCls}`} data-bias={plan.bias}>{plan.bias}</span>
@@ -435,12 +512,12 @@ export function RiskMap({ plan }: { plan: RiskPlan | null }) {
       {plan.entry != null ? (
         <div className="risk-cells">
           <div className="risk-cell">
-            <span className="risk-label">Entry</span>
+            <LabelInfoTriggerButton labelKey="risk-entry" label="Entry" className="risk-label label-tap-btn" context={`Research entry reference: ${fmt(plan.entry)}`} />
             <span className="risk-value">{fmt(plan.entry)}</span>
             <span className="risk-sub">last closed price · research reference, not a fill</span>
           </div>
           <div className="risk-cell risk-cell-stop">
-            <span className="risk-label">Stop · 1.5 ATR</span>
+            <LabelInfoTriggerButton labelKey="risk-dist" label="Stop · 1.5 ATR" className="risk-label label-tap-btn" context={plan.stop ? `Stop level ${fmt(plan.stop.price)} · distance ${plan.stop.dist.toFixed(2)}` : "Stop direction unresolved"} />
             <span className="risk-value">{fmt(plan.stop?.price ?? null)}</span>
             <span className="risk-sub">{plan.stop ? `±${plan.stop.dist.toFixed(2)} (${plan.riskPct.toFixed(2)}%)` : "direction unresolved"}</span>
           </div>
@@ -450,7 +527,7 @@ export function RiskMap({ plan }: { plan: RiskPlan | null }) {
             { t: "TP3", l: plan.tp3, note: "3× risk" },
           ].map(({ t, l, note }) => (
             <div key={t} className="risk-cell risk-cell-tp">
-              <span className="risk-label">{t}</span>
+              <LabelInfoTriggerButton labelKey="risk-tp" label={t} className="risk-label label-tap-btn" context={l ? `${t} price ${fmt(l.price)} · ${note} · R:R 1:${l.rr}` : `${t} direction unresolved`} />
               <span className="risk-value">{fmt(l?.price ?? null)}</span>
               <span className="risk-sub">{l ? `${note} · R:R 1:${l.rr}` : "direction unresolved"}</span>
             </div>

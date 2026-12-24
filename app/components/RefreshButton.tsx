@@ -5,6 +5,25 @@ import { useState } from "react"
 import { AdminKeyCancelledError, fetchWithStrategyAdmin } from "@/lib/admin-client"
 import { buildScanFeedback, type ScanFeedbackSummary } from "@/lib/runFeedback"
 
+const NOTE_CLASSES: Record<ScanFeedbackSummary["kind"], string> = {
+  ok: "run-scan-ok",
+  skipped: "run-scan-skip",
+  error: "run-scan-error",
+}
+
+/** Status note for manual scans; rendered outside the button's flex row so it wraps on its own line on phones. */
+export function ScanFeedbackNote({ feedback }: { feedback: ScanFeedbackSummary }) {
+  return (
+    <span
+      className={`${NOTE_CLASSES[feedback.kind]} run-scan-feedback`}
+      role={feedback.kind === "error" ? "alert" : "status"}
+      title={feedback.details}
+    >
+      {feedback.message}
+    </span>
+  )
+}
+
 export default function RefreshButton({ interval, adminConfigured }: { interval: string; adminConfigured: boolean }) {
   const router = useRouter()
   const [busy, setBusy] = useState(false)
@@ -36,22 +55,18 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
   }
 
   const busyLabel = busy ? "Scanning…" : "Run scan"
-  const noteClass =
-    feedback?.kind === "ok" ? "run-scan-ok" : feedback?.kind === "skipped" ? "run-scan-skip" : "run-scan-error"
 
   return (
-    <div className="run-scan">
-      <button type="button" onClick={run} disabled={busy || !adminConfigured} aria-label="Run scan now">
-        {busyLabel}
-      </button>
-      {feedback ? (
-        <span className={noteClass} role={feedback.kind === "error" ? "alert" : undefined} title={feedback.details}>
-          {feedback.message}
+    <>
+      <div className="run-scan">
+        <button type="button" onClick={run} disabled={busy || !adminConfigured} aria-label="Run scan now">
+          {busyLabel}
+        </button>
+        <span className="run-scan-note">
+          {adminConfigured ? "GC=F + XAU/USD · 1H/4H · admin key · 20s cooldown" : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
         </span>
-      ) : null}
-      <span className="run-scan-note">
-        {adminConfigured ? "GC=F + XAU/USD · 1H/4H · admin key · 20s cooldown" : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
-      </span>
-    </div>
+      </div>
+      {feedback ? <ScanFeedbackNote feedback={feedback} /> : null}
+    </>
   )
 }
