@@ -3856,17 +3856,22 @@ h3 .label-tip-plain.m2-h3-tip,
 
 /* Scan feedback note in the topbar: bounded wrapping text in flow, never floating over prices */
 .desk-topbar .desk-topbar-actions > .run-scan-feedback {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 340px;
   box-sizing: border-box;
-  padding: 5px 9px;
-  border-radius: 8px;
   background: rgba(15, 23, 42, 0.94);
   border: 1px solid rgba(51, 65, 85, 0.75);
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  border-radius: 8px;
+}
+
+@media (min-width: 721px) {
+  .desk-topbar .desk-topbar-actions > .run-scan-feedback {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 340px;
+    padding: 5px 9px;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 @media (max-width: 720px) {
