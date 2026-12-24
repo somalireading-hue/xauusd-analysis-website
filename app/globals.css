@@ -3853,3 +3853,73 @@ h3 .label-tip-plain.m2-h3-tip,
   max-width: 560px;
 }
 .gold-four-note strong { color: #e2e8f0; }
+
+/* Run scan feedback inside the sticky desk topbar: bounded wrapping text, never floating over prices */
+.desk-topbar .desk-topbar-actions > .run-scan-feedback {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 340px;
+  box-sizing: border-box;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(51, 65, 85, 0.75);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  /* Let 1H/4H and Run scan sit together on the brand row; scan results wrap on their own line below. */
+  .desk-topbar-main .desk-topbar-actions {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px 8px;
+  }
+  .desk-topbar-main .desk-topbar-actions .interval-toggle {
+    order: 0;
+    margin-left: 0;
+    flex: 0 0 auto;
+  }
+  .desk-topbar-main .desk-topbar-actions .run-scan {
+    order: 1;
+    flex: 0 0 auto;
+    min-width: 0;
+    margin: 0;
+    gap: 0;
+  }
+  .desk-topbar-main .desk-topbar-actions .run-scan > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 10.5px;
+    letter-spacing: 0.04em;
+    border-radius: 8px;
+  }
+  .desk-topbar-main .desk-topbar-actions .run-scan .run-scan-note {
+    display: none;
+  }
+  .desk-topbar-main .desk-topbar-actions > .run-scan-feedback {
+    order: 2;
+    display: block;
+    flex: 0 0 100%;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 2px 0 0;
+    padding: 6px 8px;
+    text-align: left;
+    font-size: 10px;
+    line-height: 1.45;
+    letter-spacing: 0.01em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
