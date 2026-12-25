@@ -12,7 +12,7 @@ ROOT = f"https://{os.environ['SUPABASE_PROJECT_REF']}.supabase.co"
 KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
 NOW = int(time.time())
 SYMBOLS = {'comex': 'GC=F', 'gld': 'GLD'}
-PERIODS = {'M5': ('5m', 60, 6), 'M15': ('15m', 60, 6), 'H1': ('60m', 729, 25)}
+PERIODS = {'M5': ('5m', 60, 6), 'M15': ('15m', 60, 6), 'H1': ('60m', 190, 25)}
 NY = dt.timezone(dt.timedelta(hours=-5))  # replaced by ZoneInfo in functions below
 from zoneinfo import ZoneInfo
 NY = ZoneInfo('America/New_York')
