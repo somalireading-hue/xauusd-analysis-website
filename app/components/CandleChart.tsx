@@ -878,10 +878,12 @@ export default function CandleChart({
             : `${chartData.length > 0 ? "CACHED CLOSED XAU/USD" : "NO CACHED CLOSED CANDLES"} · ${liveCandleInterval.toUpperCase()}`}
       </span>
       <span>{formingCandle
-        ? `FORMING XAU/USD ${liveCandleInterval.toUpperCase()} · TWELVE DATA SPOT`
+        ? `FORMING XAU/USD ${liveCandleInterval.toUpperCase()} · ${liveCandlePayload?.provider === "ctrader" ? "CTRADER DATABASE" : "TWELVE DATA SPOT"}`
         : liveHistory?.mode === "provider"
           ? `PROVIDER CLOSED HISTORY · NO CURRENT FORMING BAR · ${liveCandleInterval.toUpperCase()}`
-          : "LIVE PROVIDER HISTORY UNAVAILABLE"}</span>
+          : liveCandlePayload?.history?.length
+            ? `${liveCandlePayload.provider === "ctrader" ? "CTRADER" : "PROVIDER"} HISTORY STALE · LAST BAR ${utcClock(liveCandlePayload.history[liveCandlePayload.history.length - 1].time)} UTC · ${liveCandleInterval.toUpperCase()}`
+            : "LIVE PROVIDER HISTORY UNAVAILABLE"}</span>
       {formingCandle ? (
         <>
           <strong>${formingCandle.close.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
