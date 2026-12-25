@@ -45,3 +45,10 @@ test("all-session labels and UTC/EAT display without gating signals",()=>{
   assert.match(label,/09:00:00.*UTC/)
   assert.match(label,/12:00:00.*EAT/)
 })
+test("stored H4 is authoritative for production; no silent H1 fallback",()=>{
+  const now=sec("2026-07-15T19:00:00Z")
+  const h1=hours("2026-07-15T09:00:00Z")
+  const result=evaluateHierarchy(h1,[],now,undefined,.5,[])
+  assert.equal(result.fourHour.direction,"insufficient")
+  assert.equal(result.state,"no-valid-setup")
+})

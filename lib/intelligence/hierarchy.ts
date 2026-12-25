@@ -67,8 +67,11 @@ export function trend(bars: OhlcBar[], minBars = 30): Trend {
 }
 
 /** 4H direction → 1H setup → 15M closed-candle entry, independent of PO3 and time of day. */
-export function evaluateHierarchy(h1: OhlcBar[], m15: OhlcBar[], nowSeconds: number, quote?: {bid:number;ask:number;time:number}, maxSpread=.5): HierarchySignal {
-  const fourHour=trend(buildNyH4(h1,nowSeconds)), oneHour=trend(h1.filter(b=>b.time+3600<=nowSeconds))
+export function evaluateHierarchy(h1: OhlcBar[], m15: OhlcBar[], nowSeconds: number, quote?: {bid:number;ask:number;time:number}, maxSpread=.5, storedH4?: OhlcBar[]): HierarchySignal {
+  // Production uses stored NY-17:00 H4, source-separated from H1. The H1
+  // aggregator remains only a read-only audit/reference, never a fallback.
+  const h4 = storedH4 === undefined ? buildNyH4(h1,nowSeconds) : storedH4.filter(b=>b.time+14400<=nowSeconds)
+  const fourHour=trend(h4), oneHour=trend(h1.filter(b=>b.time+3600<=nowSeconds))
   const base:HierarchySignal={state:"no-valid-setup",direction:"insufficient",fourHour,oneHour,trigger:null,confirmedAt:null,entry:null,stop:null,targets:[null,null,null],reasons:[]}
   if (fourHour.direction === "insufficient" || oneHour.direction === "insufficient" || fourHour.direction === "neutral" || oneHour.direction === "neutral" || fourHour.direction !== oneHour.direction) {
     return {...base,reasons:[`No alignment: 4H ${fourHour.direction}, 1H ${oneHour.direction}.`]}

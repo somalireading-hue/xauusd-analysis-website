@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { fetchXauusdCandles, subscribeXauusdCandles, type XauusdCandleRow } from "@/lib/ctraderFeed"
 import { analyzeXauusd } from "@/lib/intelligence/analysis"
+import { computePo3 } from "@/lib/intelligence/po3"
 import { evaluateHierarchy, type HierarchySignal } from "@/lib/intelligence/hierarchy"
 import { isSpotMarketClosed } from "@/lib/intelligence/dataQuality"
 import { marketSessions, timesUtcEat } from "@/lib/intelligence/sessions"
@@ -16,6 +17,8 @@ const card = "rounded-xl border border-slate-700 bg-slate-900/80 p-5 text-sm lea
 export default function IntelligencePanel({ environment }: { environment: SourceEnvironment }) {
   const [bars,setBars]=useState<XauusdCandleRow[]>([])
   const [h1,setH1]=useState<OhlcBar[]>([])
+  const [h4,setH4]=useState<OhlcBar[]>([])
+  const [historyError,setHistoryError]=useState<string|null>(null)
   const [m15,setM15]=useState<OhlcBar[]>([])
   const [now,setNow]=useState(()=>Date.now())
   const [connection,setConnection]=useState("connecting")
@@ -26,9 +29,10 @@ export default function IntelligencePanel({ environment }: { environment: Source
       if (active) setBars(next)
       const db=getAnonClient()
       if (!db) return
-      // Optional period-keyed history (migration must be approved/applied first).
-      for (const [period,set] of [["H1",setH1],["M15",setM15]] as const) {
-        const {data,error}=await db.from("xauusd_analysis_candles").select("ts,o,h,l,c").eq("source","ctrader").eq("environment",environment).eq("period",period).order("ts",{ascending:false}).limit(period==="H1"?1500:100)
+      // Source+environment-separated history; never fill gaps from other feeds.
+      for (const [period,set] of [["H4",setH4],["H1",setH1],["M15",setM15]] as const) {
+        const {data,error}=await db.from("xauusd_analysis_candles").select("ts,o,h,l,c").eq("source","ctrader").eq("environment",environment).eq("period",period).order("ts",{ascending:false}).limit(period==="H1"?1000:period==="H4"?200:100)
+        if (active && error) setHistoryError("History read failed; no signal can be confirmed.")
         if (active && !error && data) set(data.reverse().map(b=>({time:Date.parse(b.ts)/1000,open:b.o,high:b.h,low:b.l,close:b.c})))
       }
     }
@@ -42,16 +46,16 @@ export default function IntelligencePanel({ environment }: { environment: Source
   },[])
   const latest=bars.at(-1)
   const diagnostic=useMemo(()=>analyzeXauusd({m1:bars,environment,nowMs:now,lastSyncAt:latest?.fetched_at??null,bid:null,ask:null}),[bars,environment,now,latest?.fetched_at])
-  const signal:HierarchySignal=useMemo(()=>evaluateHierarchy(h1,m15,now/1000),[h1,m15,now])
+  const signal:HierarchySignal=useMemo(()=>evaluateHierarchy(h1,m15,now/1000,undefined,.5,h4),[h1,m15,h4,now])
   const closed=isSpotMarketClosed(now)
-  const po3=diagnostic.po3
+  const po3=useMemo(()=>computePo3(m15,{nowMs:now,biasDirection:signal.fourHour.direction,dataQuality:closed?"market-closed":"healthy"}),[m15,now,closed,signal.fourHour.direction])
   const alignment=signal.fourHour.direction===signal.oneHour.direction && ["bullish","bearish"].includes(signal.fourHour.direction)
   return <main className="ops-shell mx-auto max-w-6xl space-y-6 p-6 text-slate-100">
     <header><p className="text-xs uppercase tracking-widest text-amber-400">In development · No order execution · No verified performance</p><h1 className="text-3xl font-bold">XAUUSD Intelligence</h1><p className="text-sm text-slate-400">Main signals: 4H direction → 1H setup → 15M closed entry, at any market-open time. PO3 is separate and optional.</p></header>
     <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
       <div className={card}><h2 className="font-semibold text-white">cTrader broker XAUUSD · {environment.toUpperCase()}</h2><p className="text-2xl">{fmt(latest?.c)}</p><p>{environment==="demo"?"DEMO — not live verified":"Environment inferred from authenticated sync metadata; verify before live use."}</p><p>M1 monitoring only · broker tick activity {latest?.volume??"unavailable"}, not contracts</p><p>Bid/ask: unavailable — live trigger blocked</p></div>
-      <div className={card}><h2 className="font-semibold text-white">Market & feed</h2><p className="text-lg">{closed?"Market closed — no new candles expected":diagnostic.dataQuality}</p><p>Realtime subscription: {connection} (not proof of new data)</p><p>Last actual market candle: {stamp(diagnostic.sourceTimestamp)}</p><p>Last database fetch/sync: {stamp(diagnostic.lastSyncTimestamp)}</p><p>All displayed times UTC; 10 AM event uses America/New_York.</p><p>Holiday hours vary by broker; Christmas closure requires broker confirmation.</p></div>
-      <div className={card}><h2 className="font-semibold text-white">Main signal</h2><p className="text-xl font-bold">{signal.state==="confirmed"&&!closed?"CONFIRMED":"NO VALID SETUP"}</p><p>4H: {signal.fourHour.direction} ({h1.length} H1 bars) — {signal.fourHour.reason}</p><p>1H: {signal.oneHour.direction} — {signal.oneHour.reason}</p><p>15M: {m15.length} bars · {signal.trigger??"no closed trigger"}</p><p>Session: {marketSessions(now).join(" + ")}</p><p>{signal.reasons.join(" ")}</p></div>
+      <div className={card}><h2 className="font-semibold text-white">Market & feed</h2><p className="text-lg">{closed?"Market closed — no new candles expected":diagnostic.dataQuality}</p><p>Realtime subscription: {connection} (not proof of new data)</p><p>Last actual market candle: {stamp(diagnostic.sourceTimestamp)}</p><p>Last database fetch/sync: {stamp(diagnostic.lastSyncTimestamp)}</p><p>Timestamps display both UTC and EAT (UTC+3); H4 rolls at 17:00 America/New_York.</p><p>Holiday hours vary by broker; Christmas closure requires broker confirmation.</p></div>
+      <div className={card}><h2 className="font-semibold text-white">Main signal</h2><p className="text-xl font-bold">{signal.state==="confirmed"&&!closed?"CONFIRMED":"NO VALID SETUP"}</p><p>4H: {signal.fourHour.direction} ({h4.length} stored H4 bars) — {signal.fourHour.reason}</p><p>1H: {signal.oneHour.direction} ({h1.length} H1 bars) — {signal.oneHour.reason}</p><p>15M: {m15.length} bars · {signal.trigger??"no closed trigger"}</p><p>Session: {marketSessions(now).join(" + ")}</p><p>{signal.reasons.join(" ")}</p>{historyError && <p className="text-amber-400">{historyError}</p>}</div>
     </section>
     <section className="grid gap-4 md:grid-cols-2">
       <div className={card}><h2 className="font-semibold text-white">15M entry · 1H/4H liquidity targets</h2><p>Confirmation: {stamp(signal.confirmedAt)}</p><p>Entry zone: {fmt(signal.entry?.low)} – {fmt(signal.entry?.high)}</p><p>Structure stop: {fmt(signal.stop)}</p>{signal.targets.map((t,i)=><p key={i}>TP{i+1}: {fmt(t?.price)} {t?`(${t.source}, ${t.rr.toFixed(2)}R)`:"— unsupported"}</p>)}<p>No quote means no live entry or target plan.</p></div>
