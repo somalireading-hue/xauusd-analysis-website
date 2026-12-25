@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+import http.cookiejar
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,12 +18,40 @@ NY = dt.timezone(dt.timedelta(hours=-5))  # replaced by ZoneInfo in functions be
 from zoneinfo import ZoneInfo
 NY = ZoneInfo('America/New_York')
 
+_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
 def request(url, body=None):
     headers = {'User-Agent': 'Mozilla/5.0 (compatible; venue-history/1.0)', 'Accept': 'application/json'}
     if body is not None:
         headers.update({'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json', 'Prefer': 'resolution=ignore-duplicates,return=minimal'})
-    with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers, method='POST' if body is not None else 'GET'), timeout=35) as resp:
+    with _opener.open(urllib.request.Request(url, data=body, headers=headers, method='POST' if body is not None else 'GET'), timeout=35) as resp:
         return resp.status, resp.read()
+
+def fetch_yahoo(url):
+    """GET a Yahoo chart URL: query1 -> query2 -> cookie+crumb retry.
+
+    Yahoo intermittently answers datacenter IPs with HTTP 401/403 unless a
+    consent cookie + crumb are presented. Only HTTP status codes propagate
+    into diagnostics; response bodies are never printed.
+    """
+    last = None
+    for candidate in (url, url.replace('query1.finance.yahoo.com', 'query2.finance.yahoo.com')):
+        try:
+            return request(candidate)[1]
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if exc.code not in (401, 403, 429):
+                raise
+    # Crumb flow: seed cookies, fetch crumb, retry once with it appended.
+    try:
+        request('https://fc.yahoo.com/')
+        crumb = request('https://query2.finance.yahoo.com/v1/test/getcrumb')[1].decode().strip()
+        if crumb and len(crumb) < 64:
+            retry = url.replace('query1.finance.yahoo.com', 'query2.finance.yahoo.com') + '&crumb=' + urllib.parse.quote(crumb, safe='')
+            return request(retry)[1]
+    except Exception:
+        pass
+    raise last
 
 def ny(t):
     return dt.datetime.fromtimestamp(t, dt.timezone.utc).astimezone(NY)
@@ -83,21 +112,23 @@ def main():
                 begin=max(lower,end-step*86400)
                 query=urllib.parse.urlencode({'period1':begin,'period2':end,'interval':interval,'events':'false'})
                 url=f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(SYMBOLS[source],safe="")}?{query}'
+                stage='yahoo'
                 try:
-                    _,content=request(url)
+                    content=fetch_yahoo(url)
                     rows=parse(json.loads(content),source,period,NOW)
                     if period=='H1':rows+=h4(rows,source)
+                    stage='supabase'
                     for i in range(0,len(rows),200):
                         request(ROOT+'/rest/v1/xauusd_analysis_candles?on_conflict=source,environment,symbol,period,ts',json.dumps(rows[i:i+200]).encode())
                     counts={p:sum(r['period']==p for r in rows) for p in ('M5','M15','H1','H4')}
                     print(f'PAGE source={source} period={period} begin={dt.datetime.fromtimestamp(begin,dt.timezone.utc).isoformat()} end={dt.datetime.fromtimestamp(end,dt.timezone.utc).isoformat()} counts={counts}',flush=True)
                 except urllib.error.HTTPError as exc:
-                    print(f'FAILED source={source} period={period} http={exc.code}',flush=True)
-                    with open(os.environ['GITHUB_OUTPUT'],'a') as output: output.write(f'diagnostic={source}_{period}_http_{exc.code}\n')
+                    print(f'FAILED source={source} period={period} stage={stage} http={exc.code}',flush=True)
+                    with open(os.environ['GITHUB_OUTPUT'],'a') as output: output.write(f'diagnostic={source}_{period}_{stage}_http_{exc.code}\n')
                     raise SystemExit(1)
                 except Exception as exc:
-                    print(f'FAILED source={source} period={period} category={type(exc).__name__}',flush=True)
-                    with open(os.environ['GITHUB_OUTPUT'],'a') as output: output.write(f'diagnostic={source}_{period}_{type(exc).__name__}\n')
+                    print(f'FAILED source={source} period={period} stage={stage} category={type(exc).__name__}',flush=True)
+                    with open(os.environ['GITHUB_OUTPUT'],'a') as output: output.write(f'diagnostic={source}_{period}_{stage}_{type(exc).__name__}\n')
                     raise SystemExit(1)
                 if test: return
                 end=begin
