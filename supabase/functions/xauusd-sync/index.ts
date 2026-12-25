@@ -217,7 +217,7 @@ async function upsertCandles(supabase: Supabase, rows: DecodedBar[]): Promise<nu
 }
 
 /** Separate, source-keyed history; never write higher periods into M1. */
-async function upsertAnalysisCandles(supabase: Supabase, rows: DecodedBar[], period: "M5" | "M15" | "H1", host: string): Promise<number> {
+async function upsertAnalysisCandles(supabase: Supabase, rows: DecodedBar[], period: "M5" | "M15" | "H1" | "H4", host: string): Promise<number> {
   const environment = host.includes("demo.ctraderapi.com") ? "demo" : host.includes("live.ctraderapi.com") ? "live" : null
   if (!environment) throw new CTraderError("CTRADER_UNKNOWN_ENVIRONMENT", 0)
   let written = 0
@@ -387,7 +387,7 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
   const period = PERIOD[periodKey]
   const periodMs = period != null ? PERIOD_MS[period] : undefined
   // Explicit allowlist: never silently write higher periods to the M1 table.
-  if (!(["M1", "M5", "M15", "H1"] as string[]).includes(periodKey) || periodMs == null) {
+  if (!(["M1", "M5", "M15", "H1", "H4"] as string[]).includes(periodKey) || periodMs == null) {
     throw new CTraderError("CTRADER_UNSUPPORTED_PERIOD_STORAGE", 0)
   }
   if (to - from > 190 * 86_400_000 || to > now + 60_000) {
@@ -451,7 +451,7 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
     const closed = bars.filter((bar) => bar.tsMs + periodMs <= now)
     const written = periodKey === "M1"
       ? await upsertCandles(supabase, closed)
-      : await upsertAnalysisCandles(supabase, closed, periodKey as "M5" | "M15" | "H1", env.host)
+      : await upsertAnalysisCandles(supabase, closed, periodKey as "M5" | "M15" | "H1" | "H4", env.host)
     await saveMeta(supabase, `last_backfill_${periodKey}`, {
       at: new Date().toISOString(),
       from: new Date(from).toISOString(),
