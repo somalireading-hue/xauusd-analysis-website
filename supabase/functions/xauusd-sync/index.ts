@@ -487,23 +487,45 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
   }
 }
 
-/** Reject public anon JWTs even when the Supabase gateway's verify_jwt=true
- * accepts them. Only the server-side service-role JWT may invoke any action.
- * No credential value is logged or returned. */
-function authorizedServiceRole(req: Request): boolean {
-  const expected = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
+/** Reject public anon keys even when the Supabase gateway's verify_jwt=true
+ * accepts them. Only a server-side SERVICE-ROLE credential may invoke any
+ * action. No credential value is logged or returned.
+ *
+ * Two credential formats are accepted, because legitimate server callers
+ * hold either: (1) the platform-injected legacy service_role JWT —
+ * constant-time string equality against this function's env; (2) a current
+ * service key in the newer opaque format (sb_secret_...), which can never
+ * string-match (1) yet is equally valid at the API layer. For (2) the
+ * received token must prove service-level access via the Auth Admin API
+ * (anon/publishable keys are rejected there). Strict equality alone caused
+ * a hard outage on 2026-12-25: the Vercel cron route forwards an sb_secret
+ * key, so every sync 401'd UNAUTHORIZED while DB writes elsewhere worked. */
+async function authorizedServiceRole(req: Request): Promise<boolean> {
   const received = req.headers.get("authorization") ?? ""
   const token = received.startsWith("Bearer ") ? received.slice(7) : ""
-  if (!expected || !token) return false
-  // Fixed work per character after equal-length check; never echo tokens.
-  if (expected.length !== token.length) return false
-  let diff = 0
-  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ token.charCodeAt(i)
-  return diff === 0
+  if (!token) return false
+  const expected = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
+  if (expected && expected.length === token.length) {
+    // Fixed work per character after equal-length check; never echo tokens.
+    let diff = 0
+    for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ token.charCodeAt(i)
+    if (diff === 0) return true
+  }
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim() ?? ""
+  if (!supabaseUrl) return false
+  try {
+    const probe = createClient(supabaseUrl, token, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
+    const { error } = await probe.auth.admin.listUsers({ page: 1, perPage: 1 })
+    return !error
+  } catch {
+    return false
+  }
 }
 
 Deno.serve(async (req) => {
-  if (req.method !== "POST" || !authorizedServiceRole(req)) {
+  if (req.method !== "POST" || !(await authorizedServiceRole(req))) {
     return json({ ok: false, error: "UNAUTHORIZED" }, 401)
   }
   let params: URLSearchParams
