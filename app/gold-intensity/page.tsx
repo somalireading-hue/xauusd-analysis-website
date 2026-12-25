@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic"
 export const metadata = {
   title: "4-Venue Gold Volume & Trading Intensity | XAU/USD SMC Terminal",
   description:
-    "Normalized 5-minute troy-oz volume, time-of-day relative intensity, trade size mode, LBMA auction window flags, and AMD regime classification across COMEX GC, Spot XAU/USD, GLD ETF, and LBMA fixes.",
+    "Source-separated 5-minute activity: COMEX futures ounces from contracts, spot quote ticks (not traded ounces), estimated GLD ounces from shares, and LBMA AM/PM benchmark windows without invented volume.",
 }
 
 export default async function GoldIntensityPage() {

@@ -216,6 +216,25 @@ async function upsertCandles(supabase: Supabase, rows: DecodedBar[]): Promise<nu
   return written
 }
 
+/** Separate, source-keyed history; never write higher periods into M1. */
+async function upsertAnalysisCandles(supabase: Supabase, rows: DecodedBar[], period: "M5" | "M15" | "H1", host: string): Promise<number> {
+  const environment = host.includes("demo.ctraderapi.com") ? "demo" : host.includes("live.ctraderapi.com") ? "live" : null
+  if (!environment) throw new CTraderError("CTRADER_UNKNOWN_ENVIRONMENT", 0)
+  let written = 0
+  for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
+    const chunk = rows.slice(i, i + UPSERT_CHUNK).map((bar) => ({
+      source: "ctrader", environment, symbol: "XAUUSD", period,
+      ts: new Date(bar.tsMs).toISOString(), o: bar.o, h: bar.h, l: bar.l, c: bar.c,
+      activity: bar.volume, activity_unit: "broker_ticks",
+    }))
+    const { error } = await supabase.from("xauusd_analysis_candles")
+      .upsert(chunk, { onConflict: "source,environment,symbol,period,ts", ignoreDuplicates: true })
+    if (error) throw new Error(`analysis history upsert failed: ${error.message}`)
+    written += chunk.length
+  }
+  return written
+}
+
 /** Minute sync: last M1 bars, writing only rows that are new or changed. */
 async function runSync(env: ServiceEnv, supabase: Supabase, startedAt: number): Promise<Response> {
   const prepared = await prepare(env, supabase)
@@ -367,12 +386,12 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
   const periodKey = (params.get("period") ?? "M1").toUpperCase() as PeriodKey
   const period = PERIOD[periodKey]
   const periodMs = period != null ? PERIOD_MS[period] : undefined
-  // CRITICAL: xauusd_candles is an M1-only table with ts as its primary key.
-  // Writing M5/M15/H1 into it would silently overwrite M1 rows and poison
-  // the chart. Higher-timeframe backfill requires the separate, additive
-  // source+period-keyed table and its approved migration first.
-  if (period !== PERIOD.M1 || periodMs == null) {
+  // Explicit allowlist: never silently write higher periods to the M1 table.
+  if (!(["M1", "M5", "M15", "H1"] as string[]).includes(periodKey) || periodMs == null) {
     throw new CTraderError("CTRADER_UNSUPPORTED_PERIOD_STORAGE", 0)
+  }
+  if (to - from > 190 * 86_400_000 || to > now + 60_000) {
+    throw new CTraderError("CTRADER_BACKFILL_RANGE_TOO_LARGE", 0)
   }
 
   const requestedCount = Number(params.get("count") ?? MAX_TRENDBARS_PER_REQUEST)
@@ -429,13 +448,18 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
     }
 
     const bars = [...collected.values()].sort((a, b) => a.tsMs - b.tsMs)
-    const written = await upsertCandles(supabase, bars)
-    await saveMeta(supabase, "last_backfill", {
+    const closed = bars.filter((bar) => bar.tsMs + periodMs <= now)
+    const written = periodKey === "M1"
+      ? await upsertCandles(supabase, closed)
+      : await upsertAnalysisCandles(supabase, closed, periodKey as "M5" | "M15" | "H1", env.host)
+    await saveMeta(supabase, `last_backfill_${periodKey}`, {
       at: new Date().toISOString(),
       from: new Date(from).toISOString(),
       to: new Date(to).toISOString(),
       period: periodKey,
-      rows: bars.length,
+      rows: closed.length,
+      firstTs: closed.length ? new Date(closed[0].tsMs).toISOString() : null,
+      lastTs: closed.length ? new Date(closed[closed.length - 1].tsMs).toISOString() : null,
       written,
       requests,
       truncated,
@@ -449,7 +473,9 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
       period: periodKey,
       from: new Date(from).toISOString(),
       to: new Date(to).toISOString(),
-      rows: bars.length,
+      rows: closed.length,
+      firstTs: closed.length ? new Date(closed[0].tsMs).toISOString() : null,
+      lastTs: closed.length ? new Date(closed[closed.length - 1].tsMs).toISOString() : null,
       written,
       requests,
       truncated,

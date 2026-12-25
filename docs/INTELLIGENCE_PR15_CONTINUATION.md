@@ -27,3 +27,15 @@ Existing cTrader backfill accepted H1/M15/M5 parameters but upserted ALL periods
 - After market reopens: verify cTrader DEMO/LIVE account identity, actual market bar and sync timestamps, quote age/spread, historical gap report, per-provider delay, alert de-duplication and delivery, and an untouched out-of-sample evaluation. Never claim a new candle on Christmas.
 
 No existing `/`, `/ctrader`, or `/gold-intensity` frontend behavior was intentionally changed. The Edge Function safety guard is a backend correction and must be deployed only as part of the approved period-storage work.
+
+## Approval update (2026-12-25)
+
+The user approved an additive migration after a plain-language review. Supabase
+migration `20261225012215_intelligence_history_source_separated` was applied and
+all four new tables were verified by query. The SQL is recorded at
+`docs/sql/intelligence_history_proposal.sql`. This supersedes the earlier
+"not applied" statement above. **No cTrader/COMEX/GLD production backfill was
+run**, because the corrected Edge Function cannot be safely deployed using
+only a single-body connector for its existing multi-module bundle and no
+Supabase CLI authentication is available. Do not merge PR #15 as a workaround.
+See `INTELLIGENCE_OPERATIONS.md` for remaining work and phone setup.

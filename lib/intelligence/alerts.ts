@@ -1,6 +1,9 @@
+import { marketSessions } from "./sessions"
+import { detectLbmaWindow, isGldMarketActive } from "../gold-intensity/math"
+
 export type Venue = "ctrader" | "comex" | "gld" | "lbma"
 export interface AlertSample { source:Venue; time:number; value:number | null; baseline:number[]; trueRange:number | null; atr14:number | null; unit:string; delayedSeconds:number; fresh:boolean; marketOpen:boolean }
-export interface ActivityAlert { id:string; source:Venue; kind:"activity"|"volatility"|"benchmark-change"; time:number; value:number; baseline:number; multiple:number; unit:string; delayedSeconds:number }
+export interface ActivityAlert { id:string; source:Venue; kind:"activity"|"volatility"|"benchmark-change"; time:number; value:number; baseline:number; multiple:number; unit:string; delayedSeconds:number; sessions:string[] }
 export interface AlertConfig { activityMultiple?:number; rangeMultiple?:number; minObservations?:number; cooldownSeconds?:number }
 function median(values:number[]):number { const sorted=[...values].sort((a,b)=>a-b);return (sorted[Math.floor((sorted.length-1)/2)]+sorted[Math.floor(sorted.length/2)])/2 }
 /** Call separately per provider. Baselines must be prior observations of the
@@ -9,11 +12,13 @@ export function detectAlerts(samples:AlertSample[], previous:ReadonlySet<string>
   const alerts:ActivityAlert[]=[]
   for (const s of samples) {
     if (!s.fresh || !s.marketOpen) continue
+    if (s.source === "gld" && !isGldMarketActive(s.time*1000)) continue
+    if (s.source === "lbma" && !detectLbmaWindow(s.time*1000)) continue
     const slot=Math.floor(s.time/300)*300
     const emit=(kind:ActivityAlert["kind"],value:number,baseline:number,threshold:number,unit:string)=>{
       if (!(baseline>0) || value/baseline<threshold) return
       const id=`${s.source}:${kind}:${slot}`
-      if (!previous.has(id)) alerts.push({id,source:s.source,kind,time:s.time,value,baseline,multiple:value/baseline,unit,delayedSeconds:s.delayedSeconds})
+      if (!previous.has(id)) alerts.push({id,source:s.source,kind,time:s.time,value,baseline,multiple:value/baseline,unit,delayedSeconds:s.delayedSeconds,sessions:marketSessions(s.time*1000)})
     }
     const valid=s.baseline.filter(x=>Number.isFinite(x)&&x>=0).slice(-20)
     if (s.source!=="lbma" && valid.length>=(config.minObservations??5) && s.value!=null) emit("activity",s.value,median(valid),config.activityMultiple??2,s.unit)

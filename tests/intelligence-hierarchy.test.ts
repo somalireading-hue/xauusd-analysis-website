@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { buildNyH4, h4BucketStart, tradingDayKey, evaluateHierarchy } from "../lib/intelligence/hierarchy"
 import { detectAlerts } from "../lib/intelligence/alerts"
 import { isSpotMarketClosed } from "../lib/intelligence/dataQuality"
+import { marketSessions, timesUtcEat } from "../lib/intelligence/sessions"
 import type { OhlcBar } from "../lib/indicators"
 const sec=(s:string)=>Date.parse(s)/1000
 function hours(start:string):OhlcBar[]{const t=sec(start);return Array.from({length:4},(_,i)=>({time:t+3600*i,open:1,high:3,low:0,close:2}))}
@@ -33,5 +34,14 @@ test("two-source spikes, baseline threshold, duplicate and stale suppression",()
   assert.equal(detectAlerts(inputs,new Set(first.alerts.map(a=>a.id))).alerts.length,0)
   assert.equal(detectAlerts([{...inputs[0],fresh:false}]).alerts.length,0)
   assert.equal(detectAlerts([{...inputs[0],baseline:[10,10,10,10]}]).alerts.length,0)
-  assert.equal(detectAlerts([{...inputs[0],source:"lbma"}]).alerts[0]?.kind,"benchmark-change")
+  assert.equal(detectAlerts([{...inputs[0],source:"lbma",time:sec("2026-07-15T09:30:00Z")}]).alerts[0]?.kind,"benchmark-change")
+  assert.equal(detectAlerts([{...inputs[0],source:"gld",time:sec("2026-07-15T01:30:00Z")}]).alerts.length,0)
+})
+test("all-session labels and UTC/EAT display without gating signals",()=>{
+  assert.ok(marketSessions(Date.parse("2026-07-15T02:00:00Z")).includes("Asia"))
+  assert.ok(marketSessions(Date.parse("2026-07-15T09:00:00Z")).includes("London"))
+  assert.ok(marketSessions(Date.parse("2026-07-15T15:00:00Z")).includes("New York"))
+  const label=timesUtcEat(sec("2026-07-15T09:00:00Z"))
+  assert.match(label,/09:00:00.*UTC/)
+  assert.match(label,/12:00:00.*EAT/)
 })

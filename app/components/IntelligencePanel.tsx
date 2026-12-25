@@ -4,12 +4,13 @@ import { fetchXauusdCandles, subscribeXauusdCandles, type XauusdCandleRow } from
 import { analyzeXauusd } from "@/lib/intelligence/analysis"
 import { evaluateHierarchy, type HierarchySignal } from "@/lib/intelligence/hierarchy"
 import { isSpotMarketClosed } from "@/lib/intelligence/dataQuality"
+import { marketSessions, timesUtcEat } from "@/lib/intelligence/sessions"
 import type { OhlcBar } from "@/lib/indicators"
 import type { SourceEnvironment } from "@/lib/intelligence/types"
 import { getAnonClient } from "@/lib/supabase"
 
 const fmt = (n: number | null | undefined) => n == null ? "Unavailable" : n.toFixed(2)
-const stamp = (n: number | null | undefined) => n == null ? "Unavailable" : new Date(n*1000).toISOString().replace("T"," ").replace(".000Z"," UTC")
+const stamp = (n: number | null | undefined) => n == null ? "Unavailable" : timesUtcEat(n)
 const card = "rounded-xl border border-slate-700 bg-slate-900/80 p-5 text-sm leading-7 text-slate-300"
 
 export default function IntelligencePanel({ environment }: { environment: SourceEnvironment }) {
@@ -27,7 +28,7 @@ export default function IntelligencePanel({ environment }: { environment: Source
       if (!db) return
       // Optional period-keyed history (migration must be approved/applied first).
       for (const [period,set] of [["H1",setH1],["M15",setM15]] as const) {
-        const {data,error}=await db.from("xauusd_analysis_candles").select("ts,o,h,l,c").eq("period",period).order("ts",{ascending:false}).limit(period==="H1"?1500:100)
+        const {data,error}=await db.from("xauusd_analysis_candles").select("ts,o,h,l,c").eq("source","ctrader").eq("environment",environment).eq("period",period).order("ts",{ascending:false}).limit(period==="H1"?1500:100)
         if (active && !error && data) set(data.reverse().map(b=>({time:Date.parse(b.ts)/1000,open:b.o,high:b.h,low:b.l,close:b.c})))
       }
     }
@@ -50,7 +51,7 @@ export default function IntelligencePanel({ environment }: { environment: Source
     <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
       <div className={card}><h2 className="font-semibold text-white">cTrader broker XAUUSD · {environment.toUpperCase()}</h2><p className="text-2xl">{fmt(latest?.c)}</p><p>{environment==="demo"?"DEMO — not live verified":"Environment inferred from authenticated sync metadata; verify before live use."}</p><p>M1 monitoring only · broker tick activity {latest?.volume??"unavailable"}, not contracts</p><p>Bid/ask: unavailable — live trigger blocked</p></div>
       <div className={card}><h2 className="font-semibold text-white">Market & feed</h2><p className="text-lg">{closed?"Market closed — no new candles expected":diagnostic.dataQuality}</p><p>Realtime subscription: {connection} (not proof of new data)</p><p>Last actual market candle: {stamp(diagnostic.sourceTimestamp)}</p><p>Last database fetch/sync: {stamp(diagnostic.lastSyncTimestamp)}</p><p>All displayed times UTC; 10 AM event uses America/New_York.</p><p>Holiday hours vary by broker; Christmas closure requires broker confirmation.</p></div>
-      <div className={card}><h2 className="font-semibold text-white">Main signal</h2><p className="text-xl font-bold">{signal.state==="confirmed"&&!closed?"CONFIRMED":"NO VALID SETUP"}</p><p>4H: {signal.fourHour.direction} ({h1.length} H1 bars) — {signal.fourHour.reason}</p><p>1H: {signal.oneHour.direction} — {signal.oneHour.reason}</p><p>15M: {m15.length} bars · {signal.trigger??"no closed trigger"}</p><p>{signal.reasons.join(" ")}</p></div>
+      <div className={card}><h2 className="font-semibold text-white">Main signal</h2><p className="text-xl font-bold">{signal.state==="confirmed"&&!closed?"CONFIRMED":"NO VALID SETUP"}</p><p>4H: {signal.fourHour.direction} ({h1.length} H1 bars) — {signal.fourHour.reason}</p><p>1H: {signal.oneHour.direction} — {signal.oneHour.reason}</p><p>15M: {m15.length} bars · {signal.trigger??"no closed trigger"}</p><p>Session: {marketSessions(now).join(" + ")}</p><p>{signal.reasons.join(" ")}</p></div>
     </section>
     <section className="grid gap-4 md:grid-cols-2">
       <div className={card}><h2 className="font-semibold text-white">15M entry · 1H/4H liquidity targets</h2><p>Confirmation: {stamp(signal.confirmedAt)}</p><p>Entry zone: {fmt(signal.entry?.low)} – {fmt(signal.entry?.high)}</p><p>Structure stop: {fmt(signal.stop)}</p>{signal.targets.map((t,i)=><p key={i}>TP{i+1}: {fmt(t?.price)} {t?`(${t.source}, ${t.rr.toFixed(2)}R)`:"— unsupported"}</p>)}<p>No quote means no live entry or target plan.</p></div>
