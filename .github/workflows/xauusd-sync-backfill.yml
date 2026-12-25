@@ -77,6 +77,7 @@ jobs:
       MODE: ${{ inputs.mode }}
     steps:
       - name: Run backfill via xauusd-sync function
+        id: backfill
         run: |
           set -euo pipefail
 
@@ -100,6 +101,7 @@ jobs:
                   if [ -n "${end}" ]; then endpoint="${endpoint}&end=${end}"; fi
                   status=$(curl -sS -o "${body}" -w '%{http_code}' --max-time 55 -X POST "${endpoint}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" -H 'Content-Type: application/json' --data '{}')
                   # Print only safe numeric range/counts (never raw upstream/auth bodies).
+                  echo "http=${status}" >> "${GITHUB_OUTPUT}"
                   if [ "${status}" != 200 ]; then echo "FAILED source=${source} period=${period} page=${page} status=${status}"; exit 1; fi
                   python3 - "${body}" "${source}" "${period}" "${page}" <<'PYCODE'
           import json,sys
@@ -191,3 +193,7 @@ jobs:
           done
 
           echo "DONE: ${MODE} completed — ${TOTAL} window(s) written to xauusd_analysis_candles."
+
+      - name: Venue test HTTP ${{ steps.backfill.outputs.http }}
+        if: always() && (inputs.mode == 'venue_test' || inputs.mode == 'venue_backfill')
+        run: true
