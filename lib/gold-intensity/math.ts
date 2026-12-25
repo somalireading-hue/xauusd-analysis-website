@@ -322,9 +322,13 @@ export function formatUtcClock(ts: Date | string | number): string {
 
 export interface FuturesMetricsInput {
   contracts?: number | null
+  /**
+   * Actual COMEX futures trade count for the bar. When absent (null), the
+   * futures trade count and average trade size stay honestly unavailable —
+   * spot tick counts must NEVER be substituted as a futures transaction
+   * denominator (PR #15 data-integrity fix).
+   */
   tradeCount?: number | null
-  /** Fallback tick count (e.g. spot N) when futures trade count is absent on free feeds. */
-  proxyTickCount?: number | null
   exactPrintSizesOz?: number[] | null
   dtMinutes?: number
 }
@@ -342,7 +346,9 @@ export interface FuturesMetrics {
  * COMEX Futures (GC):
  *  - EXACT_PRINT: exact sum of trade sizes (oz) when tick prints are available.
  *  - BAR_PROXY: V = barContracts * 100, avgSizeOz = (barContracts * 100) / Math.max(N, 1)
- *    when trade/tick count N is supplied (null when feed provides no count at all).
+ *    when the ACTUAL futures trade count N is supplied. When N is absent,
+ *    avgSizeOz and effectiveTradeCount are null — spot tick counts are never
+ *    used as a futures transaction denominator.
  */
 export function computeFuturesMetrics(input: FuturesMetricsInput): FuturesMetrics {
   const dt = input.dtMinutes ?? DT_MINUTES
@@ -377,15 +383,13 @@ export function computeFuturesMetrics(input: FuturesMetricsInput): FuturesMetric
 
   const volOz = input.contracts * COMEX_OZ_PER_CONTRACT
   const explicitN = isFiniteNonNegative(input.tradeCount) ? input.tradeCount : undefined
-  const proxyN = explicitN === undefined && isFiniteNonNegative(input.proxyTickCount)
-    ? input.proxyTickCount
-    : undefined
-  const n = explicitN !== undefined ? explicitN : proxyN
 
   return {
     volOz,
     intensity: volOz / dt,
-    avgSizeOz: n !== undefined ? volOz / Math.max(n, 1) : null,
+    // Only the actual futures trade count may serve as the denominator.
+    // A missing count leaves avgSizeOz honestly null (never spot ticks).
+    avgSizeOz: explicitN !== undefined ? volOz / Math.max(explicitN, 1) : null,
     sizeMode: "BAR_PROXY",
     effectiveContracts: input.contracts,
     effectiveTradeCount: explicitN !== undefined ? Math.round(explicitN) : null,
@@ -777,7 +781,6 @@ export function computeGoldVenueBars(
     const futures = computeFuturesMetrics({
       contracts: bar.futuresContracts,
       tradeCount: bar.futuresTradeCount,
-      proxyTickCount: bar.futuresTradeCount == null ? bar.spotTickCount : undefined,
       exactPrintSizesOz: bar.futuresExactPrintSizesOz,
       dtMinutes: dt,
     })

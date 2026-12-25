@@ -141,7 +141,7 @@ export default function GoldIntensityPanel({
           <span className="gi-kicker">4-VENUE MICROSTRUCTURE · DT = 5 MIN · GLD {data.gldOzPerShare.toFixed(4)} OZ/SH</span>
           <h2>Gold Volume &amp; Trading Intensity Engine</h2>
           <p className="gi-sub">
-            Normalized troy-oz volume &amp; intensity across <strong>COMEX GC</strong>, <strong>Spot XAU/USD</strong>, <strong>GLD ETF</strong> (regular NY hours only), and <strong>LBMA AM/PM Auctions</strong>. Times displayed in <strong>UTC</strong> and <strong>EAT (UTC+3)</strong>.
+            Source-separated activity: <strong>COMEX GC</strong> contracts × 100 = futures troy ounces; <strong>Spot XAU/USD</strong> quote ticks (not traded ounces); <strong>GLD ETF</strong> shares and estimated ounces per share (regular New York hours only); <strong>LBMA AM/PM</strong> benchmark auction context, no volume without a real source. Times displayed in <strong>UTC</strong> and <strong>EAT (UTC+3)</strong>.
           </p>
         </div>
 

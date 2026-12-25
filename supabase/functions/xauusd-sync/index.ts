@@ -487,7 +487,25 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
   }
 }
 
+/** Reject public anon JWTs even when the Supabase gateway's verify_jwt=true
+ * accepts them. Only the server-side service-role JWT may invoke any action.
+ * No credential value is logged or returned. */
+function authorizedServiceRole(req: Request): boolean {
+  const expected = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
+  const received = req.headers.get("authorization") ?? ""
+  const token = received.startsWith("Bearer ") ? received.slice(7) : ""
+  if (!expected || !token) return false
+  // Fixed work per character after equal-length check; never echo tokens.
+  if (expected.length !== token.length) return false
+  let diff = 0
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ token.charCodeAt(i)
+  return diff === 0
+}
+
 Deno.serve(async (req) => {
+  if (req.method !== "POST" || !authorizedServiceRole(req)) {
+    return json({ ok: false, error: "UNAUTHORIZED" }, 401)
+  }
   let params: URLSearchParams
   try {
     params = new URL(req.url).searchParams

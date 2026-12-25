@@ -1,0 +1,27 @@
+import {test} from 'node:test'
+import {strict as assert} from 'node:assert'
+import {buildGcH4,buildGldH4,gcH4Start,parseYahooVenue,comexFuturesOz,estimatedGldOz,type VenueBar} from '../lib/venueHistory'
+const bar=(source:'comex'|'gld',ts:string,duration_minutes=60):VenueBar=>({source,environment:'independent',symbol:source==='gld'?'GLD':'GC=F',period:'H1',ts,o:1,h:2,l:1,c:2,activity:3,activity_unit:source==='gld'?'etf_shares':'futures_contracts',duration_minutes,partial:duration_minutes<60})
+test('GC NY 17:00 H4 windows shift in UTC at DST',()=>{
+ assert.equal(new Date(gcH4Start(Date.parse('2026-01-05T22:00:00Z'))).toISOString(),'2026-01-05T22:00:00.000Z')
+ assert.equal(new Date(gcH4Start(Date.parse('2026-07-06T21:00:00Z'))).toISOString(),'2026-07-06T21:00:00.000Z')
+})
+test('GC refuses incomplete H4, aggregates full window without inventing volume',()=>{
+ const start=Date.parse('2026-01-05T22:00:00Z');const bars=[0,1,2,3].map(i=>bar('comex',new Date(start+i*3600000).toISOString()))
+ assert.equal(buildGcH4(bars.slice(0,3),start+4*3600000).length,0)
+ assert.equal(buildGcH4(bars,start+4*3600000)[0].activity,12)
+ bars[1].activity=null
+ assert.equal(buildGcH4(bars,start+4*3600000)[0].activity,null)
+})
+test('GLD produces regular-hours 240m and labelled 150m windows',()=>{
+ const start=Date.parse('2026-01-05T14:30:00Z');const bars=[0,1,2,3,4,5,6].map(i=>bar('gld',new Date(start+i*3600000).toISOString(),i===6?30:60))
+ const result=buildGldH4(bars,Date.parse('2026-01-05T21:00:00Z'))
+ assert.deepEqual(result.map(b=>[b.duration_minutes,b.partial]),[[240,false],[150,true]])
+})
+test('Yahoo null OHLC rejected and estimated ounces require dated ratio',()=>{
+ const ts=Math.floor(Date.parse('2026-01-05T14:30:00Z')/1000)
+ const payload={chart:{result:[{timestamp:[ts,ts+300],indicators:{quote:[{open:[1,null],high:[2,2],low:[1,1],close:[2,2],volume:[4,5]}]}}]}}
+ assert.equal(parseYahooVenue(payload,'gld','M5',Date.parse('2026-01-05T15:00:00Z')).length,1)
+ assert.equal(comexFuturesOz(4),400)
+ assert.equal(estimatedGldOz(4,null),null)
+})
