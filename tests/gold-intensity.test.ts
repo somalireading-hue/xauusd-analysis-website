@@ -63,14 +63,17 @@ test("COMEX futures V_m, I_m, and avgSizeOz cover EXACT_PRINT and BAR_PROXY mode
   assert.equal(missingN.volOz, 1200)
   assert.equal(missingN.avgSizeOz, null)
 
-  // BAR_PROXY using spot tick count fallback when futures count is absent
-  const spotFallback = computeFuturesMetrics({
+  // REGRESSION (PR #15): when the futures trade count is absent, avgSizeOz
+  // and effectiveTradeCount stay honestly null. Spot tick counts must never
+  // be substituted as a futures transaction denominator.
+  const noCount = computeFuturesMetrics({
     contracts: 10,
     tradeCount: null,
-    proxyTickCount: 50,
   })
-  assert.equal(spotFallback.sizeMode, "BAR_PROXY")
-  assert.equal(spotFallback.avgSizeOz, 20)
+  assert.equal(noCount.sizeMode, "BAR_PROXY")
+  assert.equal(noCount.volOz, 1000)
+  assert.equal(noCount.avgSizeOz, null)
+  assert.equal(noCount.effectiveTradeCount, null)
 })
 
 test("Spot XAU/USD sets avgSizeOz to null and tracks quote frequency per minute", () => {
