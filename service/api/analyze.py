@@ -3,9 +3,12 @@
 Compute-only: this service never writes to Supabase. Live requests must identify
 both the instrument and feed. ``source="cache"`` is reserved for (a) an
 authorized GC=F backtest (admin key, ``backtest: true``) and (b) compute-only
-spot analysis over cTrader database candles supplied by the authenticated
-Next.js spot scanner (``symbol=XAU/USD, provider="ctrader"``; the PRIMARY spot
-source — no Twelve Data fetch). Both use the same closed-candle window.
+spot work over cTrader database candles supplied by the authenticated
+Next.js server (``symbol=XAU/USD, provider="ctrader"``; the PRIMARY spot
+source — no Twelve Data fetch): scan analysis (persisted by Next.js under
+claim + save_spot_scan) and an ephemeral spot backtest (``backtest: true``,
+results returned to the caller and stored nowhere — never paper positions,
+never futures accounts). Both use the same closed-candle window.
 """
 
 import hmac
@@ -229,30 +232,42 @@ class handler(BaseHTTPRequestHandler):
         # may still receive a verified spot fallback, but an explicit request
         # never changes instrument or feed behind the caller's back.
         explicit_market = "symbol" in body or "source" in body
-        if backtest_requested:
+        # Spot cTrader-cache backtests are compute-only over candles supplied
+        # by the authenticated Next.js server route: strict identity below,
+        # results returned to the caller and stored nowhere (never paper
+        # positions, never futures accounts), so no admin key is required.
+        # Every other backtest stays admin-authorized GC=F futures only.
+        spot_backtest = (
+            backtest_requested
+            and params["source"] == "cache"
+            and params["symbol"] == "XAU/USD"
+            and params.get("provider") == "ctrader"
+        )
+        if backtest_requested and not spot_backtest:
             authorized, status, message = self._authorized_backtest()
             if not authorized:
                 self._send_json(status, {"ok": False, "error": message})
                 return
-        if backtest_requested and params["symbol"] != "GC=F":
-            self._send_json(400, {"ok": False, "error": "backtests require GC=F futures or an authorized futures cache"})
-            return
+            if params["symbol"] != "GC=F":
+                self._send_json(400, {"ok": False, "error": "backtests require GC=F futures or an authorized futures cache"})
+                return
         # GC=F cache stays reserved for the authorized backtest above. The
-        # spot cache is compute-only analysis over cTrader database candles
-        # already read by the authenticated Next.js scanner (persistence
-        # remains gated there by claim + save_spot_scan); it never fetches
-        # Twelve Data and never substitutes futures.
+        # spot cache is compute-only work over cTrader database candles
+        # already read by the authenticated Next.js server (scan persistence
+        # remains gated there by claim + save_spot_scan; backtests persist
+        # nothing); it never fetches Twelve Data and never substitutes futures.
         spot_cache = (
             params["source"] == "cache"
             and params["symbol"] == "XAU/USD"
             and params.get("provider") == "ctrader"
             and not backtest_requested
         )
+        spot_mode = spot_cache or spot_backtest
         if params["source"] == "cache" and not backtest_requested and not spot_cache:
             self._send_json(400, {"ok": False, "error": "source=cache requires an authorized backtest request"})
             return
         if params["source"] == "spot" and backtest_requested:
-            self._send_json(400, {"ok": False, "error": "backtests require GC=F futures or an authorized futures cache"})
+            self._send_json(400, {"ok": False, "error": "backtests require an authorized GC=F cache or a cTrader spot cache (source=cache, provider=ctrader)"})
             return
 
         symbol = params["symbol"]
@@ -277,7 +292,7 @@ class handler(BaseHTTPRequestHandler):
             if source == "cache":
                 expected_identity = (
                     {"symbol": "XAU/USD", "source": "ctrader", "provider": "ctrader"}
-                    if spot_cache else
+                    if spot_mode else
                     {"symbol": "GC=F", "source": "futures", "provider": "yfinance"}
                 )
                 if not isinstance(cached_records, list) or not 1 <= len(cached_records) <= 500:
@@ -300,10 +315,10 @@ class handler(BaseHTTPRequestHandler):
                 if df is not None:
                     df.attrs.update(
                         symbol=expected_identity["symbol"],
-                        source="spot" if spot_cache else "futures",
+                        source="spot" if spot_mode else "futures",
                         provider=expected_identity["provider"],
                     )
-                if spot_cache:
+                if spot_mode:
                     used = "spot"
                     response_symbol = "XAU/USD"
                     row_symbol = "XAU/USD"
@@ -357,7 +372,7 @@ class handler(BaseHTTPRequestHandler):
                         fallback_error = "verified spot fallback also unavailable or too short"
 
             if df is None or len(df) < 30:
-                if spot_cache:
+                if spot_mode:
                     error = "cTrader spot candle data unavailable in database cache; futures fallback is disabled"
                 elif source == "spot":
                     error = "spot candle data unavailable (Twelve Data); futures fallback is disabled"
@@ -407,8 +422,8 @@ class handler(BaseHTTPRequestHandler):
                 "data_rows": len(df),
                 **({"fallback_note": fallback_note} if fallback_note else {}),
                 **({"fallback_error": fallback_error} if fallback_error else {}),
-                **({"identity_basis": "authorized GC=F/futures cache"} if source == "cache" and not spot_cache else
-                   {"identity_basis": "cTrader database spot cache"} if spot_cache else {}),
+                **({"identity_basis": "authorized GC=F/futures cache"} if source == "cache" and not spot_mode else
+                   {"identity_basis": "cTrader database spot cache"} if spot_mode else {}),
             }
             payload = {
                 "ok": not analysis_errors,
@@ -451,7 +466,11 @@ class handler(BaseHTTPRequestHandler):
                 for result in payload["backtests"]:
                     if not isinstance(result, dict):
                         raise ValueError("backtest result rows must be objects")
-                    expected_identity = {"symbol": "GC=F", "source": "futures", "interval": interval, "provider": "yfinance"}
+                    expected_identity = (
+                        {"symbol": "XAU/USD", "source": "spot", "interval": interval, "provider": "ctrader"}
+                        if spot_mode else
+                        {"symbol": "GC=F", "source": "futures", "interval": interval, "provider": "yfinance"}
+                    )
                     for key, expected in expected_identity.items():
                         if key in result and result[key] != expected:
                             raise ValueError(f"backtest result contains a conflicting {key}")
