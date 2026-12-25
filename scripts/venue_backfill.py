@@ -93,9 +93,11 @@ def main():
                     print(f'PAGE source={source} period={period} begin={dt.datetime.fromtimestamp(begin,dt.timezone.utc).isoformat()} end={dt.datetime.fromtimestamp(end,dt.timezone.utc).isoformat()} counts={counts}',flush=True)
                 except urllib.error.HTTPError as exc:
                     print(f'FAILED source={source} period={period} http={exc.code}',flush=True)
+                    with open(os.environ['GITHUB_OUTPUT'],'a') as output: output.write(f'diagnostic={source}_{period}_http_{exc.code}\n')
                     raise SystemExit(1)
                 except Exception as exc:
                     print(f'FAILED source={source} period={period} category={type(exc).__name__}',flush=True)
+                    with open(os.environ['GITHUB_OUTPUT'],'a') as output: output.write(f'diagnostic={source}_{period}_{type(exc).__name__}\n')
                     raise SystemExit(1)
                 if test: return
                 end=begin

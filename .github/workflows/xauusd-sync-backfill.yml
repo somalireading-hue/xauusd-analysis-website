@@ -205,3 +205,7 @@ jobs:
       - name: Venue test HTTP ${{ steps.backfill.outputs.http }}
         if: always() && (inputs.mode == 'venue_test' || inputs.mode == 'venue_backfill')
         run: true
+
+      - name: Direct result ${{ steps.backfill.outputs.diagnostic }}
+        if: always() && inputs.mode == 'venue_direct_test'
+        run: true
