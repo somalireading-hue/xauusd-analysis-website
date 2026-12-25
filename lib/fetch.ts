@@ -1,5 +1,6 @@
 import { getAnonClient } from "./supabase"
 import { readFuturesCandles, readSpotCandles } from "./candle-store"
+import { readCtraderSpotCandles } from "./ctraderSpot"
 import { STRATEGIES } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import type {
@@ -80,9 +81,9 @@ function identityRowsError(
   const marketMismatch = rows.some((row) => row?.symbol !== symbol || row?.interval !== interval ||
     (source != null && row?.source !== source))
   if (marketMismatch) return `${table} returned missing or mismatched market identity`
-  const expectedProvider = source === "futures" ? "yfinance" : source === "spot" ? "twelvedata" : null
-  const providerMismatch = rows.some((row) => expectedProvider &&
-    Object.prototype.hasOwnProperty.call(row, "provider") && row.provider !== expectedProvider)
+  const allowedProviders = source === "futures" ? ["yfinance"] : source === "spot" ? ["twelvedata", "ctrader"] : null
+  const providerMismatch = rows.some((row) => allowedProviders &&
+    Object.prototype.hasOwnProperty.call(row, "provider") && !allowedProviders.includes(row.provider))
   return providerMismatch ? `${table} returned missing or mismatched provider identity` : null
 }
 
@@ -175,8 +176,19 @@ export function selectLatestBacktestRun(rows: StrategyBacktestRow[]): {
 }
 
 async function getSpotDashboardData(supabase: any, interval: string): Promise<DashboardData> {
-  const [candlesRes, swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] = await Promise.all([
-    readSpotCandles(supabase, MARKET_SYMBOL, interval, Date.now(), 200),
+  // PRIMARY spot candles: cTrader database history (stored H1 + complete-M1
+  // tail, UTC-aggregated for 4H). The legacy Twelve Data scan cache is only a
+  // fallback when cTrader history is absent/insufficient — never mixed in.
+  const ctraderRes = await readCtraderSpotCandles(supabase, interval, Date.now(), 500)
+  const candlesRes = ctraderRes.candles.length >= 30
+    ? ctraderRes
+    : await (async () => {
+        const legacy = await readSpotCandles(supabase, MARKET_SYMBOL, interval, Date.now(), 200)
+        // Surface a cTrader read failure only when there is nothing to show;
+        // an empty legacy cache keeps its existing quality/error semantics.
+        return legacy.candles.length || !ctraderRes.error ? legacy : ctraderRes
+      })()
+  const [swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] = await Promise.all([
     query<SwingRow>(supabase, "smc_swings", MARKET_SYMBOL, interval, 30, "*", MARKET_SOURCE),
     query<BosRow>(supabase, "bos_choch_events", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),
     query<OrderBlockRow>(supabase, "order_blocks", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),

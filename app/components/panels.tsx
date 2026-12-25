@@ -197,7 +197,7 @@ export function FeedBadge({ data }: { data: DashboardData }) {
   return (
     <span
       className={`feed-badge ${ok ? "is-ok" : "is-dim"}`}
-      title={ok ? `verified Twelve Data XAU/USD spot · ${feedLabel(source)}` : `spot feed unverified: ${data.scan?.source ?? "no successful spot scan"}`}
+      title={ok ? `verified XAU/USD spot · cTrader database history · ${feedLabel(source)}` : `spot feed unverified: ${data.scan?.source ?? "no successful spot scan"}`}
     >
       <i />
       {ok ? SPOT_FEED_LABEL : "SPOT FEED UNVERIFIED"}

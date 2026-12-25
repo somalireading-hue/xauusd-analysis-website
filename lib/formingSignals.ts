@@ -120,7 +120,7 @@ function validClosedBars(
 
 function formingBar(candle: LiveCandle | null, now: number): OhlcBar | null {
   if (!candle || candle.symbol !== "XAU/USD" || candle.source !== "spot" ||
-      candle.provider !== "twelvedata" || candle.status !== "forming" || candle.closed !== false) {
+      (candle.provider !== "twelvedata" && candle.provider !== "ctrader") || candle.status !== "forming" || candle.closed !== false) {
     return null
   }
   const intervalMs = LIVE_CANDLE_INTERVAL_SECONDS[candle.interval] * 1000

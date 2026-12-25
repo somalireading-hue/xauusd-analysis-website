@@ -4,7 +4,7 @@ Everything futures in this repo, in one place. There is exactly **one** futures
 instrument: **`GC=F` / `source=futures`** (Yahoo Finance continuous futures via
 yfinance). Venue-level COMEX activity (`source=comex`, report 09) and the
 Strategy Lab (report 05) build on it but keep separate identities. Spot
-(`XAU/USD`/`spot`, Twelve Data) is a different instrument — see the identity
+(`XAU/USD`/`spot`, provider `ctrader`, cTrader database history) is a different instrument — see the identity
 doctrine in `../AGENT_REPORT.md`.
 
 ## 1. Futures feed (Python)

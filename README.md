@@ -14,7 +14,7 @@ Vercel schedule / manual scan
 Next.js server route ──HTTP POST──▶ Python /api/analyze
         │                              │
         │                              ├─ GC=F / futures (yfinance)
-        │                              └─ XAU/USD / spot (Twelve Data)
+        │                              └─ XAU/USD / spot (cTrader API → Supabase history)
         ▼
 Supabase: separate symbol + interval + source snapshots
         │
@@ -129,7 +129,7 @@ authorization-requiring runtime steps.
 | `PYTHON_SERVICE_URL` | dashboard server | Python service base URL |
 | `PYTHON_SERVICE_URL_PREVIEW` | dashboard preview only | Optional preview service override |
 | `SERVICE_BYPASS_SECRET` | dashboard server, optional | Vercel service-to-service protection bypass |
-| `TWELVE_DATA_API_KEY` | Python service, optional | Spot candles and current spot quotes; requests consume provider credits |
+| `TWELVE_DATA_API_KEY` | Python service, optional | Current spot quotes and legacy Python live/provisional endpoints only; spot candles/charts now come from cTrader database history (requests consume provider credits) |
 
 Supabase-side secrets for the cTrader minute feed (Edge Function secrets, set
 with `supabase secrets set` — never on Vercel and never in the database):

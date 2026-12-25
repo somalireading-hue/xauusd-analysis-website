@@ -44,7 +44,13 @@ test("dashboard scopes every read and retains exactly identified rows", async ()
       filter.column === "source" && filter.value === source))
     const sourceFilters = db.filters.filter((filter) => filter.column === "source")
     assert.ok(sourceFilters.length >= 10)
-    assert.ok(sourceFilters.every((filter) => filter.value === source))
+    // Spot candles now come primarily from cTrader database history
+    // (source=ctrader on xauusd_analysis_candles); every snapshot/scan read
+    // must still carry the market's canonical source.
+    const snapshotSourceFilters = sourceFilters.filter((filter) =>
+      filter.table !== "xauusd_analysis_candles" && filter.table !== "xauusd_candles")
+    assert.ok(snapshotSourceFilters.length >= 10)
+    assert.ok(snapshotSourceFilters.every((filter) => filter.value === source))
   }
 })
 

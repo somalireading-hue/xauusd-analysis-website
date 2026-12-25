@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto"
 import type { CandleRow, StrategySetup } from "./types"
 import { hasCompatibleCandleIdentity, validateCachedCandles } from "./candle-quality"
 import { readSpotCandles } from "./candle-store"
+import { CTRADER_SPOT_PROVIDER, CTRADER_SPOT_SOURCE, readCtraderSpotCandles } from "./ctraderSpot"
 import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation"
@@ -598,117 +599,22 @@ export async function runSpotInterval(
   }
 
   try {
-    const { data: cacheData, error: cacheError } = await supabase
-      .from("cache_meta")
-      .select("symbol, interval, last_fetched_at, rows, source")
-      .eq("symbol", SPOT_SYMBOL)
-      .eq("interval", interval)
-      .eq("source", MARKET_SOURCE)
-      .maybeSingle()
-    if (cacheError) return errorResult(`Spot cache check failed: ${cacheError.message}`)
-    if ((Array.isArray(cacheData) && cacheData.length > 1) ||
-        (cacheData != null && typeof cacheData !== "object")) {
-      return errorResult("Spot cache check returned ambiguous or malformed metadata")
-    }
-    const cache = Array.isArray(cacheData) ? cacheData[0] : cacheData
-    let validCache = cache?.symbol === SPOT_SYMBOL && cache?.interval === interval && cache?.source === MARKET_SOURCE
-    if (validCache) {
-      // Metadata alone is not enough: legacy spot rows may include forming,
-      // duplicate, or malformed candles. Validate the actual cache before it
-      // can suppress a provider refresh.
-      const cached = await readSpotCandles(supabase, SPOT_SYMBOL, interval, Date.now(), 500)
-      if (cached.error) return errorResult(`Spot cache candle check failed: ${cached.error}`)
-      const quality = cached.quality
-      if (!quality || quality.candles.length === 0 || quality.invalid > 0 || quality.duplicates > 0 ||
-          quality.excludedFuture > 0 || quality.excludedIncomplete > 0) {
-        validCache = false
-      }
-    }
-
-    if (validCache && cache?.last_fetched_at && (cache.rows ?? 0) > 0) {
-      const ageMs = Date.now() - Date.parse(cache.last_fetched_at)
-      if (!force && ageMs >= 0 && ageMs < 30 * 60 * 1000) {
-        return { interval, status: "skipped", symbol: SPOT_SYMBOL, rows: cache.rows, source: MARKET_SOURCE, note: "fresh spot snapshot" }
-      }
-      if (force && ageMs >= 0 && ageMs < 20_000) {
-        return { interval, status: "skipped", symbol: SPOT_SYMBOL, rows: cache.rows, source: MARKET_SOURCE, note: "spot cooldown" }
-      }
-    }
-
-    const serviceUrl = getPythonServiceUrl()
-    if (!serviceUrl) return errorResult("PYTHON_SERVICE_URL is not set")
-    const response = await fetch(`${serviceUrl}/api/analyze`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...getPythonServiceHeaders(),
-        ...(adminKey ? { "x-strategy-admin-key": adminKey } : {}),
-      },
-      body: JSON.stringify({
-        symbol: SPOT_SYMBOL,
-        interval,
-        period: "1mo",
-        source: MARKET_SOURCE,
-        swing_length: 5,
-        candle_limit: 500,
-        swing_limit: 200,
-      }),
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      cache: "no-store",
-    })
-    if (!response.ok) {
-      const body = await response.text().catch(() => "")
-      return errorResult(`service HTTP ${response.status}: ${body.slice(0, 300)}`)
-    }
-    const payload = await response.json().catch(() => null) as ServicePayload | null
-    if (!payload?.ok) return errorResult(payload?.error || "service returned no successful spot analysis")
-
-    // No claim, error row, cache mutation, or snapshot write occurs until the
-    // complete response has passed identity and timestamp validation.
-    const identityError = validateSpotPayload(payload)
-    if (identityError) return errorResult(identityError)
-    if (payload.interval !== interval || payload.meta?.interval !== interval ||
-        payload.meta?.symbol !== SPOT_SYMBOL || payload.meta?.source !== MARKET_SOURCE ||
-        payload.provider !== "twelvedata" || payload.meta?.provider !== "twelvedata") {
-      return errorResult("spot verification failed: response interval/identity/provider does not match the request; no rows written")
-    }
-    const timestampError = validateServiceTimestamps(payload as unknown as Record<string, unknown>, Date.now())
-    if (timestampError) return errorResult(`${timestampError}; no rows written`)
-    const now = Date.now()
-    const validated = normalizeSpotCandles(payload.candles, now, {
-      symbol: SPOT_SYMBOL,
-      interval,
-      source: MARKET_SOURCE,
-      provider: "twelvedata",
-    })
-    if (validated.error) return errorResult(validated.error)
-    const intervalMs = (interval === "4h" ? 4 * 60 * 60 * 1000 : 60 * 60 * 1000)
-    if (validated.candles.some((candle) => Date.parse(candle.time) + intervalMs > now)) {
-      return errorResult("spot verification failed: forming candle returned; no rows written")
-    }
-    for (const key of SNAPSHOT_KEYS) {
-      const rows = payload[key]
-      if (rows == null) continue
-      const identityError = snapshotRowIdentityError(rows, key, SPOT_SYMBOL, interval, MARKET_SOURCE, "twelvedata")
-      if (identityError) return errorResult(`${identityError}; no rows written`)
-    }
-
-    // A mismatched legacy cache must never trigger a cooldown skip. Force the
-    // claim in that case with a zero cooldown; valid caches retain normal cadence.
+    // Claim first (futures pattern): DB claims + cache guard dedupe cron and
+    // manual runs; no provider credits are spent on a skipped scan.
     const claimResponse = await supabase.rpc("claim_strategy_scan", {
       p_symbol: SPOT_SYMBOL,
       p_interval: interval,
       p_run_id: runId,
-      p_force: force || !validCache,
+      p_force: force,
       p_cache_guard_seconds: 1800,
-      p_force_cooldown_seconds: validCache ? FORCE_COOLDOWN_SECONDS : 0,
+      p_force_cooldown_seconds: FORCE_COOLDOWN_SECONDS,
       p_lease_seconds: SCAN_LEASE_SECONDS,
     })
-    if (claimResponse?.error) throw new Error(claimResponse.error.message)
+    if (claimResponse?.error) return fail(`Spot scan claim failed: ${claimResponse.error.message}`)
     const claim = claimOf(claimResponse?.data)
-    if (!claim) throw new Error("Spot scan claim returned no state")
+    if (!claim) return fail("Spot scan claim returned no state")
     if (claim.status !== "claimed") {
-      if (claim.status === "error") return errorResult(claim.reason ?? "Spot scan claim failed")
+      if (claim.status === "error") return fail(claim.reason ?? "Spot scan claim failed")
       return {
         interval,
         status: "skipped",
@@ -719,6 +625,91 @@ export async function runSpotInterval(
       }
     }
     claimed = true
+
+    // PRIMARY spot source: cTrader database history (Edge-synced from the
+    // cTrader API). Twelve Data is never fetched for spot candles here.
+    const read = await readCtraderSpotCandles(supabase, interval, Date.now(), 500)
+    if (read.error) return fail(`cTrader spot history read failed: ${read.error}; no rows written`)
+    if (read.candles.length < 30) {
+      return fail(`cTrader spot history has only ${read.candles.length} closed candles in the database; at least 30 are required; no rows written`)
+    }
+    const inputCandles = read.candles.map((candle) => ({
+      symbol: SPOT_SYMBOL,
+      interval,
+      source: CTRADER_SPOT_SOURCE,
+      provider: CTRADER_SPOT_PROVIDER,
+      time: candle.time,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      volume: candle.volume,
+    }))
+
+    const serviceUrl = getPythonServiceUrl()
+    if (!serviceUrl) return fail("PYTHON_SERVICE_URL is not set")
+    const response = await fetch(`${serviceUrl}/api/analyze`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...getPythonServiceHeaders(),
+        ...(adminKey ? { "x-strategy-admin-key": adminKey } : {}),
+      },
+      body: JSON.stringify({
+        symbol: SPOT_SYMBOL,
+        source: "cache",
+        provider: CTRADER_SPOT_PROVIDER,
+        interval,
+        swing_length: 5,
+        candle_limit: 500,
+        swing_limit: 200,
+        candles: inputCandles,
+      }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      cache: "no-store",
+    })
+    if (!response.ok) {
+      const body = await response.text().catch(() => "")
+      return fail(`service HTTP ${response.status}: ${body.slice(0, 300)}; no rows written`)
+    }
+    const payload = await response.json().catch(() => null) as ServicePayload | null
+    if (!payload?.ok) return fail(`${payload?.error || "service returned no successful spot analysis"}; no rows written`)
+
+    // No snapshot write occurs until the complete response has passed
+    // identity, provider, and timestamp validation.
+    const identityError = validateSpotPayload(payload)
+    if (identityError) return fail(`${identityError}; no rows written`)
+    if (payload.interval !== interval || payload.meta?.interval !== interval ||
+        payload.meta?.symbol !== SPOT_SYMBOL || payload.meta?.source !== MARKET_SOURCE ||
+        payload.provider !== CTRADER_SPOT_PROVIDER || payload.meta?.provider !== CTRADER_SPOT_PROVIDER) {
+      return fail("spot verification failed: response interval/identity/provider does not match the cTrader spot request; no rows written")
+    }
+    const timestampError = validateServiceTimestamps(payload as unknown as Record<string, unknown>, Date.now())
+    if (timestampError) return fail(`${timestampError}; no rows written`)
+    const now = Date.now()
+    const validated = normalizeSpotCandles(payload.candles, now, {
+      symbol: SPOT_SYMBOL,
+      interval,
+      source: MARKET_SOURCE,
+      provider: CTRADER_SPOT_PROVIDER,
+    })
+    if (validated.error) return fail(`${validated.error}; no rows written`)
+    const intervalMs = (interval === "4h" ? 4 * 60 * 60 * 1000 : 60 * 60 * 1000)
+    if (validated.candles.some((candle) => Date.parse(candle.time) + intervalMs > now)) {
+      return fail("spot verification failed: forming candle returned; no rows written")
+    }
+    // The analyzed window must be exactly the cTrader database window sent.
+    const sentTimes = new Set(inputCandles.map((candle) => Date.parse(candle.time)))
+    if (validated.candles.length !== inputCandles.length ||
+        validated.candles.some((candle) => !sentTimes.has(Date.parse(candle.time)))) {
+      return fail("spot verification failed: analyzed candles do not match the cTrader database window; no rows written")
+    }
+    for (const key of SNAPSHOT_KEYS) {
+      const rows = payload[key]
+      if (rows == null) continue
+      const rowIdentityError = snapshotRowIdentityError(rows, key, SPOT_SYMBOL, interval, MARKET_SOURCE, CTRADER_SPOT_PROVIDER)
+      if (rowIdentityError) return fail(`${rowIdentityError}; no rows written`)
+    }
 
     const candles = validated.candles
     const dbPayload = {
@@ -737,7 +728,14 @@ export async function runSpotInterval(
       wave_direction: payload.wave_direction ?? null,
       exhaustion: payload.exhaustion ?? null,
       latest_close: candles[candles.length - 1]?.close ?? null,
-      data_quality: payload.meta?.data_quality ?? null,
+      // Provider provenance for the canonical spot cache: candles originate
+      // from the cTrader API via database history (source=ctrader rows).
+      data_quality: {
+        ...(payload.meta?.data_quality ?? {}),
+        provider: CTRADER_SPOT_PROVIDER,
+        spot_candle_source: "cTrader database history (xauusd_analysis_candles)",
+        ctrader_environment: read.environment,
+      },
     }
 
     let saved: any = null
@@ -791,7 +789,7 @@ export async function runSpotInterval(
       source: MARKET_SOURCE,
       rows: candles.length,
       confirmed: true,
-      note: `Saved ${candles.length} closed spot candles atomically`,
+      note: `Saved ${candles.length} closed cTrader spot candles atomically from database history`,
     }
   } catch (cause) {
     return fail(cause instanceof Error ? cause.message : String(cause))

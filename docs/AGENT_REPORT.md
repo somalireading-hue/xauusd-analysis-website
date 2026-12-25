@@ -66,7 +66,7 @@ either direction for explicit requests:
 | Symbol | Source | Meaning | Provider | Used for |
 |---|---|---|---|---|
 | `GC=F` | `futures` | CME gold futures (continuous) | Yahoo Finance via yfinance | Futures scan, Strategy Lab, paper journal, futures quote |
-| `XAU/USD` | `spot` | OTC spot gold | Twelve Data | Spot dashboard panes, PO3, live candle, Module 2 5m |
+| `XAU/USD` | `spot` | OTC spot gold | **cTrader API** (Edge-synced to Supabase `xauusd_candles`/`xauusd_analysis_candles`; provider label `ctrader`) | Spot dashboard panes, PO3, live candle, Module 2 5m — all read database history via `lib/ctraderSpot.ts`; Twelve Data remains only for the price quote card, the provisional-analysis endpoint, and Module 2 emergency fallback |
 | `GC=F` | `cache` | Cached futures candles for backtest only | Supabase `candles` (must be futures-labeled) | Authorized Strategy Lab backtest (`backtest:true` + admin key) |
 | `XAUUSD` (M1) | cTrader demo/live | Broker spot minutes | cTrader Open API | `/ctrader` chart, Intelligence history |
 | `GC=F` | `comex` (venue) | COMEX futures activity, 1 contract = 100 oz | Yahoo (venue adapters) | Gold Intensity + venue history |

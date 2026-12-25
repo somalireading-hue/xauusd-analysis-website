@@ -26,7 +26,8 @@ export function feedLabel(source: string | null | undefined): string {
   if (value.includes("yfinance") && value.includes("twelvedata")) {
     return "GC=F futures + TwelveData spot"
   }
-  if (value.includes("twelvedata") || value === "spot") return "TwelveData spot"
+  if (value.includes("twelvedata")) return "TwelveData spot (legacy)"
+  if (value === "spot") return "XAU/USD spot"
   if (value.includes("yfinance") || value === "futures" || value === "gc=f") {
     return "GC=F futures · Yahoo proxy"
   }

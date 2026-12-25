@@ -89,6 +89,45 @@ test("spot candle validation normalizes explicit offsets and rejects naive or fu
   }
 })
 
+function ctraderAnalysisRows(count = 70) {
+  const lastClosedHour = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000
+  return Array.from({ length: count }, (_, i) => {
+    const ts = lastClosedHour - (count - 1 - i) * 3_600_000
+    return {
+      ts: new Date(ts).toISOString(), o: 100, h: 102, l: 99, c: 101,
+      activity: 5, environment: "demo", fetched_at: new Date().toISOString(),
+    }
+  })
+}
+
+function spotScanMock(tables: string[], writes: string[]) {
+  const analysisRows = ctraderAnalysisRows()
+  const builderFor = (table: string) => {
+    tables.push(table)
+    const builder: any = {
+      select: () => builder,
+      eq: () => builder,
+      order: () => builder,
+      limit: () => builder,
+      maybeSingle: async () => ({ data: null, error: null }),
+      insert: () => { writes.push(`${table}:insert`); return Promise.resolve({ error: null }) },
+      upsert: () => { writes.push(`${table}:upsert`); return Promise.resolve({ error: null }) },
+      delete: () => { writes.push(`${table}:delete`); return builder },
+      then: (resolve: any, reject: any) => Promise.resolve({
+        data: table === "xauusd_analysis_candles" ? analysisRows : [],
+        error: null,
+      }).then(resolve, reject),
+    }
+    return builder
+  }
+  return {
+    from: (table: string) => builderFor(table),
+    rpc: async (name: string) => name === "claim_strategy_scan"
+      ? { data: [{ status: "claimed", retry_after: 0, reason: "claimed" }], error: null }
+      : { data: { ok: true }, error: null },
+  }
+}
+
 test("a misidentified service response cannot write futures rows as spot", async () => {
   const originalFetch = globalThis.fetch
   const originalServiceUrl = process.env.PYTHON_SERVICE_URL
@@ -109,29 +148,17 @@ test("a misidentified service response cannot write futures rows as spot", async
     )
   }
 
-  const supabase = {
-    from(table: string) {
-      tables.push(table)
-      const builder: any = {
-        select: () => builder,
-        eq: () => builder,
-        maybeSingle: async () => ({ data: null }),
-        insert: () => { writes.push(`${table}:insert`); return Promise.resolve({ error: null }) },
-        upsert: () => { writes.push(`${table}:upsert`); return Promise.resolve({ error: null }) },
-        delete: () => { writes.push(`${table}:delete`); return builder },
-      }
-      return builder
-    },
-  }
+  const supabase = spotScanMock(tables, writes)
 
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
     const results = await runScan(supabase, { market: "spot" })
     assert.equal(results.length, 2)
     assert.ok(results.every((result) => result.status === "error" && result.error?.includes("no rows written")))
-    assert.ok(requests.every((request) => request.body.symbol === "XAU/USD" && request.body.source === "spot"))
-    assert.deepEqual(writes, [])
-    assert.ok(tables.every((table) => table === "cache_meta" || table === "scan_runs"))
+    assert.ok(requests.every((request) => request.body.symbol === "XAU/USD" && request.body.source === "cache" && request.body.provider === "ctrader"))
+    assert.deepEqual(writes.filter((write) => !write.startsWith("scan_runs:")), [])
+    assert.ok(tables.every((table) =>
+      table === "xauusd_analysis_candles" || table === "xauusd_candles" || table === "scan_runs"))
   } finally {
     globalThis.fetch = originalFetch
     if (originalServiceUrl === undefined) delete process.env.PYTHON_SERVICE_URL
@@ -146,28 +173,19 @@ test("a naive service candle cannot reach any Supabase write", async () => {
   globalThis.fetch = async () => new Response(JSON.stringify({
     ok: true,
     symbol: MARKET_SYMBOL,
+    interval: "1h",
     source: MARKET_SOURCE,
-    candles: [{ symbol: "XAU/USD", interval: "1h", source: "spot", time: "2020-01-02 00:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }],
+    provider: "ctrader",
+    meta: { symbol: MARKET_SYMBOL, interval: "1h", source: MARKET_SOURCE, provider: "ctrader" },
+    candles: [{ symbol: "XAU/USD", interval: "1h", source: "spot", provider: "ctrader", time: "2020-01-02 00:00:00", open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }],
   }), { status: 200, headers: { "Content-Type": "application/json" } })
-  const supabase = {
-    from(table: string) {
-      const builder: any = {
-        select: () => builder,
-        eq: () => builder,
-        maybeSingle: async () => ({ data: null }),
-        insert: () => { writes.push(`${table}:insert`); return Promise.resolve({ error: null }) },
-        upsert: () => { writes.push(`${table}:upsert`); return Promise.resolve({ error: null }) },
-        delete: () => { writes.push(`${table}:delete`); return builder },
-      }
-      return builder
-    },
-  }
+  const supabase = spotScanMock([], writes)
 
   try {
     process.env.PYTHON_SERVICE_URL = "https://service.example"
     const results = await runScan(supabase, { market: "spot" })
     assert.ok(results.every((result) => result.status === "error" && result.error?.includes("no rows written")))
-    assert.deepEqual(writes, [])
+    assert.deepEqual(writes.filter((write) => !write.startsWith("scan_runs:")), [])
   } finally {
     globalThis.fetch = originalFetch
     if (originalServiceUrl === undefined) delete process.env.PYTHON_SERVICE_URL

@@ -1,31 +1,38 @@
 # 07 — Live candle, provisional & forming candle report
 
-Read-only **spot-only** (`XAU/USD`/`spot`, Twelve Data) live surfaces. Futures
+Read-only **spot-only** (`XAU/USD`/`spot`, provider `ctrader`; cTrader database history — see `lib/ctraderSpot.ts`) live surfaces. Futures
 has no live-candle path — by design (identity doctrine).
 
 ## Endpoint chain
 
 `GET /api/live-candle?interval=1h|4h[&history=1][&analysis=1]`
 (`app/api/live-candle/route.ts`) → `lib/liveCandles.ts:getLiveCandle` /
-`getLiveCandleHistory` (15s / 45s-analysis timeouts) → Python
-`service/api/live_candle.py` → `service/lib/feeds.py`:
-`fetch_spot_live_candle`, `fetch_spot_live_history`,
-`fetch_spot_provisional_payload`.
+`getLiveCandleHistory` (15s; 45s only for provisional analysis) →
+**primary: cTrader database history** via `lib/ctraderSpot.ts` — stored H1
+(closed) + M1 tail aggregated into complete 1h/4h buckets + current-bucket
+forming bar (`lib/liveCandles.ts:getCtraderLiveHistory`).
 
-Response/model layer: `lib/liveCandleModel.ts` (446 lines —
-`LIVE_CANDLE_INTERVALS`, `normalizeLiveCandle`, `selectLiveHistory` with
-`LIVE_HISTORY_MAX_AGE_MS` 5 min, quality/staleness handling) and
-`lib/provisionalModel.ts` (`status:"provisional"`, `official:false`,
-`candleStatus:"forming"` — enforced types, not just labels).
+Response/model layer: `lib/liveCandleModel.ts` (`LIVE_CANDLE_INTERVALS`,
+`normalizeLiveCandle`, `selectLiveHistory` with `LIVE_HISTORY_MAX_AGE_MS`
+5 min, quality/staleness handling; provider is now `ctrader`, or legacy
+`twelvedata` on the provisional path) and `lib/provisionalModel.ts`
+(`status:"provisional"`, `official:false`, `candleStatus:"forming"` —
+enforced types, not just labels).
 
 ## Modes (never blur them)
 
-1. **Live candle (default):** one validated *forming* candle. Display-only.
+1. **Live candle (default):** one validated *forming* candle from cTrader
+   database history (current-bucket M1 tail; closed-only when no current
+   minutes exist — never fabricated). Display-only.
 2. **History (`history=1`):** validated closed+forming bars for charting
-   (`LiveCandles.tsx` context, `lib/liveChart.ts:resolveLiveChartHistory`).
-   Feeds the fresher spot chart bars over cached scan overlays (report 02).
-3. **Provisional analysis (`analysis=1`):** one bounded 200-row Twelve Data
-   request; the SMC engine runs only on the latest contiguous closed segment
+   from cTrader database tables (`LiveCandles.tsx` context,
+   `lib/liveChart.ts:resolveLiveChartHistory`). Feeds the fresher spot
+   chart bars over cached scan overlays (report 02). The Python/Twelve Data
+   history path is no longer used here.
+3. **Provisional analysis (`analysis=1`):** legacy path — one bounded
+   200-row Twelve Data request via the Python service
+   (`fetch_spot_provisional_payload`); the SMC engine runs only on the
+   latest contiguous closed segment
    + forming bar (gaps reported, never bridged). Output nested under
    `provisional` with EMA/RSI/ATR + `provisionalSignals` — explicitly
    non-official. **No** strategy setups, scans, persistence, backtests, or

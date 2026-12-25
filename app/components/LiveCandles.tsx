@@ -16,7 +16,7 @@ import {
   type LiveCandlePayload,
 } from "@/lib/liveCandleModel"
 
-// One 1h and one 4h history request cost two Twelve Data credits per cycle.
+// History reads come from cTrader database tables (no provider credits).
 // 60s keeps display history fresh while staying well inside provider minute budgets.
 const REFRESH_MS = 60_000
 
