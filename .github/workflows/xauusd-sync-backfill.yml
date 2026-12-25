@@ -102,9 +102,9 @@ jobs:
                   # Print only safe numeric range/counts (never raw upstream/auth bodies).
                   if [ "${status}" != 200 ]; then echo "FAILED source=${source} period=${period} page=${page} status=${status}"; exit 1; fi
                   python3 - "${body}" "${source}" "${period}" "${page}" <<'PYCODE'
-import json,sys
-r=json.load(open(sys.argv[1])); print('PAGE source=%s period=%s page=%s begin=%s end=%s returned=%s submitted=%s h4=%s' % (sys.argv[2],sys.argv[3],sys.argv[4],r.get('requested',{}).get('begin'),r.get('requested',{}).get('end'),r.get('returned'),r.get('submitted'),r.get('period_counts',{}).get('H4')))
-PYCODE
+          import json,sys
+          r=json.load(open(sys.argv[1])); print('PAGE source=%s period=%s page=%s begin=%s end=%s returned=%s submitted=%s h4=%s' % (sys.argv[2],sys.argv[3],sys.argv[4],r.get('requested',{}).get('begin'),r.get('requested',{}).get('end'),r.get('returned'),r.get('submitted'),r.get('period_counts',{}).get('H4')))
+          PYCODE
                   end=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("next_end") or "")' "${body}")
                   rm -f "${body}"
                   if [ -z "${end}" ]; then break; fi
