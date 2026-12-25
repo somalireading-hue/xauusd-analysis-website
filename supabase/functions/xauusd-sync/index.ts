@@ -367,8 +367,12 @@ async function runBackfill(env: ServiceEnv, supabase: Supabase, params: URLSearc
   const periodKey = (params.get("period") ?? "M1").toUpperCase() as PeriodKey
   const period = PERIOD[periodKey]
   const periodMs = period != null ? PERIOD_MS[period] : undefined
-  if (period == null || periodMs == null) {
-    throw new CTraderError("CTRADER_UNSUPPORTED_PERIOD", 0)
+  // CRITICAL: xauusd_candles is an M1-only table with ts as its primary key.
+  // Writing M5/M15/H1 into it would silently overwrite M1 rows and poison
+  // the chart. Higher-timeframe backfill requires the separate, additive
+  // source+period-keyed table and its approved migration first.
+  if (period !== PERIOD.M1 || periodMs == null) {
+    throw new CTraderError("CTRADER_UNSUPPORTED_PERIOD_STORAGE", 0)
   }
 
   const requestedCount = Number(params.get("count") ?? MAX_TRENDBARS_PER_REQUEST)

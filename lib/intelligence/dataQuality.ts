@@ -46,6 +46,9 @@ export function isSpotMarketClosed(nowMs: number): boolean {
   const d = new Date(nowMs)
   const day = d.getUTCDay() // 0 Sun … 6 Sat
   const minutes = d.getUTCHours() * 60 + d.getUTCMinutes()
+  // Christmas: brokers commonly suspend XAUUSD trading on December 25.
+  // This is a conservative closure indicator, not broker-specific proof.
+  if (d.getUTCMonth() === 11 && d.getUTCDate() === 25) return true
   if (day === 6) return true // Saturday
   if (day === 0 && minutes < 22 * 60) return true // Sunday before open
   if (day === 5 && minutes >= 21 * 60) return true // Friday after close

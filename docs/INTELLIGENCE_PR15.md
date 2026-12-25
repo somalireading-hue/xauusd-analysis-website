@@ -28,3 +28,9 @@ This is an **experimental decision-support page** at `/intelligence`, separate f
 - External manual action remains: create (not just test-run) the cron-job.org recurring 1-minute POST schedule to `/api/cron/ctrader-sync` with `Authorization: Bearer <CRON_SECRET>`; do not disclose the secret in documentation or logs. Live cTrader account verification is incomplete.
 - Not yet delivered: authenticated quote/tick history retrieval, historical spread audit, durable signal transitions/targets, robust broker holiday calendar, source-separated cTrader integration into the existing four-venue baseline, benchmark-backed performance statistics, and annotated persisted-signal chart. These should be follow-up work rather than fabricated successes.
 - Rollback: no database migration. Revert this PR to remove `/intelligence` and the pure analysis code; the PR #13 metric fix can be kept independently. No destructive database operation is needed.
+
+> **Superseded model notice (PR #15 continuation):** The M15/M5/PO3-gated
+> description above documents the first iteration, not the current main signal.
+> See [INTELLIGENCE_PR15_CONTINUATION.md](./INTELLIGENCE_PR15_CONTINUATION.md)
+> for the 4H → 1H → 15M model, optional PO3 and approval blockers. Do not use
+> the old walk-forward report as evidence for the replacement model.
