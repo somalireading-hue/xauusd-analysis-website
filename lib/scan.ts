@@ -204,6 +204,20 @@ function snapshotRowIdentityError(
   return null
 }
 
+/** Supabase/PostgREST errors are plain objects ({message, code, ...}), not
+ * Error instances — String(err) would print "[object Object]" in scan
+ * feedback and persisted scan_runs rows. Extract the real message + code. */
+export function rpcErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (error && typeof error === "object") {
+    const e = error as { message?: unknown; code?: unknown }
+    if (typeof e.message === "string" && e.message) {
+      return e.code != null && String(e.code) ? `${e.message} [${String(e.code)}]` : e.message
+    }
+  }
+  return String(error)
+}
+
 async function readCacheSource(supabase: any, interval: string): Promise<{
   source: string | null
   error: string | null
@@ -542,7 +556,7 @@ export async function runFuturesInterval(
           note: `Saved ${confirmed.rows} closed candles; success confirmed by operation run ID after a lost response. Journal counters are unavailable for this response.`,
         }
       }
-      const message = saveError instanceof Error ? saveError.message : String(saveError)
+      const message = rpcErrorMessage(saveError)
       return fail(`Atomic scan save failed and was not confirmed: ${message}`)
     }
     claimed = false // The save RPC released its claim in the same transaction.
@@ -778,7 +792,7 @@ export async function runSpotInterval(
           note: "Spot snapshot saved; success confirmed by operation run ID after a lost response.",
         }
       }
-      const message = saveError instanceof Error ? saveError.message : String(saveError)
+      const message = rpcErrorMessage(saveError)
       return fail(`Atomic spot scan save failed and was not confirmed: ${message}`)
     }
     claimed = false
