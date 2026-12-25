@@ -1,0 +1,154 @@
+# Manual, phone-friendly backfill driver for the cTrader `xauusd-sync` Edge
+# Function (version 2, verify_jwt=true).
+#
+# This workflow does NOT deploy anything and does NOT run automatically —
+# it is workflow_dispatch only. It only *invokes* the already-deployed
+# function over HTTPS.
+#
+# What it does:
+#   - Builds the function URL from SUPABASE_PROJECT_REF.
+#   - Calls `action=backfill` for the chosen window(s) with a service-role
+#     Bearer (this satisfies the function's verify_jwt=true). The function
+#     writes H1/M15/M5 bars to `xauusd_analysis_candles` — never to the M1
+#     table `xauusd_candles`.
+#   - Prints ONLY safe fields: period, date range, bars fetched/written, and
+#     success/failure. Tokens, request/response headers and raw error bodies
+#     are never echoed (GitHub also masks secret values in any log output).
+#
+# Safety properties:
+#   - One run at a time: a concurrency group queues new runs behind an
+#     in-progress one (never parallel).
+#   - Rate-limited: a deliberate pause between sequential windows.
+#   - Safe to re-run: the function upserts with ignoreDuplicates, so repeating
+#     a window writes nothing new and a partially-completed run can simply be
+#     repeated.
+#   - Stop on first failure: the job exits non-zero on the first bad window,
+#     so later windows (in full_backfill) are skipped.
+#
+# Secrets (GitHub Actions *repo* secrets — never printed):
+#   SUPABASE_PROJECT_REF      project ref, e.g. "abcdefghijklmnop" (URL only)
+#   SUPABASE_SERVICE_ROLE_KEY service-role JWT, used only as the verify_jwt
+#                             Bearer when invoking the function
+#
+# PREREQUISITE: the `xauusd_analysis_candles` table must already exist in the
+# project (created out-of-band or by a migration). This workflow does NOT
+# create it. If the table is missing the backfill will report a failure.
+
+name: xauusd-sync backfill (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: >-
+          h1_test = small H1 test, 22–23 Dec 2026 (default; safe to tap from a
+          phone).
+          full_backfill = H1 + M15 for ~6 months and M5 for ~30 trading days.
+          Choose full_backfill deliberately — it is a large, multi-window run.
+        required: true
+        type: choice
+        default: h1_test
+        options:
+          - h1_test
+          - full_backfill
+
+# Minimal permissions: the job only calls the deployed function over HTTPS.
+permissions:
+  contents: read
+
+# One run at a time. A new run queues behind an in-progress one.
+concurrency:
+  group: xauusd-sync-backfill
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    name: backfill (${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - name: Run backfill via xauusd-sync function
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_PROJECT_REF}" ] || [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
+            echo "Missing required secret(s): SUPABASE_PROJECT_REF and/or SUPABASE_SERVICE_ROLE_KEY."
+            exit 1
+          fi
+
+          FUNC_URL="https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/xauusd-sync"
+          NOW_MS=$(date -u +%s%3N)
+
+          # Build the list of windows to backfill for this run.
+          # Each entry: PERIOD:FROM_MS:TO_MS
+          WINDOWS=()
+          if [ "${MODE}" = "full_backfill" ]; then
+            SIX_MONTHS_MS=$(date -u -d "6 months ago" +%s%3N)   # ~182d, under the 190d function cap
+            M5_FROM_MS=$(date -u -d "45 days ago" +%s%3N)       # ~30 trading days (covers weekends + holidays)
+            WINDOWS+=("H1:${SIX_MONTHS_MS}:${NOW_MS}")
+            WINDOWS+=("M15:${SIX_MONTHS_MS}:${NOW_MS}")
+            WINDOWS+=("M5:${M5_FROM_MS}:${NOW_MS}")
+          else
+            # Default small H1 test: 22–23 Dec 2026 (both market-open days).
+            FROM_MS=$(date -u -d "2026-12-22T00:00:00Z" +%s%3N)
+            TO_MS=$(date -u -d "2026-12-23T23:59:59Z" +%s%3N)
+            WINDOWS+=("H1:${FROM_MS}:${TO_MS}")
+          fi
+
+          TOTAL=${#WINDOWS[@]}
+          IDX=0
+          for entry in "${WINDOWS[@]}"; do
+            IDX=$((IDX + 1))
+            PERIOD="${entry%%:*}"
+            REST="${entry#*:}"
+            FROM="${REST%%:*}"
+            TO="${REST##*:}"
+
+            RANGE_FROM=$(date -u -d "@$((FROM / 1000))" +%Y-%m-%dT%H:%M:%SZ)
+            RANGE_TO=$(date -u -d "@$((TO / 1000))" +%Y-%m-%dT%H:%M:%SZ)
+            echo "WINDOW: period=${PERIOD} range=${RANGE_FROM}..${RANGE_TO}"
+
+            BODY=$(mktemp)
+            # No -v, no echo of the token; GitHub masks secret values anyway.
+            HTTP_CODE=$(curl -sS -o "${BODY}" -w '%{http_code}' \
+              --max-time 150 \
+              -X POST "${FUNC_URL}?action=backfill&period=${PERIOD}&from=${FROM}&to=${TO}&count=1000" \
+              -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+              -H "Content-Type: application/json" \
+              --data '{}')
+
+            # Extract ONLY safe fields (never the raw body, tokens, or headers).
+            OK=$(jq -r '.ok // empty' "${BODY}" 2>/dev/null || true)
+            FETCHED=$(jq -r '.rows // empty' "${BODY}" 2>/dev/null || true)
+            WRITTEN=$(jq -r '.written // empty' "${BODY}" 2>/dev/null || true)
+            TRUNC=$(jq -r '.truncated // empty' "${BODY}" 2>/dev/null || true)
+            NEXTTO=$(jq -r '.nextTo // empty' "${BODY}" 2>/dev/null || true)
+            ERRCODE=$(jq -r '.error // empty' "${BODY}" 2>/dev/null || true)
+
+            if [ "${HTTP_CODE}" = "200" ] && [ "${OK}" = "true" ]; then
+              echo "RESULT: period=${PERIOD} status=${HTTP_CODE} fetched=${FETCHED:-0} written=${WRITTEN:-0} truncated=${TRUNC:-false}"
+              if [ "${TRUNC}" = "true" ] && [ -n "${NEXTTO}" ]; then
+                echo "RESULT: truncated — resume later with to=${NEXTTO}"
+              fi
+              echo "RESULT: success"
+            else
+              echo "RESULT: period=${PERIOD} status=${HTTP_CODE} fetched=${FETCHED:-0} written=${WRITTEN:-0}"
+              echo "RESULT: failure code=${ERRCODE:-UNKNOWN}"
+              rm -f "${BODY}"
+              exit 1
+            fi
+
+            rm -f "${BODY}"
+
+            # Rate-limit pause between sequential windows (not after the last).
+            if [ "${IDX}" -lt "${TOTAL}" ]; then
+              echo "PAUSE: waiting 30s before next window (rate limit)…"
+              sleep 30
+            fi
+          done
+
+          echo "DONE: ${MODE} completed — ${TOTAL} window(s) written to xauusd_analysis_candles."
