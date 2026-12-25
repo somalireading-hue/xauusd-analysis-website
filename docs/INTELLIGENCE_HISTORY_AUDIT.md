@@ -18,3 +18,14 @@ The composite primary key prevents same-source/environment/symbol/period/time du
 Consecutive-series gaps larger than one interval (not automatically errors; market closures are included): H1 130 (99 two-hour, 26 >12-hour); H4 26 (25 × 52-hour, 1 × 53-hour); M15 130 (99 × 75-minute, 26 >12-hour); M5 32 (25 × 65-minute, 6 >12-hour). Remaining longer gaps include weekends, holiday closures and partial backfill edges. Calendar-aware gap audit and source continuity checks are required before treating every interval as missing data.
 
 **Security finding:** `verify_jwt=true` at the gateway is not a service-role authorization check. The deployed handler currently does not check token role before dispatching `sync` or `backfill`; anon JWTs may be accepted. PR #15 contains a service-role-only POST guard, **not deployed**. Do not invoke write-capable requests with an anon key. Request approval before deploying the guard. A successful M1 sync via the protected Vercel cron route was previously verified with 10 fetched/0 changed during Christmas; no new live candle was claimed. No fresh sync or anon denial was run in this audit.
+
+## Walk-forward status
+
+An offline, read-only replay runner is provided at `scripts/intelligence-backtest.ts`.
+It requires a complete source-separated JSON export (`h4`, `h1`, `m15`) that is
+not available inside this sandbox; no production backtest statistics have been
+computed or claimed. The split is chronological 70/30, with an 8h purge before
+the untouched test period, spread sensitivity 0.20/0.35/0.50 USD, stop-first
+intrabar ordering, and session breakdown. Zero historical bid/ask is available:
+all spreads are assumptions, never described as real execution prices. Do not
+use the prior M15/M5/PO3 walk-forward report as evidence for this hierarchy.
