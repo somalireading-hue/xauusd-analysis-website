@@ -198,6 +198,11 @@ interface Props {
    */
   candleRangeOnly?: boolean
   /**
+   * Open showing only the most recent N bars while keeping the full supplied
+   * history available to pan/zoom. Omit to fit all supplied bars.
+   */
+  initialVisibleBars?: number
+  /**
    * Enable the tap-to-learn label feature with these base legend label keys
    * (tappable legend chips below the chart plus tapping labels/markers/tags on
    * the chart canvas). Omit to leave the chart completely unchanged (PO3 / M2).
@@ -649,6 +654,7 @@ export default function CandleChart({
   cachedOverlays = false,
   overlaySourceLabel,
   candleRangeOnly = false,
+  initialVisibleBars,
   labelGuide,
 }: Props) {
   const hasLabelGuide = Boolean(labelGuide && labelGuide.length > 0)
@@ -882,7 +888,7 @@ export default function CandleChart({
         : liveHistory?.mode === "provider"
           ? `PROVIDER CLOSED HISTORY · NO CURRENT FORMING BAR · ${liveCandleInterval.toUpperCase()}`
           : liveCandlePayload?.history?.length
-            ? `${liveCandlePayload.provider === "ctrader" ? "CTRADER" : "PROVIDER"} HISTORY STALE · LAST BAR ${utcClock(liveCandlePayload.history[liveCandlePayload.history.length - 1].time)} UTC · ${liveCandleInterval.toUpperCase()}`
+            ? `${liveCandlePayload.provider === "ctrader" ? "CTRADER" : "PROVIDER"} HISTORY STALE · LAST BAR ${utcClock(liveCandlePayload.history[liveCandlePayload.history.length - 1].time)} · ${liveCandleInterval.toUpperCase()}`
             : "LIVE PROVIDER HISTORY UNAVAILABLE"}</span>
       {formingCandle ? (
         <>
@@ -1107,7 +1113,7 @@ export default function CandleChart({
       })
     }
 
-    const fitRecentCandlesWindow = () => {
+    const fitRecentCandlesWindow = (closedBarsToShow = 40) => {
       const ts = chart.timeScale()
       const lastClosed = cleanData[cleanData.length - 1]
       const lastClosedRaw = lastClosed ? ts.timeToIndex(lastClosed.time as UTCTimestamp, true) : null
@@ -1119,7 +1125,7 @@ export default function CandleChart({
       const formingIdx = formingRaw != null && Number.isFinite(Number(formingRaw))
         ? Number(formingRaw)
         : formingTimeSec != null ? cleanData.length : null
-      const range = recentCandleLogicalRange(cleanData.length, lastClosedIdx, formingIdx)
+      const range = recentCandleLogicalRange(cleanData.length, lastClosedIdx, formingIdx, { closedBars: closedBarsToShow })
       if (range) ts.setVisibleLogicalRange(range)
     }
 
@@ -1130,6 +1136,12 @@ export default function CandleChart({
         // Fit only recent closed bars + forming bar (with integer start index so
         // autoscale never includes the bar just outside the left edge).
         fitRecentCandlesWindow()
+        return
+      }
+      if (initialVisibleBars) {
+        // Open on the latest N bars (same integer-start recent window) while
+        // retaining the full supplied history for panning/zooming left.
+        fitRecentCandlesWindow(initialVisibleBars)
         return
       }
       if (!preserveEdgeSpace) {
@@ -1209,7 +1221,7 @@ export default function CandleChart({
       livePriceLineRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(chartData), JSON.stringify(displayMarkers), JSON.stringify(displayLines), JSON.stringify(displayZones), JSON.stringify(displayContours), JSON.stringify(displayEmas), JSON.stringify(displayRibbon), JSON.stringify(displayTrendLines), JSON.stringify(displayVerticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels, liveSpot, liveCandleInterval, cachedOverlays, candleRangeOnly])
+  }, [JSON.stringify(chartData), JSON.stringify(displayMarkers), JSON.stringify(displayLines), JSON.stringify(displayZones), JSON.stringify(displayContours), JSON.stringify(displayEmas), JSON.stringify(displayRibbon), JSON.stringify(displayTrendLines), JSON.stringify(displayVerticalLines), JSON.stringify(theme), height, hidePriceLine, lastValueVisible, preserveEdgeSpace, rightOffsetPixels, liveSpot, liveCandleInterval, cachedOverlays, candleRangeOnly, initialVisibleBars])
 
   useEffect(() => {
     if (!quoteMode || !chartRef.current || !seriesRef.current) return
@@ -1311,10 +1323,23 @@ export default function CandleChart({
     } else if (visibleTime) {
       chart.timeScale().setVisibleLogicalRange(visibleTime)
     } else if (candle || cleanDataRef.current.length) {
-      chart.timeScale().fitContent()
+      if (initialVisibleBars) {
+        const ts = chart.timeScale()
+        const closedCount = cleanDataRef.current.length
+        const lastClosed = cleanDataRef.current[closedCount - 1]
+        const lastClosedRaw = lastClosed ? ts.timeToIndex(lastClosed.time as UTCTimestamp, true) : null
+        const lastClosedIdx = lastClosedRaw != null && Number.isFinite(Number(lastClosedRaw))
+          ? Number(lastClosedRaw)
+          : closedCount - 1
+        const range = recentCandleLogicalRange(closedCount, lastClosedIdx, formingIndex, { closedBars: initialVisibleBars })
+        if (range) ts.setVisibleLogicalRange(range)
+        else chart.timeScale().fitContent()
+      } else {
+        chart.timeScale().fitContent()
+      }
     }
     if (visiblePrice) priceScale.setVisibleRange(visiblePrice)
-  }, [liveCandleInterval, liveCandlePayload, JSON.stringify(chartData), JSON.stringify(displayMarkers), formingCandle, candleRangeOnly])
+  }, [liveCandleInterval, liveCandlePayload, JSON.stringify(chartData), JSON.stringify(displayMarkers), formingCandle, candleRangeOnly, initialVisibleBars])
 
   if (chartData.length === 0 && !formingMode) {
     return (

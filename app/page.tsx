@@ -56,7 +56,8 @@ import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
 
-const MAX_BARS = 110
+/** Bars passed to chart panes (full fetched window); panes open on the latest 110 and pan back through the rest. */
+const MAX_BARS = 500
 
 function toChartCandle(c: DashboardData["candles"][number]): ChartCandle {
   return { time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close }
@@ -591,7 +592,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="HMS — Holographic Microstructure"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -622,7 +623,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="Liq Contour Map"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -653,7 +654,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="Market Waves Pro"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -683,7 +684,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="Signal Engine — Confluence"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
