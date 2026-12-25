@@ -1,0 +1,101 @@
+# Manual, phone-friendly deployer for the cTrader Supabase Edge Function.
+#
+#   deploy   -> checks out a specific PR #15 commit and deploys ONLY the
+#               `xauusd-sync` function (code fix: higher-period backfills now
+#               write to xauusd_analysis_candles instead of the M1 table).
+#   rollback -> deploys the `xauusd-sync` function from main, which is exactly
+#               the version currently running in production (verified: the
+#               deployed body matches main, version 1).
+#
+# Safety properties:
+#   - workflow_dispatch only; never runs on push/PR.
+#   - Runs on main. Deploy mode checks out the PR #15 commit read-only.
+#   - Deploys a single function directory. No migrations, no secrets changes,
+#     and it never invokes the backfill action.
+#   - verify_jwt is intentionally left untouched (no --no-verify-jwt flag),
+#     and a post-deploy check fails the run if it is not `true`.
+#   - Secrets come only from GitHub Actions secrets and are never echoed.
+
+name: Deploy xauusd-sync (cTrader)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy = corrected code from PR #15 commit, rollback = restore main"
+        required: true
+        type: choice
+        default: deploy
+        options:
+          - deploy
+          - rollback
+      pr15_commit:
+        description: "PR #15 commit to deploy (deploy action only)"
+        required: false
+        type: string
+        default: "bdb02b7d2016478460d62eea85d9563fcf6e8db2"
+
+permissions:
+  contents: read # minimal: checkout only
+
+env:
+  FUNCTION_SLUG: xauusd-sync
+
+jobs:
+  deploy:
+    name: ${{ inputs.action }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The workflow file lives on main, so this is the main checkout.
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Show selected action and main commit
+        run: |
+          echo "action=${{ inputs.action }}"
+          echo "main_commit=$(git rev-parse HEAD)"
+          git log -1 --format='subject=%s'
+
+      # Deploy mode: switch the working tree to the exact PR #15 commit.
+      # Rollback mode: keep the main checkout (== currently deployed code).
+      - name: Checkout PR #15 commit for deploy
+        if: inputs.action == 'deploy'
+        run: |
+          git fetch --depth=1 origin "${{ inputs.pr15_commit }}"
+          git checkout --detach "${{ inputs.pr15_commit }}"
+          echo "deploy_commit=$(git rev-parse HEAD)"
+          git log -1 --format='deploy_subject=%s'
+          test -f "supabase/functions/${FUNCTION_SLUG}/index.ts"
+          echo "source_dir=supabase/functions/${FUNCTION_SLUG}"
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v3
+
+      # No --no-verify-jwt: the function's JWT verification setting is
+      # preserved exactly as configured (currently verify_jwt=true).
+      - name: Deploy function from selected source
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          supabase functions deploy "${FUNCTION_SLUG}" --project-ref "${SUPABASE_PROJECT_REF}"
+
+      # Post-deploy check: prints only non-secret fields of the function.
+      - name: Verify deployed function settings
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          curl -sS "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/functions/${FUNCTION_SLUG}" \
+            -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" \
+            | jq '{slug, name, status, version, verify_jwt, updated_at}'
+          verify_jwt=$(curl -sS "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/functions/${FUNCTION_SLUG}" \
+            -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" | jq -r '.verify_jwt')
+          echo "verify_jwt=${verify_jwt} (must stay true — unchanged by this deploy)"
+          test "${verify_jwt}" = "true"
+
+      - name: Reminder
+        run: |
+          echo "Deployed ${FUNCTION_SLUG} only. No migration, no backfill, no secret changes."
+          echo "M1 sync keeps working via /api/cron/ctrader-sync (service-role Bearer, verify_jwt=true)."
