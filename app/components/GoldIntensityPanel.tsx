@@ -95,6 +95,22 @@ export default function GoldIntensityPanel({
   const latestOverlap = latest ? isLondonNyOverlap(latest.bucket_ts) : false
   const activeOverlap = activeBar ? isLondonNyOverlap(activeBar.bucket_ts) : false
 
+  // Data-coverage summary so feed gaps are obvious at a glance instead of
+  // showing as unexplained "—" values scattered through every bar.
+  const coverage = useMemo(() => {
+    let spot = 0
+    let futures = 0
+    let gld = 0
+    for (const b of bars) {
+      if (b.spot_close != null) spot += 1
+      if (b.futures_close != null) futures += 1
+      if (b.gld_close != null) gld += 1
+    }
+    return { spot, futures, gld, total: bars.length }
+  }, [bars])
+  const spotGap = coverage.total > 0 && coverage.spot === 0 && coverage.futures > 0
+  const rmWarmingUp = latest != null && latest.futures_rel_intensity == null
+
   async function handleSyncNow() {
     if (syncing) return
     setSyncing(true)
@@ -225,6 +241,21 @@ export default function GoldIntensityPanel({
         </span>
       </div>
 
+      {coverage.total > 0 ? (
+        <div className="gi-coverage-bar" role="status">
+          <span>
+            <strong>Coverage:</strong> Spot {coverage.spot.toLocaleString("en-US")} · GC futures{" "}
+            {coverage.futures.toLocaleString("en-US")} · GLD {coverage.gld.toLocaleString("en-US")} of{" "}
+            {coverage.total.toLocaleString("en-US")} bars
+          </span>
+          {spotGap ? (
+            <em className="gi-coverage-warn">Spot feed gap — basis hidden until cTrader M5 syncs</em>
+          ) : rmWarmingUp ? (
+            <em className="gi-coverage-note">R_m warming up — needs ≥5 prior trading days per 5-min slot</em>
+          ) : null}
+        </div>
+      ) : null}
+
       {syncFeedback ? (
         <div className={`gi-feedback gi-feedback-${syncFeedback.kind}`} role={syncFeedback.kind === "error" ? "alert" : "status"}>
           {syncFeedback.text}
@@ -263,7 +294,7 @@ export default function GoldIntensityPanel({
                 Reset to latest
               </button>
             ) : (
-              <small>Hover chart or click any row to inspect synchronized readouts</small>
+              <small>Hover chart or tap any bar card below to inspect synchronized readouts</small>
             )}
           </div>
 
@@ -281,7 +312,7 @@ export default function GoldIntensityPanel({
                 </strong>
               </div>
               <div className="gi-metric-row">
-                <span>Spot Quote Count</span>
+                <span>Spot Tick Activity</span>
                 <strong>{activeBar?.spot_tick_count != null ? `${activeBar.spot_tick_count.toLocaleString("en-US")} ticks` : "—"}</strong>
               </div>
             </article>
@@ -300,7 +331,11 @@ export default function GoldIntensityPanel({
               </div>
               <div className="gi-metric-row">
                 <span>Spot Tick Freq</span>
-                <strong>{fmtTicksPerMin(activeBar?.spot_tick_intensity)} ({fmtRatio(activeBar?.spot_rel_intensity)})</strong>
+                <strong>
+                  {activeBar?.spot_tick_intensity != null
+                    ? `${fmtTicksPerMin(activeBar.spot_tick_intensity)} (${fmtRatio(activeBar.spot_rel_intensity)})`
+                    : "—"}
+                </strong>
               </div>
               <div className="gi-metric-row">
                 <span>GLD R_m (20d slot)</span>
@@ -340,71 +375,79 @@ export default function GoldIntensityPanel({
             onSelectBucketTs={setHoveredTs}
           />
 
-          {/* Recent Bars Synchronized Table */}
+          {/* Recent bars as readable cards — stacks on phone widths instead of
+              forcing an 8-column table to overflow horizontally. */}
           {recentTableBars.length > 0 ? (
-            <div className="gi-table-wrap">
-              <table className="gi-table">
-                <thead>
-                  <tr>
-                    <th>UTC / EAT (UTC+3)</th>
-                    <th>Spot / GC</th>
-                    <th>Basis</th>
-                    <th>V_m GC / GLD</th>
-                    <th>I_m / R_m (20d)</th>
-                    <th>avgSizeOz</th>
-                    <th>LBMA / GLD</th>
-                    <th>Regime</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentTableBars.map((row) => {
-                    const overlap = isLondonNyOverlap(row.bucket_ts)
-                    const selected = activeBar?.bucket_ts === row.bucket_ts
-                    return (
-                      <tr
-                        key={row.bucket_ts}
-                        className={`${overlap ? "is-overlap" : ""} ${selected ? "is-selected" : ""}`}
-                        onClick={() => setPinnedTs(row.bucket_ts)}
-                      >
-                        <td>
-                          <div>{formatUtcTime(row.bucket_ts)}</div>
-                          <small>{formatEatTime(row.bucket_ts)}{overlap ? " · OVLP" : ""}</small>
-                        </td>
-                        <td>
-                          <div>{fmtPrice(row.spot_close)}</div>
-                          <small>{fmtPrice(row.futures_close)}</small>
-                        </td>
-                        <td>{fmtBasis(row.basis_usd)}</td>
-                        <td>
-                          <div>{fmtOz(row.futures_vol_oz)}</div>
-                          <small>{row.gld_active ? fmtOz(row.gld_vol_oz) : "CLOSED"}</small>
-                        </td>
-                        <td>
-                          <div>{fmtOzPerMin(row.futures_intensity)}</div>
-                          <small>R={fmtRatio(row.futures_rel_intensity)}</small>
-                        </td>
-                        <td>
-                          <div>{fmtAvgSize(row.avg_size_oz)}</div>
-                          <small>{row.size_mode ?? "—"}</small>
-                        </td>
-                        <td>
-                          <div>
-                            <em className={`gi-badge gi-badge-sm ${row.lbma_window ? "gi-badge-lbma" : "gi-badge-none"}`}>
-                              {lbmaLabel(row.lbma_window)}
-                            </em>
-                          </div>
-                          <small>{row.gld_active ? "GLD ACTIVE" : "EXCLUDED"}</small>
-                        </td>
-                        <td>
-                          <em className={`gi-regime-pill gi-badge-sm ${regimeClass(row.regime)}`}>
-                            {row.regime}
-                          </em>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+            <div className="gi-bar-list" aria-label="Recent 5-minute bars, newest first">
+              {recentTableBars.map((row) => {
+                const overlap = isLondonNyOverlap(row.bucket_ts)
+                const selected = activeBar?.bucket_ts === row.bucket_ts
+                const basisTone = row.basis_usd == null ? "" : row.basis_usd >= 0 ? "gi-up" : "gi-down"
+                return (
+                  <article
+                    key={row.bucket_ts}
+                    className={`gi-bar-card ${overlap ? "is-overlap" : ""} ${selected ? "is-selected" : ""}`}
+                    onClick={() => setPinnedTs(row.bucket_ts)}
+                  >
+                    <header className="gi-bar-card-head">
+                      <div className="gi-bar-time">
+                        <strong>{formatUtcTime(row.bucket_ts)}</strong>
+                        <small>
+                          {formatEatTime(row.bucket_ts)}
+                          {overlap ? " · OVERLAP" : ""}
+                        </small>
+                      </div>
+                      <em className={`gi-regime-pill ${regimeClass(row.regime)}`}>{row.regime}</em>
+                    </header>
+
+                    <dl className="gi-bar-metrics">
+                      <div>
+                        <dt>Spot</dt>
+                        <dd>{fmtPrice(row.spot_close)}</dd>
+                      </div>
+                      <div>
+                        <dt>GC futures</dt>
+                        <dd>{fmtPrice(row.futures_close)}</dd>
+                      </div>
+                      <div>
+                        <dt>Basis</dt>
+                        <dd className={basisTone}>{fmtBasis(row.basis_usd)}</dd>
+                      </div>
+                      <div>
+                        <dt>Avg trade size</dt>
+                        <dd>{fmtAvgSize(row.avg_size_oz)}</dd>
+                      </div>
+                      <div>
+                        <dt>GC volume</dt>
+                        <dd>{fmtOz(row.futures_vol_oz)}</dd>
+                      </div>
+                      <div>
+                        <dt>GLD volume</dt>
+                        <dd>{row.gld_active ? fmtOz(row.gld_vol_oz) : "Closed"}</dd>
+                      </div>
+                      <div>
+                        <dt>GC intensity</dt>
+                        <dd>{fmtOzPerMin(row.futures_intensity)}</dd>
+                      </div>
+                      <div>
+                        <dt>GC vs 20d slot</dt>
+                        <dd>{row.futures_rel_intensity != null ? fmtRatio(row.futures_rel_intensity) : "—"}</dd>
+                      </div>
+                    </dl>
+
+                    {row.lbma_window || !row.gld_active ? (
+                      <footer className="gi-bar-card-foot">
+                        {row.lbma_window ? (
+                          <em className="gi-badge gi-badge-lbma">{lbmaLabel(row.lbma_window)}</em>
+                        ) : null}
+                        {!row.gld_active ? (
+                          <em className="gi-badge gi-badge-closed">GLD CLOSED · EXCLUDED</em>
+                        ) : null}
+                      </footer>
+                    ) : null}
+                  </article>
+                )
+              })}
             </div>
           ) : null}
 

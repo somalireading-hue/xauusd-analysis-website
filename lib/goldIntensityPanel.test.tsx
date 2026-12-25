@@ -123,3 +123,15 @@ test("GoldIntensityPanel degrades gracefully when table is empty and GLD is clos
   assert.match(html, /NEUTRAL/)
   assert.match(html, /gold_venue_bars_5m/)
 })
+
+test("GoldIntensityPanel renders mobile bar cards + coverage strip, no wide table", () => {
+  const html = renderToStaticMarkup(
+    <GoldIntensityPanel initialData={sampleData} adminConfigured={false} defaultExpanded />,
+  )
+
+  assert.match(html, /gi-bar-card/)
+  assert.match(html, /Coverage:/)
+  assert.match(html, /GC vs 20d slot/)
+  assert.doesNotMatch(html, /gi-table/)
+  assert.doesNotMatch(html, /<table/)
+})

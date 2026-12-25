@@ -19,6 +19,7 @@ import {
 } from "../lib/gold-intensity/math"
 import {
   fetchAllVenueBars,
+  fetchSpotVenueBars,
   mergeVenueBars,
   parseYahooChartBars,
 } from "../lib/gold-intensity/providers"
@@ -570,4 +571,68 @@ test("Gold intensity API routes fail closed on missing secrets and never hit ups
     if (prevAdmin === undefined) delete process.env.STRATEGY_ADMIN_KEY
     else process.env.STRATEGY_ADMIN_KEY = prevAdmin
   }
+})
+
+test("spot venue bars come from cTrader M5 table when Twelve Data is unconfigured", async () => {
+  const calls: { table?: string; select?: string; eqs: [string, unknown][] } = { eqs: [] }
+  const rows = [
+    { ts: "2026-12-24T17:55:00.000Z", o: 3628.46, h: 3632.8, l: 3628.1, c: 3629.92, activity: 1206 },
+    { ts: "2026-12-24T18:00:00.000Z", o: 3630.0, h: 3633.0, l: 3629.0, c: 3631.4, activity: 1068 },
+    // Forming bar — must be excluded (bucket end is after nowMs).
+    { ts: "2026-12-24T18:05:00.000Z", o: 3631.0, h: 3632.0, l: 3630.0, c: 3631.5, activity: 10 },
+  ]
+  const builder: Record<string, unknown> = {
+    select(cols: string) {
+      calls.select = cols
+      return builder
+    },
+    eq(col: string, val: unknown) {
+      calls.eqs.push([col, val])
+      return builder
+    },
+    in() {
+      return builder
+    },
+    gte() {
+      return builder
+    },
+    order() {
+      return builder
+    },
+    limit() {
+      return builder
+    },
+    then(onFulfilled: (v: { data: unknown[]; error: null }) => unknown) {
+      return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
+    },
+  }
+  const fakeSupabase = {
+    from(table: string) {
+      calls.table = table
+      return builder
+    },
+  } as never
+
+  const result = await fetchSpotVenueBars({
+    supabase: fakeSupabase,
+    env: {},
+    nowMs: Date.parse("2026-12-24T18:07:00.000Z"),
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.provider, "ctrader-db")
+  assert.equal(calls.table, "xauusd_analysis_candles")
+  assert.match(calls.select ?? "", /activity/)
+  assert.deepEqual(
+    calls.eqs.filter(([c]) => c === "period" || c === "source" || c === "symbol"),
+    [
+      ["source", "ctrader"],
+      ["symbol", "XAUUSD"],
+      ["period", "M5"],
+    ],
+  )
+  assert.equal(result.bars.length, 2)
+  assert.equal(result.bars[1].bucketTs, "2026-12-24T18:00:00.000Z")
+  assert.equal(result.bars[1].close, 3631.4)
+  assert.equal(result.bars[1].tickCount, 1068)
 })

@@ -3449,46 +3449,93 @@ body {
   color: #f5c542;
 }
 
-.gi-table-wrap {
+/* Coverage / data-health strip */
+.gi-coverage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  background: rgba(9, 13, 22, 0.85);
+  color: #8fa0b8;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.gi-coverage-bar strong { color: #e2e8f0; }
+.gi-coverage-warn { color: #fbbf24; font-style: normal; font-weight: 700; }
+.gi-coverage-note { color: #64748b; font-style: normal; }
+
+/* Recent bars — card list (mobile-first, no horizontal overflow) */
+.gi-bar-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   margin-top: 14px;
-  overflow-x: auto;
+}
+@media (min-width: 900px) {
+  .gi-bar-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.gi-bar-card {
+  padding: 12px 14px;
   border: 1px solid #1e293b;
   border-radius: 10px;
-  background: rgba(7, 11, 19, 0.8);
+  background: rgba(9, 13, 22, 0.85);
+  cursor: pointer;
+  min-width: 0;
 }
-.gi-table {
-  width: 100%;
-  min-width: 820px;
-  border-collapse: collapse;
-  font-size: 10px;
+.gi-bar-card:hover { border-color: rgba(34, 211, 238, 0.35); }
+.gi-bar-card.is-overlap { box-shadow: inset 3px 0 0 rgba(245, 197, 66, 0.72); }
+.gi-bar-card.is-selected {
+  border-color: rgba(34, 211, 238, 0.6);
+  background: rgba(34, 211, 238, 0.08);
+  box-shadow: inset 3px 0 0 #22d3ee;
 }
-.gi-table th {
-  padding: 8px 10px;
-  border-bottom: 1px solid #1e293b;
-  background: rgba(14, 21, 35, 0.92);
+.gi-bar-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(30, 41, 59, 0.8);
+}
+.gi-bar-time strong {
+  display: block;
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.gi-bar-time small { color: #71839a; font-size: 10px; }
+.gi-bar-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 10px 0 0;
+}
+.gi-bar-metrics dt {
   color: #64748b;
   font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.1em;
-  text-align: left;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
-.gi-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid rgba(30, 41, 59, 0.6);
-  color: #dbe7f5;
-  vertical-align: middle;
+.gi-bar-metrics dd {
+  margin: 2px 0 0;
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.gi-table td small { display: block; margin-top: 2px; color: #71839a; font-size: 8.5px; }
-.gi-table tbody tr { cursor: pointer; }
-.gi-table tbody tr:hover { background: rgba(34, 211, 238, 0.06); }
-.gi-table tbody tr.is-overlap {
-  background: rgba(245, 197, 66, 0.06);
-  box-shadow: inset 3px 0 0 rgba(245, 197, 66, 0.72);
-}
-.gi-table tbody tr.is-selected {
-  background: rgba(34, 211, 238, 0.11);
-  box-shadow: inset 3px 0 0 #22d3ee;
+.gi-bar-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 .gi-foot {
