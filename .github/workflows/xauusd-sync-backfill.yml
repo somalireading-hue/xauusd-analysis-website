@@ -54,6 +54,8 @@ on:
           - h1_test
           - h4_only
           - full_backfill
+          - venue_test
+          - venue_backfill
 
 # Minimal permissions: the job only calls the deployed function over HTTPS.
 permissions:
@@ -81,6 +83,36 @@ jobs:
           if [ -z "${SUPABASE_PROJECT_REF}" ] || [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
             echo "Missing required secret(s): SUPABASE_PROJECT_REF and/or SUPABASE_SERVICE_ROLE_KEY."
             exit 1
+          fi
+
+          if [ "${MODE}" = "venue_test" ] || [ "${MODE}" = "venue_backfill" ]; then
+            VENUE_URL="https://xauusd-analysis-website-git-arena-1f7-198ae9-somalireading-2111.vercel.app/api/cron/venue-history"
+            for source in comex gld; do
+              for period in M5 M15 H1; do
+                end=""
+                pages=1
+                if [ "${MODE}" = "venue_backfill" ]; then
+                  if [ "${period}" = "H1" ]; then pages=30; else pages=11; fi
+                fi
+                for ((page=1;page<=pages;page++)); do
+                  body=$(mktemp)
+                  endpoint="${VENUE_URL}?source=${source}&period=${period}"
+                  if [ -n "${end}" ]; then endpoint="${endpoint}&end=${end}"; fi
+                  status=$(curl -sS -o "${body}" -w '%{http_code}' --max-time 55 -X POST "${endpoint}" -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" -H 'Content-Type: application/json' --data '{}')
+                  # Print only safe numeric range/counts (never raw upstream/auth bodies).
+                  if [ "${status}" != 200 ]; then echo "FAILED source=${source} period=${period} page=${page} status=${status}"; exit 1; fi
+                  python3 - "${body}" "${source}" "${period}" "${page}" <<'PYCODE'
+import json,sys
+r=json.load(open(sys.argv[1])); print('PAGE source=%s period=%s page=%s begin=%s end=%s returned=%s submitted=%s h4=%s' % (sys.argv[2],sys.argv[3],sys.argv[4],r.get('requested',{}).get('begin'),r.get('requested',{}).get('end'),r.get('returned'),r.get('submitted'),r.get('period_counts',{}).get('H4')))
+PYCODE
+                  end=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("next_end") or "")' "${body}")
+                  rm -f "${body}"
+                  if [ -z "${end}" ]; then break; fi
+                  sleep 2
+                done
+              done
+            done
+            exit 0
           fi
 
           FUNC_URL="https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/xauusd-sync"

@@ -10,9 +10,9 @@ const sources=['comex','gld'] as const
 /** One bounded historical page per invocation; callers must record next cursor externally.
  * Yahoo may return fewer bars than requested and does not guarantee historical availability. */
 export async function POST(req:Request){
- const secret=process.env.CRON_SECRET??''
+ const secrets=[process.env.CRON_SECRET,process.env.SUPABASE_SERVICE_ROLE_KEY].filter((v):v is string=>Boolean(v))
  const token=(req.headers.get('authorization')??'').replace(/^Bearer /,'')
- if(!secret||!token||Buffer.byteLength(secret)!==Buffer.byteLength(token)||!timingSafeEqual(Buffer.from(secret),Buffer.from(token)))return NextResponse.json({ok:false,error:'unauthorized'},{status:401})
+ if(!token||!secrets.some(secret=>Buffer.byteLength(secret)===Buffer.byteLength(token)&&timingSafeEqual(Buffer.from(secret),Buffer.from(token))))return NextResponse.json({ok:false,error:'unauthorized'},{status:401})
  const db=getServiceClient()
  if(!db)return NextResponse.json({ok:false,error:'service unavailable'},{status:503})
  const url=new URL(req.url),source=url.searchParams.get('source'),period=url.searchParams.get('period')
