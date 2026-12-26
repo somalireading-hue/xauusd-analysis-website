@@ -435,7 +435,7 @@ export default function GoldIntensityPanel({
                       </div>
                       <div>
                         <dt>GLD volume</dt>
-                        <dd>{row.gld_active ? fmtOz(row.gld_vol_oz) : "Closed"}</dd>
+                        <dd>{row.gld_active ? (row.gld_vol_oz != null ? fmtOz(row.gld_vol_oz) : "no data") : "Closed"}</dd>
                       </div>
                       <div>
                         <dt>GC intensity</dt>
@@ -443,7 +443,7 @@ export default function GoldIntensityPanel({
                       </div>
                       <div>
                         <dt>GC vs 20d slot</dt>
-                        <dd>{row.futures_rel_intensity != null ? fmtRatio(row.futures_rel_intensity) : "—"}</dd>
+                        <dd>{row.futures_rel_intensity != null ? fmtRatio(row.futures_rel_intensity) : "warming up"}</dd>
                       </div>
                     </dl>
 

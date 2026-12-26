@@ -2,7 +2,7 @@
 import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import type { BacktestTrade, PaperAccountRow, PaperPositionRow, StrategyBacktestRow } from "@/lib/types"
 import type { SpotBacktestAccountRow, SpotBacktestSuccess } from "@/lib/spotBacktest"
@@ -122,6 +122,11 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [selectedId, setSelectedId] = useState(STRATEGIES[0].id)
   const [tab, setTab] = useState<"backtest" | "paper" | "spot">("backtest")
+
+  // Deep link: /#strategy-lab-spot opens the Strategy Lab on the spot tab.
+  useEffect(() => {
+    if (window.location.hash === "#strategy-lab-spot") setTab("spot")
+  }, [])
   const [spotBusy, setSpotBusy] = useState(false)
   const [spotFeedback, setSpotFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [spotResult, setSpotResult] = useState<SpotBacktestSuccess | null>(null)
@@ -242,7 +247,23 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
 
       <GoldFuturesExplainer variant="lab" />
 
-      {feedback ? <div className={`backtest-feedback ${feedback.error ? "error" : "ok"}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</div> : null}
+      {feedback ? (
+        <div className={`backtest-feedback ${feedback.error ? "error" : "ok"}`} role={feedback.error ? "alert" : "status"}>
+          {feedback.message}
+          {feedback.error ? (
+            <button
+              type="button"
+              className="backtest-feedback-action"
+              onClick={() => {
+                setTab("spot")
+                document.getElementById("strategy-lab-spot")?.scrollIntoView({ behavior: "smooth", block: "start" })
+              }}
+            >
+              Open Spot backtest (cTrader) tab →
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {!configured ? <div className="strategy-empty">Configure Supabase to run and store virtual strategy results.</div> : null}
       {configured && !adminConfigured ? <div className="strategy-empty">Set STRATEGY_ADMIN_KEY on the website and Python service to enable manual backtests.</div> : null}
       {analysisErrors > 0 ? <div className="backtest-feedback error" role="alert">{analysisErrors} analysis prefixes failed. Affected legacy accounts are excluded from ranking; new runs with analysis errors are not saved.</div> : null}
@@ -297,7 +318,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
       </div>
 
       <div className="strategy-history">
-        <div className="strategy-tabs" role="tablist" aria-label="Position history">
+        <div className="strategy-tabs" id="strategy-lab-spot" role="tablist" aria-label="Position history">
           <button type="button" role="tab" aria-selected={tab === "backtest"} className={tab === "backtest" ? "active" : ""} onClick={() => setTab("backtest")}>Backtest positions</button>
           <button type="button" role="tab" aria-selected={tab === "paper"} className={tab === "paper" ? "active" : ""} onClick={() => setTab("paper")}>Ongoing paper journal <span>{positions.length}</span></button>
           <button type="button" role="tab" aria-selected={tab === "spot"} className={tab === "spot" ? "active" : ""} onClick={() => setTab("spot")}>Spot backtest (cTrader)</button>

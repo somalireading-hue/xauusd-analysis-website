@@ -142,7 +142,12 @@ test("GoldIntensityPanel explains unavailable avg trade size instead of a bare d
     <GoldIntensityPanel
       initialData={{
         ...sampleData,
-        bars: sampleData.bars.map((b) => ({ ...b, avg_size_oz: null })),
+        bars: sampleData.bars.map((b) => ({
+          ...b,
+          avg_size_oz: null,
+          futures_rel_intensity: null,
+          gld_vol_oz: null,
+        })),
       }}
       adminConfigured={false}
       defaultExpanded
@@ -151,4 +156,6 @@ test("GoldIntensityPanel explains unavailable avg trade size instead of a bare d
 
   assert.match(html, /Unavailable/)
   assert.match(html, /publish volume, not trade count/)
+  assert.match(html, /warming up/)
+  assert.match(html, /no data/)
 })

@@ -2000,7 +2000,22 @@ body {
 .strategy-card-select:disabled { color: #5b6b82; cursor: default; opacity: 0.65; }
 
 .strategy-history { margin-top: 14px; overflow: hidden; border: 1px solid #1e293b; border-radius: 11px; background: rgba(7, 10, 17, 0.65); }
-.strategy-tabs { display: flex; border-bottom: 1px solid #1e293b; }
+.strategy-tabs { display: flex; border-bottom: 1px solid #1e293b; scroll-margin-top: 110px; }
+.backtest-feedback-action {
+  display: inline-block;
+  margin-left: 10px;
+  padding: 2px 8px;
+  border: 1px solid rgba(34, 211, 238, 0.5);
+  border-radius: 6px;
+  background: rgba(34, 211, 238, 0.12);
+  color: #67e8f9;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.backtest-feedback-action:hover { background: rgba(34, 211, 238, 0.22); }
 .strategy-tabs button {
   flex: 1;
   padding: 11px 13px;
