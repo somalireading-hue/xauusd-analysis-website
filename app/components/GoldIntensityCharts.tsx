@@ -26,11 +26,11 @@ function toUtcTimestamp(iso: string): UTCTimestamp {
   return Math.floor(Date.parse(iso) / 1000) as UTCTimestamp
 }
 
-function fmtAxisDualTime(time: Time): string {
+/** Short axis ticks (HH:MM UTC) so labels stay readable on phone widths;
+ * the crosshair tooltip carries the full dual UTC | EAT readout. */
+function fmtAxisTime(time: Time): string {
   if (typeof time !== "number") return ""
-  const utc = formatUtcClock(time).replace(" UTC", "")
-  const eat = formatEatClock(time).replace(" EAT", "")
-  return `${utc}Z·${eat}`
+  return formatUtcClock(time).replace(" UTC", "")
 }
 
 function baseChartOptions(width: number, height: number, showTimeAxis: boolean) {
@@ -60,7 +60,7 @@ function baseChartOptions(width: number, height: number, showTimeAxis: boolean) 
       borderColor: "#1e293b",
       timeVisible: true,
       secondsVisible: false,
-      tickMarkFormatter: (t: Time) => fmtAxisDualTime(t),
+      tickMarkFormatter: (t: Time) => fmtAxisTime(t),
     },
     localization: {
       timeFormatter: (t: Time) => {
@@ -96,16 +96,16 @@ export default function GoldIntensityCharts({
       timeToBucket.set(Math.floor(Date.parse(b.bucket_ts) / 1000), b.bucket_ts)
     }
 
-    const volChart = createChart(volEl, baseChartOptions(initialWidth, 168, false))
+    const volChart = createChart(volEl, baseChartOptions(initialWidth, 176, true))
     const intChart = createChart(intEl, {
-      ...baseChartOptions(initialWidth, 168, false),
+      ...baseChartOptions(initialWidth, 176, true),
       leftPriceScale: {
         visible: true,
         borderColor: "#1e293b",
         scaleMargins: { top: 0.14, bottom: 0.08 },
       },
     })
-    const sizeChart = createChart(sizeEl, baseChartOptions(initialWidth, 152, true))
+    const sizeChart = createChart(sizeEl, baseChartOptions(initialWidth, 160, true))
 
     // 1) Normalized Volume (V_m in troy oz)
     const futuresVolSeries = volChart.addSeries(HistogramSeries, {
@@ -296,6 +296,9 @@ export default function GoldIntensityCharts({
     }
   }, [bars])
 
+  const hasRelData = bars.some((b) => b.futures_rel_intensity != null)
+  const hasSizeData = bars.some((b) => b.avg_size_oz != null)
+
   if (bars.length === 0) {
     return (
       <div className="gi-charts-empty">
@@ -327,6 +330,9 @@ export default function GoldIntensityCharts({
           </small>
         </div>
         <div className="gi-chart-canvas" ref={intRef} />
+        {!hasRelData ? (
+          <div className="gi-chart-note">R_m line warming up — needs ≥5 prior trading days per 5-minute slot.</div>
+        ) : null}
       </div>
 
       <div className="gi-chart-block">
@@ -339,6 +345,9 @@ export default function GoldIntensityCharts({
           </small>
         </div>
         <div className="gi-chart-canvas" ref={sizeRef} />
+        {!hasSizeData ? (
+          <div className="gi-chart-note">No average-size data — Yahoo GC=F bars carry volume, not trade count (see readout 03).</div>
+        ) : null}
       </div>
     </div>
   )

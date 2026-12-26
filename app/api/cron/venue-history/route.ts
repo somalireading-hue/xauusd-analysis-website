@@ -33,10 +33,21 @@ export async function POST(req:Request){
   bars=parseYahooVenue(await response.json(),venue,tf,now)
  }catch(e){return NextResponse.json({ok:false,error:e instanceof Error?e.message:'upstream unavailable'},{status:502})}
  const all= tf==='H1'?[...bars,...(venue==='comex'?buildGcH4(bars,now):buildGldH4(bars,now))]:bars
+ // Flag a roll switch landing exactly on this page's first bar of a period:
+ // compare its inferred contract month with the latest stored bar before it.
+ if(venue==='comex'){
+  for(const p of [...new Set(all.map(b=>b.period))]){
+   const first=[...all.filter(b=>b.period===p)].sort((a,b)=>a.ts.localeCompare(b.ts))[0]
+   if(!first?.contract_month)continue
+   const {data:prevRows}=await db.from('xauusd_analysis_candles').select('contract_month').eq('source','comex').eq('symbol','GC=F').eq('period',p).lt('ts',first.ts).order('ts',{ascending:false}).limit(1)
+   const prevMonth=(prevRows?.[0] as {contract_month?:string|null}|undefined)?.contract_month
+   if(prevMonth&&prevMonth!==first.contract_month)first.is_roll=true
+  }
+ }
  // Do not erase existing stored history if Yahoo temporarily reports missing volume/partial rows.
  let written=0
  for(let i=0;i<all.length;i+=200){
-  const batch=all.slice(i,i+200).map(b=>({source:b.source,environment:b.environment,symbol:b.symbol,period:b.period,ts:b.ts,o:b.o,h:b.h,l:b.l,c:b.c,activity:b.activity,activity_unit:b.activity_unit,duration_minutes:b.duration_minutes,partial:b.partial}))
+  const batch=all.slice(i,i+200).map(b=>({source:b.source,environment:b.environment,symbol:b.symbol,period:b.period,ts:b.ts,o:b.o,h:b.h,l:b.l,c:b.c,activity:b.activity,activity_unit:b.activity_unit,duration_minutes:b.duration_minutes,partial:b.partial,contract_month:b.contract_month??null,is_roll:b.is_roll??false,roll_source:b.roll_source??null}))
   const {error}=await db.from('xauusd_analysis_candles').upsert(batch,{onConflict:'source,environment,symbol,period,ts',ignoreDuplicates:true})
   if(error)return NextResponse.json({ok:false,error:'database write failed',written},{status:500})
   written+=batch.length
