@@ -1080,20 +1080,40 @@ def fetch_spot_price(symbol="XAU/USD"):
     try:
         import requests
 
-        response = requests.get(
-            "https://api.twelvedata.com/price",
-            params={"symbol": symbol, "apikey": api_key},
-            timeout=12,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("status") == "error":
-            raise ValueError("provider returned an error")
+        def _fetch(path):
+            resp = requests.get(
+                f"https://api.twelvedata.com{path}",
+                params={"symbol": symbol, "apikey": api_key},
+                timeout=12,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("status") == "error":
+                raise ValueError("provider returned an error")
+            return data
+
+        # /quote carries the provider's last-trade timestamp (epoch seconds);
+        # /price does not, which made a closing-market quote look freshly
+        # fetched. Prefer /quote, fall back to /price (quotedAt stays None).
+        try:
+            payload = _fetch("/quote")
+        except Exception:
+            payload = _fetch("/price")
         if payload.get("symbol") not in (None, symbol):
             raise ValueError("provider symbol mismatch")
         price = float(payload["price"])
         if not math.isfinite(price) or price <= 0:
             raise ValueError("invalid current price")
+        quoted_at = None
+        try:
+            epoch = int(float(payload.get("timestamp")))
+        except (TypeError, ValueError):
+            epoch = None
+        if epoch is not None and epoch > 0:
+            candidate = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+            # Reject future-dated provider stamps beyond a small clock skew.
+            if candidate <= datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=120):
+                quoted_at = candidate.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
             "kind": "spot",
             "symbol": symbol,
@@ -1101,10 +1121,10 @@ def fetch_spot_price(symbol="XAU/USD"):
             "currency": "USD",
             "provider": provider,
             "contract": None,
-            # /price has no provider timestamp or market-state field. checkedAt
-            # below is our retrieval time, not a claim about the last tick.
+            # /quote supplies the last-trade time; checkedAt is our retrieval
+            # time and must never be mistaken for the tick time.
             "marketState": None,
-            "quotedAt": None,
+            "quotedAt": quoted_at,
             "checkedAt": _stamp(),
             "delayMinutes": None,
             "error": None,

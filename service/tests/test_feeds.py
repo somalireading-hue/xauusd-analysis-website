@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import sys
 from types import SimpleNamespace
@@ -146,24 +147,43 @@ def test_twelvedata_allows_current_bar_within_clock_skew(monkeypatch):
     assert result["time"].iloc[0].isoformat() == "2026-12-18T17:53:00+00:00"
 
 
-def test_spot_current_price_uses_price_endpoint_without_history(monkeypatch):
+def test_spot_current_price_uses_quote_endpoint_with_last_trade_time(monkeypatch):
     monkeypatch.setenv("TWELVE_DATA_API_KEY", "test-key")
     captured = {}
+    epoch = int(datetime.datetime(2026, 12, 18, 17, 59, tzinfo=datetime.timezone.utc).timestamp())
 
     def fake_get(url, params, timeout):
         captured.update(url=url, params=params, timeout=timeout)
-        return _Response({"symbol": "XAU/USD", "price": "3658.12"})
+        return _Response({"symbol": "XAU/USD", "price": "3658.12", "timestamp": str(epoch)})
 
     monkeypatch.setattr(requests, "get", fake_get)
     result = feeds.fetch_spot_price()
 
     assert result["price"] == 3658.12
     assert result["kind"] == "spot" and result["symbol"] == "XAU/USD"
-    assert result["quotedAt"] is None  # /price does not supply a tick timestamp.
-    assert captured["url"] == "https://api.twelvedata.com/price"
+    assert result["quotedAt"] == "2026-12-18T17:59:00Z"
+    assert captured["url"] == "https://api.twelvedata.com/quote"
     assert captured["params"] == {"symbol": "XAU/USD", "apikey": "test-key"}
     assert captured["timeout"] == 12
     assert "candles" not in result and "previousClose" not in result
+
+
+def test_spot_current_price_falls_back_to_price_endpoint_without_timestamp(monkeypatch):
+    monkeypatch.setenv("TWELVE_DATA_API_KEY", "test-key")
+    calls = []
+
+    def fake_get(url, params, timeout):
+        calls.append(url)
+        if url.endswith("/quote"):
+            raise requests.HTTPError("quote unavailable")
+        return _Response({"symbol": "XAU/USD", "price": "3658.12"})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    result = feeds.fetch_spot_price()
+
+    assert result["price"] == 3658.12
+    assert result["quotedAt"] is None  # /price supplies no tick timestamp.
+    assert calls == ["https://api.twelvedata.com/quote", "https://api.twelvedata.com/price"]
 
 
 def test_spot_current_price_is_env_gated_and_never_uses_candles(monkeypatch):

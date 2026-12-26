@@ -51,7 +51,11 @@ async function preferCtraderSpot(
     const closeMs = last.time * 1000 + 60_000
     if (closeMs > nowMs + 60_000) return payload // future-dated tail: ignore
     const dbFresh = nowMs - closeMs <= CTRADER_FRESH_MS
-    const tdRefMs = Date.parse(spot.quotedAt ?? spot.checkedAt ?? "")
+    // Freshness must be proven by the provider's own last-trade time. The
+    // /price fallback (and any timestamp parse failure) leaves quotedAt null:
+    // such a quote counts as stale-for-preference because checkedAt is merely
+    // our retrieval time and says nothing about the last tick.
+    const tdRefMs = Date.parse(spot.quotedAt ?? "")
     const tdStale = !Number.isFinite(tdRefMs) || nowMs - tdRefMs > TWELVE_STALE_MS
     if (!dbFresh && !tdStale && spot.price != null) return payload
     const ctraderQuote: CurrentQuote = {
