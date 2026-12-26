@@ -49,7 +49,7 @@ function fmtRatio(v: number | null | undefined): string {
 }
 
 function fmtAvgSize(v: number | null | undefined): string {
-  if (v == null || !Number.isFinite(v)) return "—"
+  if (v == null || !Number.isFinite(v)) return "n/a"
   return `${v.toLocaleString("en-US", { maximumFractionDigits: 1 })} oz`
 }
 
@@ -110,6 +110,9 @@ export default function GoldIntensityPanel({
   }, [bars])
   const spotGap = coverage.total > 0 && coverage.spot === 0 && coverage.futures > 0
   const rmWarmingUp = latest != null && latest.futures_rel_intensity == null
+  const activeTimeLabel = activeBar
+    ? `${formatUtcTime(activeBar.bucket_ts)} · ${formatEatTime(activeBar.bucket_ts)}`
+    : "—"
 
   async function handleSyncNow() {
     if (syncing) return
@@ -301,6 +304,7 @@ export default function GoldIntensityPanel({
           <div className="gi-readout-grid">
             <article className="gi-readout-card">
               <div className="gi-card-tag">01 · NORMALIZED VOLUME (V_m)</div>
+              <div className="gi-card-time">{activeTimeLabel}</div>
               <div className="gi-metric-row">
                 <span>COMEX GC</span>
                 <strong>{fmtOz(activeBar?.futures_vol_oz)}</strong>
@@ -319,6 +323,7 @@ export default function GoldIntensityPanel({
 
             <article className="gi-readout-card">
               <div className="gi-card-tag">02 · TRADING INTENSITY (I_m &amp; R_m)</div>
+              <div className="gi-card-time">{activeTimeLabel}</div>
               <div className="gi-metric-row">
                 <span>Futures I_m</span>
                 <strong>{fmtOzPerMin(activeBar?.futures_intensity)}</strong>
@@ -347,12 +352,19 @@ export default function GoldIntensityPanel({
 
             <article className="gi-readout-card">
               <div className="gi-card-tag">03 · ESTIMATED TRADE SIZE (avgSizeOz)</div>
+              <div className="gi-card-time">{activeTimeLabel}</div>
               <div className="gi-size-hero">
-                <strong>{fmtAvgSize(activeBar?.avg_size_oz)}</strong>
+                <strong>{activeBar?.avg_size_oz != null ? fmtAvgSize(activeBar.avg_size_oz) : "Unavailable"}</strong>
                 <em className={`gi-size-badge ${activeBar?.size_mode === "EXACT_PRINT" ? "is-exact" : "is-proxy"}`}>
                   {activeBar?.size_mode ?? "UNAVAILABLE"}
                 </em>
               </div>
+              {activeBar?.avg_size_oz == null ? (
+                <p className="gi-size-note">
+                  Yahoo GC=F bars publish volume, not trade count — average trade size needs a feed with
+                  per-bar trade counts. Nothing is estimated in its place.
+                </p>
+              ) : null}
               <div className="gi-metric-row">
                 <span>Spot Avg Size</span>
                 <strong>N/A (undisclosed)</strong>

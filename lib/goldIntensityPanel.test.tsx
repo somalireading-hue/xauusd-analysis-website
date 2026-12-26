@@ -132,6 +132,23 @@ test("GoldIntensityPanel renders mobile bar cards + coverage strip, no wide tabl
   assert.match(html, /gi-bar-card/)
   assert.match(html, /Coverage:/)
   assert.match(html, /GC vs 20d slot/)
+  assert.match(html, /gi-card-time/)
   assert.doesNotMatch(html, /gi-table/)
   assert.doesNotMatch(html, /<table/)
+})
+
+test("GoldIntensityPanel explains unavailable avg trade size instead of a bare dash", () => {
+  const html = renderToStaticMarkup(
+    <GoldIntensityPanel
+      initialData={{
+        ...sampleData,
+        bars: sampleData.bars.map((b) => ({ ...b, avg_size_oz: null })),
+      }}
+      adminConfigured={false}
+      defaultExpanded
+    />,
+  )
+
+  assert.match(html, /Unavailable/)
+  assert.match(html, /publish volume, not trade count/)
 })
