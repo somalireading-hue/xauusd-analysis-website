@@ -115,6 +115,29 @@ export function floorTo5mBucket(ts: Date | string | number): string {
   return new Date(floored).toISOString()
 }
 
+/** Epoch ms of 00:00:00.000 UTC on the UTC calendar day containing `ts`. */
+export function startOfUtcDayMs(ts: Date | string | number): number {
+  const d = toDate(ts)
+  if (!Number.isFinite(d.getTime())) return NaN
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+}
+
+/**
+ * Verified-bars cutoff: only 5m buckets strictly before the current UTC day
+ * count as verified/publishable. The current UTC day's bars are held back
+ * until the next UTC midnight, when they become prior-day closed bars that
+ * can be verified (OHLC/grid/volume checks) before entering the panel.
+ */
+export function verifiedCutoffMs(nowMs: number = Date.now()): number {
+  return startOfUtcDayMs(nowMs)
+}
+
+/** True when a bucket timestamp is strictly before the verified cutoff. */
+export function isVerifiedBucket(bucketTs: Date | string | number, nowMs: number = Date.now()): boolean {
+  const ms = toDate(bucketTs).getTime()
+  return Number.isFinite(ms) && ms < verifiedCutoffMs(nowMs)
+}
+
 /** Extract UTC date key ("YYYY-MM-DD") for grouping distinct trading days. */
 export function utcDateKey(ts: Date | string | number): string {
   const d = toDate(ts)
@@ -696,6 +719,12 @@ export interface ComputeBarsOptions {
   gldOzPerShare?: number
   dtMinutes?: number
   epsilon?: number
+  /**
+   * When set, raw bars on/after the current UTC day (relative to this time)
+   * are dropped unverified — see `verifiedCutoffMs`. Omit to compute every
+   * bar supplied (pure-math callers/tests).
+   */
+  nowMs?: number
 }
 
 /**
@@ -714,9 +743,12 @@ export function computeGoldVenueBars(
   const epsilon = options.epsilon ?? DEFAULT_EPSILON
 
   // Deduplicate & sort raw bars ascending by floored 5m UTC bucket.
+  // When `nowMs` is set, drop the current UTC day's bars (unverified holdback).
+  const cutoffMs = options.nowMs !== undefined ? verifiedCutoffMs(options.nowMs) : null
   const rawMap = new Map<string, RawVenueBar>()
   for (const bar of rawBars) {
     const bucket = floorTo5mBucket(bar.bucketTs)
+    if (cutoffMs !== null && Date.parse(bucket) >= cutoffMs) continue
     rawMap.set(bucket, { ...bar, bucketTs: bucket })
   }
   const sortedRaw = [...rawMap.values()].sort((a, b) => a.bucketTs.localeCompare(b.bucketTs))
