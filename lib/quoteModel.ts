@@ -1,11 +1,16 @@
 export type QuoteKind = "spot" | "futures"
 
+export type QuoteProvider = "Twelve Data" | "Yahoo Finance" | "cTrader (database)"
+
+/** Spot provider label when the quote is served from the cTrader database tail (see lib/quotes.ts). */
+export const SPOT_CTRADER_PROVIDER: QuoteProvider = "cTrader (database)"
+
 export interface CurrentQuote {
   kind: QuoteKind
   symbol: "XAU/USD" | "GC=F"
   price: number | null
   currency: "USD"
-  provider: "Twelve Data" | "Yahoo Finance"
+  provider: QuoteProvider
   contract: string | null
   marketState: string | null
   quotedAt: string | null

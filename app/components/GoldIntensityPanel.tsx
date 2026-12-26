@@ -198,6 +198,9 @@ export default function GoldIntensityPanel({
         <div className="gi-kpi">
           <span>SPOT XAU/USD</span>
           <strong>{fmtPrice(latest?.spot_close)}</strong>
+          {latest?.spot_close != null ? (
+            <small>cTrader 5m close · {formatUtcTime(latest.bucket_ts)}</small>
+          ) : null}
         </div>
         <div className="gi-kpi">
           <span>COMEX FUTURES (GC)</span>

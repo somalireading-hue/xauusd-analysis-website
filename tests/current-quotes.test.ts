@@ -149,3 +149,61 @@ test("quote service failure returns two honest unavailable cards without throwin
   assert.equal(result.quotes.length, 2)
   assert.ok(result.quotes.every((quote) => quote.price === null && quote.error === "Quote service unavailable"))
 })
+
+function fakeM1Db(rows: Array<{ ts: string; c: number }>) {
+  const builder: any = {
+    select() { return builder },
+    order() { return builder },
+    limit() { return builder },
+    then(onFulfilled: any) {
+      return Promise.resolve({
+        data: rows.map((row) => ({ ts: row.ts, o: row.c, h: row.c, l: row.c, c: row.c, volume: 1 })),
+        error: null,
+      }).then(onFulfilled)
+    },
+  }
+  return { from() { return builder } }
+}
+
+test("fresh cTrader database tail becomes the headline spot quote", async (t) => {
+  mockQuoteService(t, servicePayload())
+  const result = await getCurrentQuotes({
+    supabase: fakeM1Db([{ ts: "2026-12-18T18:00:00Z", c: 3657.0 }]),
+    nowMs: Date.parse("2026-12-18T18:02:00Z"),
+  })
+
+  assert.equal(result.quotes[0].provider, "cTrader (database)")
+  assert.equal(result.quotes[0].price, 3657.0)
+  assert.equal(result.quotes[0].quotedAt, "2026-12-18T18:01:00.000Z")
+  assert.equal(result.quotes[1].provider, "Yahoo Finance")
+  assert.equal(result.quotes[1].price, 3660.5)
+})
+
+test("when both feeds are stale (market closed) the cTrader tail wins for consistency", async (t) => {
+  const payload = servicePayload()
+  payload.fetchedAt = "2026-12-26T12:00:00Z"
+  payload.quotes[0].checkedAt = "2026-12-26T12:00:00Z"
+  payload.quotes[0].quotedAt = "2026-12-24T21:00:00Z"
+  payload.quotes[0].price = 3639.67
+  mockQuoteService(t, payload)
+  const result = await getCurrentQuotes({
+    supabase: fakeM1Db([{ ts: "2026-12-24T18:44:00Z", c: 3636.95 }]),
+    nowMs: Date.parse("2026-12-26T12:00:00Z"),
+  })
+
+  assert.equal(result.quotes[0].provider, "cTrader (database)")
+  assert.equal(result.quotes[0].price, 3636.95)
+})
+
+test("stale cTrader tail never overrides a fresh Twelve Data quote", async (t) => {
+  const payload = servicePayload()
+  payload.quotes[0].quotedAt = "2026-12-18T18:01:30Z"
+  mockQuoteService(t, payload)
+  const result = await getCurrentQuotes({
+    supabase: fakeM1Db([{ ts: "2026-12-18T17:30:00Z", c: 3650 }]),
+    nowMs: Date.parse("2026-12-18T18:02:00Z"),
+  })
+
+  assert.equal(result.quotes[0].provider, "Twelve Data")
+  assert.equal(result.quotes[0].price, 3658.12)
+})

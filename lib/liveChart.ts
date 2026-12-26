@@ -1,4 +1,4 @@
-import type { CurrentQuotesPayload } from "./quoteModel"
+import { SPOT_CTRADER_PROVIDER, type CurrentQuotesPayload } from "./quoteModel"
 import type { OhlcBar } from "./indicators"
 import {
   LIVE_CANDLE_INTERVAL_SECONDS,
@@ -28,7 +28,8 @@ export function liveSpotChartPresentation(
   clock: (value: string) => string,
 ): LiveSpotChartPresentation {
   const spot = payload?.quotes.find((quote) =>
-    quote.kind === "spot" && quote.symbol === "XAU/USD" && quote.provider === "Twelve Data"
+    quote.kind === "spot" && quote.symbol === "XAU/USD" &&
+    (quote.provider === "Twelve Data" || quote.provider === SPOT_CTRADER_PROVIDER)
   ) ?? null
   const quotedPrice = spot?.price
   const price = quotedPrice != null && Number.isFinite(quotedPrice) && quotedPrice > 0 ? quotedPrice : null
