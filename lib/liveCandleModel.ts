@@ -15,11 +15,14 @@ export const LIVE_CANDLE_INTERVAL_SECONDS: Record<LiveCandleInterval, number> = 
 export const LIVE_HISTORY_MAX_AGE_MS = 5 * 60_000
 const MAX_LIVE_HISTORY_ROWS = 500
 
+/** Spot providers: "ctrader" is primary (database history); "twelvedata" is the legacy Python live endpoint. */
+export type LiveCandleProvider = "ctrader" | "twelvedata"
+
 export interface LiveCandle {
   symbol: "XAU/USD"
   interval: LiveCandleInterval
   source: "spot"
-  provider: "twelvedata"
+  provider: LiveCandleProvider
   time: string
   open: number
   high: number
@@ -39,7 +42,7 @@ export interface LiveCandleHistoryBar {
   symbol: "XAU/USD"
   interval: LiveCandleInterval
   source: "spot"
-  provider: "twelvedata"
+  provider: LiveCandleProvider
   time: string
   open: number
   high: number
@@ -55,7 +58,7 @@ export interface LiveCandlePayload {
   symbol: "XAU/USD"
   interval: LiveCandleInterval
   source: "spot"
-  provider: "twelvedata"
+  provider: LiveCandleProvider
   fetchedAt: string
   candle: LiveCandle | null
   /** Validated provider rows, including a forming row when one exists. */
@@ -91,13 +94,14 @@ export function unavailableLiveCandle(
   interval: LiveCandleInterval,
   error: string,
   fetchedAt = new Date().toISOString(),
+  provider: LiveCandleProvider = "ctrader",
 ): LiveCandlePayload {
   return {
     ok: false,
     symbol: "XAU/USD",
     interval,
     source: "spot",
-    provider: "twelvedata",
+    provider,
     fetchedAt,
     candle: null,
     error: error.slice(0, 160),
@@ -119,7 +123,7 @@ function validIdentity(
   interval: LiveCandleInterval,
 ): boolean {
   return value.symbol === "XAU/USD" && value.interval === interval &&
-    value.source === "spot" && value.provider === "twelvedata"
+    value.source === "spot" && (value.provider === "ctrader" || value.provider === "twelvedata")
 }
 
 function validPrices(open: unknown, high: unknown, low: unknown, close: unknown): boolean {
@@ -180,7 +184,7 @@ function normalizeHistory(
       symbol: "XAU/USD",
       interval,
       source: "spot",
-      provider: "twelvedata",
+      provider: row.provider as LiveCandleProvider,
       time: new Date(timeMs).toISOString(),
       open: row.open as number,
       high: row.high as number,
@@ -246,7 +250,7 @@ function normalizeFormingCandle(
       symbol: "XAU/USD",
       interval,
       source: "spot",
-      provider: "twelvedata",
+      provider: candle.provider as LiveCandleProvider,
       time: new Date(timeMs).toISOString(),
       open: candle.open as number,
       high: candle.high as number,
@@ -299,6 +303,7 @@ export function normalizeLiveCandle(
     return fail("Live candle fetch time is stale or invalid", fetchedAt)
   }
 
+  const provider = source.provider as LiveCandleProvider
   const hasHistory = Object.prototype.hasOwnProperty.call(source, "history")
   if (hasHistory && source.historyFresh !== undefined && typeof source.historyFresh !== "boolean") {
     return fail("Live provider history freshness is invalid", fetchedAt)
@@ -307,6 +312,9 @@ export function normalizeLiveCandle(
   if (hasHistory) {
     const normalized = normalizeHistory(source.history, interval, current)
     if (!normalized.history) return fail(normalized.error ?? "Live provider history is invalid", fetchedAt)
+    if (normalized.history.bars.some((bar) => bar.provider !== provider)) {
+      return fail("Live provider history provider is inconsistent", fetchedAt)
+    }
     history = normalized.history
   }
 
@@ -318,7 +326,7 @@ export function normalizeLiveCandle(
       symbol: "XAU/USD",
       interval,
       source: "spot",
-      provider: "twelvedata",
+      provider,
       fetchedAt,
       candle: null,
       history: history.bars,
@@ -350,7 +358,7 @@ export function normalizeLiveCandle(
     symbol: "XAU/USD",
     interval,
     source: "spot",
-    provider: "twelvedata",
+    provider,
     fetchedAt,
     candle: normalized.candle,
     ...(history ? {

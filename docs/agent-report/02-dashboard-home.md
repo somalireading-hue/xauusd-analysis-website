@@ -23,7 +23,7 @@ Header slots: refresh button (`RefreshButton` → `POST /api/scan` with admin
 key, feedback via `lib/runFeedback.ts`), interval toggle, feed badges + scan
 meta, live prices strip, status bar with the "OFFICIAL SCAN / SIGNAL ROWS ·
 CACHED SUPABASE CLOSED-CANDLE SNAPSHOT" disclaimer (charts/PO3 may use fresher
-Twelve Data history; cached rows are historical records, not live signals).
+cTrader database spot history; cached rows are historical records, not live signals).
 
 ## The four chart panes
 

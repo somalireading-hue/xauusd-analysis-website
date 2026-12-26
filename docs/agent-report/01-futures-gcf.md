@@ -4,7 +4,7 @@ Everything futures in this repo, in one place. There is exactly **one** futures
 instrument: **`GC=F` / `source=futures`** (Yahoo Finance continuous futures via
 yfinance). Venue-level COMEX activity (`source=comex`, report 09) and the
 Strategy Lab (report 05) build on it but keep separate identities. Spot
-(`XAU/USD`/`spot`, Twelve Data) is a different instrument — see the identity
+(`XAU/USD`/`spot`, provider `ctrader`, cTrader database history) is a different instrument — see the identity
 doctrine in `../AGENT_REPORT.md`.
 
 ## 1. Futures feed (Python)
@@ -130,6 +130,22 @@ builds `comex` M5/M15/H1 bars from Yahoo and derives NY-aligned H4 from H1
 limited (M5/M15 ≈ 60d, H1 ≈ 729d) — report actual availability, never invent
 a 6-month 5m baseline. Stored in `xauusd_analysis_candles` +
 `comparison_history_sync` (migration `20261225044949`).
+
+**Backfill completed 2026-12-25** (6-month four-price alignment window):
+`comex` GC=F H1 3,000 bars (2026-06-18→12-24) + H4 645; M5 11,259 /
+M15 3,763 (Yahoo 60d cap, from 2026-10-26). `gld` GLD H1 911
+(2026-06-22→12-24, US-session bars anchored :30) + H4 256; M5 3,202 /
+M15 1,070 (from 2026-10-27). `comparison_history_sync` rows recorded for
+comex/gld (M5/M15/H1/H4) and lbma (AM/PM, the licensed import).
+Operational notes: the GitHub Actions direct path is currently blocked —
+Yahoo 401s GH-hosted runners without a cookie+crumb (script now retries
+query2 + crumb) and the repo's stored `SUPABASE_SERVICE_ROLE_KEY` secret
+returns HTTP 401 from PostgREST (refresh it in repo secrets before
+relying on `venue_direct_*` modes). The 2026-12-25 run therefore used a
+temporary token-guarded Supabase Edge Function (same parse/H4 logic,
+service key injected by the platform), deleted immediately after use.
+Spot cTrader rows, the paper journal, and LBMA rows were verified
+unchanged after the backfill.
 
 ## 8. Futures source-validation gate (API Ninjas / LBMA)
 

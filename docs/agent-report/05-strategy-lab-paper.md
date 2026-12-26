@@ -38,6 +38,20 @@ saved via `save_strategy_backtest` (append-only trigger
 `validateCachedCandles`/`accountError` gate ranking (`invalidBacktestReason`:
 analysis errors, future candles, quality failures cannot rank).
 
+**Spot backtest (cTrader, compute-only — separate).** The Strategy Lab
+"Spot backtest (cTrader)" tab runs the same nine walk-forward rules over
+cTrader *spot* history: `POST /api/backtest-spot` (no admin key; 30s
+in-memory cooldown) → `lib/spotBacktest.ts` reads closed candles via
+`lib/ctraderSpot.ts` → Python `POST /api/analyze` with
+`source=cache, provider=ctrader, backtest=true` → `run_backtest`, results
+identity-stamped `XAU/USD/spot/ctrader`. Nothing is persisted — no
+claim/save RPCs, no paper tables — so the ongoing paper journal (live,
+scan-driven) and persisted futures backtest rows are structurally
+untouched; spot results are ephemeral page state. Python spot-backtest
+mode needs no admin key (compute-only over server-supplied strictly
+ctrader-identified candles); every other backtest remains
+admin-authorized GC=F futures only.
+
 **Do not confuse** this operational backtester with the research backtester
 `service/lib/backtest.py` (+ `causal_smc.py`) in report 11 — different code,
 different verdicts, different purposes.

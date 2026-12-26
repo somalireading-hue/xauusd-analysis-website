@@ -1,15 +1,21 @@
 /**
- * Server-only fetcher for the Python read-only Module 2 spot 5m feed.
+ * Server-only fetcher for Module 2 5m spot bars.
  *
- * - Uses MODULE2_PYTHON_SERVICE_URL when set (branch-scoped Module 2 preview)
- *   and falls back to the existing Python service URL helper.
+ * PRIMARY source (2026-12-25): cTrader database history — stored M5 bars in
+ * `xauusd_analysis_candles` (source=ctrader) plus complete M1-derived 5m
+ * tail buckets from `xauusd_candles`. The Python Twelve Data 5m service is
+ * retained only as an emergency fallback when the database has no usable
+ * bars; the two sources are never mixed within one payload.
+ *
  * - Passes x-vercel-protection-bypass from getPythonServiceHeaders() only
- *   server-side; never exposes headers, URLs with secrets or API keys in errors.
+ *   server-side on the fallback path; never exposes headers/keys in errors.
  * - 45s in-memory cache + shared in-flight promise so concurrent page renders /
- *   duplicate client refreshes never stampede Twelve Data (1 credit per call).
+ *   duplicate client refreshes never stampede the database or provider.
  */
 
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
+import { getAnonClient } from "./supabase"
+import { readCtraderM5Bars } from "./ctraderSpot"
 import { prepareModule2Bars, type M2Bar } from "./module2"
 
 export interface M2DataQuality {
@@ -56,6 +62,33 @@ function getServiceBase(): string | null {
   const explicit = process.env.MODULE2_PYTHON_SERVICE_URL?.trim()
   if (explicit) return explicit.replace(/\/+$/, "")
   return getPythonServiceUrl()
+}
+
+async function fetchModule2FromDatabase(): Promise<M2ServerResult> {
+  const supabase = getAnonClient()
+  if (!supabase) {
+    return { ok: false, bars: [], fetchedAt: null, asOf: null, dataQuality: null, error: "cTrader 5m history is not configured (Supabase client unavailable)" }
+  }
+  try {
+    const now = Date.now()
+    const { bars: stored, error } = await readCtraderM5Bars(supabase, now, 5000)
+    if (error) {
+      return { ok: false, bars: [], fetchedAt: null, asOf: null, dataQuality: null, error: safeErrorMessage(error) }
+    }
+    const bars = prepareModule2Bars(stored.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })), Math.floor(now / 1000))
+    const fetchedAt = stored.reduce<string | null>((max, b) => (b.fetched_at && (!max || b.fetched_at > max) ? b.fetched_at : max), null)
+    const dataQuality: M2DataQuality = {
+      candle_interval_seconds: 300,
+      validated_at: fetchedAt ?? undefined,
+      input_rows: stored.length,
+    }
+    if (bars.length < 50) {
+      return { ok: false, bars: [], fetchedAt, asOf: bars.length ? bars[bars.length - 1].time + 300 : null, dataQuality, error: `Only ${bars.length} validated closed cTrader 5m bars in database` }
+    }
+    return { ok: true, bars, fetchedAt, asOf: bars[bars.length - 1].time + 300, dataQuality, error: null }
+  } catch {
+    return { ok: false, bars: [], fetchedAt: null, asOf: null, dataQuality: null, error: "Could not read cTrader 5m database history" }
+  }
 }
 
 async function fetchModule2FromService(): Promise<M2ServerResult> {
@@ -144,7 +177,10 @@ export async function getModule2SpotHistory(options: { force?: boolean } = {}): 
     if (!shared.ok && cached && cached.result.ok) return cached.result
     return shared
   }
-  inflight = fetchModule2FromService()
+  inflight = (async (): Promise<M2ServerResult> => {
+    const fromDb = await fetchModule2FromDatabase()
+    return fromDb.ok ? fromDb : fetchModule2FromService()
+  })()
     .then((result) => {
       if (result.ok) cached = { at: Date.now(), result }
       return result

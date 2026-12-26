@@ -15,6 +15,7 @@ import {
 } from "./strategies"
 import { hasCompatibleCandleIdentity, validateCachedCandles, type CandleQualityReport } from "./candle-quality"
 import { FUTURES_SOURCE, readFuturesCandles } from "./candle-store"
+import { rpcErrorMessage } from "./scan"
 
 const SYMBOL = "GC=F"
 const BACKTEST_COOLDOWN_SECONDS = 60
@@ -642,7 +643,7 @@ export async function runStrategyBacktest(
       saved = true
       return success()
     }
-    const message = saveError instanceof Error ? saveError.message : saveError ? String(saveError) : "nine saved account rows could not be confirmed"
+    const message = saveError ? rpcErrorMessage(saveError) : "nine saved account rows could not be confirmed"
     return fail({ ok: false, status: 500, error: `Backtest save failed and was not confirmed: ${message}` })
   } catch (cause) {
     return fail({ ok: false, status: 500, error: `Backtest failed: ${String(cause)}` })

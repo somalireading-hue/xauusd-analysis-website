@@ -56,7 +56,8 @@ import { LineStyle } from "lightweight-charts"
 
 export const dynamic = "force-dynamic"
 
-const MAX_BARS = 110
+/** Bars passed to chart panes (full fetched window); panes open on the latest 110 and pan back through the rest. */
+const MAX_BARS = 500
 
 function toChartCandle(c: DashboardData["candles"][number]): ChartCandle {
   return { time: toSeconds(c.time), open: c.open, high: c.high, low: c.low, close: c.close }
@@ -557,7 +558,7 @@ export default async function Page({
                   <StatusBar data={data} />
                   <div className="official-cache-note" role="status">
                     <strong>OFFICIAL SCAN / SIGNAL ROWS · CACHED SUPABASE CLOSED-CANDLE SNAPSHOT</strong>
-                    <span>Charts and PO3 may use fresher validated Twelve Data spot history. Cached BOS/CHoCH, microstructure, and signal rows are historical records, not live provider signals.</span>
+                    <span>Charts and PO3 may use fresher validated cTrader database spot history. Cached BOS/CHoCH, microstructure, and signal rows are historical records, not live provider signals.</span>
                   </div>
                 </>
               }
@@ -591,7 +592,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="HMS — Holographic Microstructure"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -622,7 +623,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="Liq Contour Map"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -653,7 +654,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="Market Waves Pro"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -683,7 +684,7 @@ export default async function Page({
                     <div className="pane-chart">
                       <CandleChart
                         title="Signal Engine — Confluence"
-                        data={chartData}
+                        data={chartData} initialVisibleBars={110}
                         liveCandleInterval={interval}
                         cachedOverlays
                         overlaySourceLabel={scanOverlayLabel}
@@ -748,7 +749,7 @@ export default async function Page({
             />
             <footer className="ops-footer">
               <div className="footer-row">
-                <span>Spot {data.symbol} · official last scan {feedLabel(data.scan?.source)} · cached closed-candle records + validated Twelve Data display history · forming bars pending only · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
+                <span>Spot {data.symbol} · official last scan {feedLabel(data.scan?.source)} · cached closed-candle records + validated cTrader database display history · forming bars pending only · {interval.toUpperCase()} main charts · research signals, not validated futures executions</span>
                 <span>RSI(14) {rsi.toFixed(1)} · ATR(14) {riskPlan ? riskPlan.atr.toFixed(2) : "—"} · {summary.struct} · {summary.flow} · PO3 uses fresh provider history when available</span>
               </div>
             </footer>

@@ -272,3 +272,136 @@ def test_backtest_engine_cannot_return_explicit_null_identity(monkeypatch):
     })
     assert status == 500 and body["ok"] is False
     assert "conflicting symbol" in body["error"]
+
+
+def _spot_cache_records(rows: int = 40):
+    return [
+        {
+            "symbol": "XAU/USD",
+            "interval": "1h",
+            "source": "ctrader",
+            "provider": "ctrader",
+            "time": row.time.isoformat(),
+            "open": float(row.open),
+            "high": float(row.high),
+            "low": float(row.low),
+            "close": float(row.close),
+            "volume": float(row.volume),
+        }
+        for row in _frame(rows).itertuples()
+    ]
+
+
+def test_spot_ctrader_cache_is_compute_only_with_explicit_identity(monkeypatch):
+    """Primary spot path: cTrader database candles analyzed without any
+    Twelve Data fetch and without the futures backtest admin gate."""
+    def _boom(**kwargs):
+        raise AssertionError("spot cache must not fetch provider candles")
+
+    monkeypatch.setattr(api.feeds, "fetch_spot_candles", _boom)
+    monkeypatch.setattr(api.feeds, "fetch_candles", _boom)
+    monkeypatch.setattr(api, "analyze", _analysis)
+    status, body = _invoke({
+        "symbol": "XAU/USD",
+        "source": "cache",
+        "provider": "ctrader",
+        "interval": "1h",
+        "candles": _spot_cache_records(),
+    })
+    assert status == 200 and body["ok"] is True
+    assert body["symbol"] == "XAU/USD" and body["source"] == "spot"
+    assert body["provider"] == "ctrader"
+    assert body["meta"]["provider"] == "ctrader"
+    assert body["meta"]["identity_basis"] == "cTrader database spot cache"
+    assert body["meta"]["requested_source"] == "cache"
+    assert "backtests" not in body
+    assert all(
+        row["symbol"] == "XAU/USD" and row["source"] == "spot" and row["interval"] == "1h"
+        and row["provider"] == "ctrader"
+        for row in body["candles"]
+    )
+
+
+@pytest.mark.parametrize("payload", [
+    {"symbol": "XAU/USD", "source": "cache", "provider": "yfinance"},
+    {"symbol": "XAU/USD", "source": "cache"},
+])
+def test_spot_cache_rejects_wrong_provider_legacy_and_backtest(monkeypatch, payload):
+    monkeypatch.setattr(api.handler, "_authorized_backtest", lambda self: (True, 200, ""))
+    monkeypatch.setattr(api, "analyze", lambda *args, **kwargs: pytest.fail("analysis must not run"))
+    payload = {**payload, "candles": _spot_cache_records(1)}
+    status, body = _invoke(payload)
+    assert status == 400 and body["ok"] is False
+
+
+def test_spot_cache_rejects_conflicting_row_identity(monkeypatch):
+    monkeypatch.setattr(api, "analyze", lambda *args, **kwargs: pytest.fail("analysis must not run"))
+    records = _spot_cache_records(1)
+    records[0]["provider"] = "twelvedata"
+    status, body = _invoke({
+        "symbol": "XAU/USD",
+        "source": "cache",
+        "provider": "ctrader",
+        "candles": records,
+    })
+    assert status == 400 and body["ok"] is False
+    assert "conflicting market identity" in body["error"]
+
+
+def test_spot_ctrader_cache_backtest_is_compute_only_without_admin_key(monkeypatch):
+    """Spot backtest over supplied cTrader candles: no admin key, no provider
+    fetch, results stamped XAU/USD/spot/ctrader (never GC=F futures)."""
+    def _boom(**kwargs):
+        raise AssertionError("spot backtest must not fetch provider candles")
+
+    monkeypatch.setattr(api.feeds, "fetch_spot_candles", _boom)
+    monkeypatch.setattr(api.feeds, "fetch_candles", _boom)
+    monkeypatch.setattr(api, "analyze", _analysis)
+
+    import lib.strategy_backtest as strategy_backtest
+
+    def _fake_run_backtest(df, swing_length=5, interval="1h", now=None, **kwargs):
+        assert df.attrs.get("symbol") == "XAU/USD"
+        assert df.attrs.get("source") == "spot"
+        assert df.attrs.get("provider") == "ctrader"
+        return [{
+            "strategy_id": "direction-baseline",
+            "summary": {"net_pnl": 1.0, "closed_trades": 0, "open_trades": 0},
+            "trades": [],
+            "assumptions": {},
+        }]
+
+    monkeypatch.setattr(strategy_backtest, "run_backtest", _fake_run_backtest)
+    # No x-strategy-admin-key header is sent by _invoke; STRATEGY_ADMIN_KEY is
+    # not configured in tests, so any admin gate would fail closed here.
+    status, body = _invoke({
+        "symbol": "XAU/USD",
+        "source": "cache",
+        "provider": "ctrader",
+        "backtest": True,
+        "interval": "1h",
+        "candles": _spot_cache_records(),
+    })
+    assert status == 200 and body["ok"] is True
+    assert body["symbol"] == "XAU/USD" and body["source"] == "spot" and body["provider"] == "ctrader"
+    assert body["meta"]["identity_basis"] == "cTrader database spot cache"
+    assert "backtest_seconds" in body["meta"]
+    row = body["backtests"][0]
+    assert row["symbol"] == "XAU/USD" and row["source"] == "spot"
+    assert row["interval"] == "1h" and row["provider"] == "ctrader"
+    assert "data_quality" in row["assumptions"]
+
+
+def test_spot_backtest_rejects_conflicting_row_identity(monkeypatch):
+    monkeypatch.setattr(api, "analyze", lambda *args, **kwargs: pytest.fail("analysis must not run"))
+    records = _spot_cache_records()
+    records[3]["symbol"] = "GC=F"
+    status, body = _invoke({
+        "symbol": "XAU/USD",
+        "source": "cache",
+        "provider": "ctrader",
+        "backtest": True,
+        "candles": records,
+    })
+    assert status == 400 and body["ok"] is False
+    assert "conflicting market identity" in body["error"]

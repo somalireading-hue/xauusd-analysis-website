@@ -220,7 +220,7 @@ function parsePythonModule2Bars(payload: unknown, nowMs: number): SpotVenueBar[]
   return [...dedupe.values()].sort((a, b) => a.bucketTs.localeCompare(b.bucketTs))
 }
 
-/** Spot XAU/USD adapter: Twelve Data -> Python /api/module2 -> Supabase cached 5m -> Yahoo XAUUSD=X. */
+/** Spot XAU/USD adapter: Twelve Data -> cTrader database M5 -> Python /api/module2 -> Supabase cached 5m -> Yahoo XAUUSD=X. */
 export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise<VenueFetchResult<SpotVenueBar>> {
   const started = Date.now()
   const fetchFn = options.fetchFn ?? fetch
@@ -245,7 +245,59 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
     }
   }
 
-  // 2) Existing Python service read-only 5m spot endpoint (/api/module2).
+  // 2) cTrader spot M5 from the analysis candles table (the site's primary spot source).
+  //    The M5 volume there is tick activity, so tickCount is carried through and the
+  //    spot intensity is labeled a quote-activity proxy (tick_count convention).
+  if (options.supabase) {
+    try {
+      const sinceIso = new Date(nowMs - 10 * 86_400_000).toISOString()
+      const { data, error } = await options.supabase
+        .from("xauusd_analysis_candles")
+        .select("ts,o,h,l,c,activity")
+        .eq("source", "ctrader")
+        .in("environment", ["demo", "live", "independent"])
+        .eq("symbol", "XAUUSD")
+        .eq("period", "M5")
+        .gte("ts", sinceIso)
+        .order("ts", { ascending: true })
+        .limit(5000)
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const dedupe = new Map<string, SpotVenueBar>()
+        for (const row of data) {
+          const r = row as Record<string, unknown>
+          const ms = Date.parse(String(r.ts ?? ""))
+          if (!Number.isFinite(ms) || ms + INTERVAL_MS > nowMs) continue
+          const open = Number(r.o)
+          const high = Number(r.h)
+          const low = Number(r.l)
+          const close = Number(r.c)
+          if (!validOhlc(open, high, low, close)) continue
+          const bucketTs = floorTo5mBucket(ms)
+          dedupe.set(bucketTs, {
+            bucketTs,
+            open,
+            high,
+            low,
+            close,
+            tickCount: finiteNonNeg(r.activity),
+          })
+        }
+        const bars = [...dedupe.values()].sort((a, b) => a.bucketTs.localeCompare(b.bucketTs))
+        if (bars.length > 0) {
+          return { venue: "spot", ok: true, provider: "ctrader-db", bars, error: null, durationMs: Date.now() - started }
+        }
+        errors.push("ctrader-db: empty bars")
+      } else if (error) {
+        errors.push(`ctrader-db: ${String((error as { message?: unknown }).message ?? "query failed").slice(0, 120)}`)
+      } else {
+        errors.push("ctrader-db: no rows")
+      }
+    } catch (err) {
+      errors.push(`ctrader-db: ${safeError(err)}`)
+    }
+  }
+
+  // 3) Existing Python service read-only 5m spot endpoint (/api/module2).
   const pythonBase = env.MODULE2_PYTHON_SERVICE_URL?.trim().replace(/\/+$/, "") || getPythonServiceUrl()
   if (pythonBase) {
     try {
@@ -262,7 +314,7 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
     }
   }
 
-  // 3) Cached Supabase spot 5m candles (if present).
+  // 4) Cached Supabase spot 5m candles (if present).
   if (options.supabase) {
     try {
       const sinceIso = new Date(nowMs - 5 * 86_400_000).toISOString()

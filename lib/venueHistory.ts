@@ -15,6 +15,67 @@ export interface VenueBar {
   /** Actual elapsed bar window; GLD's final H4 window is 150 minutes. */
   duration_minutes: number
   partial: boolean
+  /** COMEX GC inferred front delivery month (YYYY-MM); comex rows only. */
+  contract_month?: string | null
+  /** True on the first bar of a new inferred contract month (roll switch). */
+  is_roll?: boolean
+  /** Derivation method for contract_month; never implies exchange prints. */
+  roll_source?: string | null
+}
+
+export const GC_ROLL_SOURCE = "inferred_calendar" as const
+const GC_DELIVERY_MONTHS = [2, 4, 6, 8, 10, 12]
+
+/**
+ * Infer the COMEX GC front delivery month (YYYY-MM) for a bar timestamp.
+ * GC delivery months are Feb/Apr/Jun/Aug/Oct/Dec; the front contract is the
+ * current delivery month until its first notice date (first business day of
+ * the delivery month), then the next delivery month. Yahoo's GC=F continuous
+ * series rolls by volume, which can precede first notice by a few days, so
+ * this is a calendar inference (roll_source=inferred_calendar), not an exact
+ * per-contract print. Mirrors the SQL backfill in migration 20261226120000.
+ */
+export function inferGcContractMonth(ms: number): string {
+  const date = new Date(ms)
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth() + 1
+  const day = date.getUTCDate()
+  let deliveryYear = year
+  let deliveryMonth: number
+  if (GC_DELIVERY_MONTHS.includes(month)) {
+    const firstDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay()
+    const firstBusinessDay = firstDow === 6 ? 3 : firstDow === 0 ? 2 : 1
+    if (day < firstBusinessDay) {
+      deliveryMonth = month
+    } else if (month === 12) {
+      deliveryMonth = 2
+      deliveryYear = year + 1
+    } else {
+      deliveryMonth = month + 2
+    }
+  } else {
+    let candidate = month + 1
+    if (candidate % 2 === 1) candidate += 1
+    if (candidate > 12) {
+      deliveryMonth = 2
+      deliveryYear = year + 1
+    } else {
+      deliveryMonth = candidate
+    }
+  }
+  return `${deliveryYear}-${String(deliveryMonth).padStart(2, "0")}`
+}
+
+/** Stamp inferred contract month + within-batch roll switches on comex bars (input must be ts-sorted). */
+export function stampGcContractMonths(bars: VenueBar[]): VenueBar[] {
+  let prev: string | null = null
+  return bars.map((bar) => {
+    if (bar.source !== "comex") return { ...bar, contract_month: null, is_roll: false, roll_source: null }
+    const contractMonth = inferGcContractMonth(Date.parse(bar.ts))
+    const isRoll = prev !== null && contractMonth !== prev
+    prev = contractMonth
+    return { ...bar, contract_month: contractMonth, is_roll: isRoll, roll_source: GC_ROLL_SOURCE }
+  })
 }
 export const PERIOD_MINUTES: Record<Exclude<VenuePeriod,"H4">,number> = {M5:5,M15:15,H1:60}
 export const YAHOO_LOOKBACK_DAYS: Record<Exclude<VenuePeriod,"H4">,number> = {M5:60,M15:60,H1:729}
@@ -46,7 +107,7 @@ export function parseYahooVenue(payload:unknown,source:VenueSource,period:Exclud
     const activity=typeof volume?.[i]==="number"&&Number.isSafeInteger(volume[i])&&volume[i]>=0?volume[i]:null
     rows.set(ts,{source,environment:"independent",symbol:source==="comex"?"GC=F":"GLD",period,ts,o,h,l,c,activity,activity_unit:source==="comex"?"futures_contracts":"etf_shares",duration_minutes:duration,partial:duration<length})
   }
-  return [...rows.values()].sort((a,b)=>a.ts.localeCompare(b.ts))
+  return stampGcContractMonths([...rows.values()].sort((a,b)=>a.ts.localeCompare(b.ts)))
 }
 
 /** GC futures daily session rolls at 17:00 NY, H4 blocks thereafter. */

@@ -16,7 +16,7 @@ interface Filter {
   value: unknown
 }
 
-function mockSupabase(cacheRows: any[] = [], candleRows: any[] = []) {
+function mockSupabase(analysisRows: any[] = [], m1Rows: any[] = [], claimStatus = "claimed") {
   const writes: Write[] = []
   const filters: Filter[] = []
   const rpcCalls: Array<{ name: string; args: any }> = []
@@ -57,7 +57,7 @@ function mockSupabase(cacheRows: any[] = [], candleRows: any[] = []) {
     rpc(name: string, args: any) {
       rpcCalls.push({ name, args })
       if (name === "claim_strategy_scan") {
-        return Promise.resolve({ data: [{ status: "claimed", retry_after: 0, reason: "claimed" }], error: null })
+        return Promise.resolve({ data: [{ status: claimStatus, retry_after: 30, reason: claimStatus }], error: null })
       }
       if (name === "save_spot_scan") {
         return Promise.resolve({ data: { ok: true, rows: args.p_payload.candles.length }, error: null })
@@ -68,25 +68,44 @@ function mockSupabase(cacheRows: any[] = [], candleRows: any[] = []) {
       return Promise.reject(new Error(`unexpected RPC ${name}`))
     },
     from(table: string) {
-      const result = table === "cache_meta"
-        ? { data: cacheRows, error: null }
-        : table === "candles"
-          ? { data: candleRows, error: null }
-          : undefined
+      const result = table === "xauusd_analysis_candles"
+        ? { data: analysisRows, error: null }
+        : table === "xauusd_candles"
+          ? { data: m1Rows, error: null }
+          : { data: [], error: null }
       return builder(table, result)
     },
   }
 }
 
-function servicePayload(now = Date.now()) {
-  const time = new Date(now - 60 * 60 * 1000).toISOString()
+/** StoredH1-style cTrader rows: `count` closed hourly bars ending at the last completed hour. */
+function ctraderH1Rows(count = 70) {
+  const lastClosedHour = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 3_600_000
+  return Array.from({ length: count }, (_, i) => {
+    const ts = lastClosedHour - (count - 1 - i) * 3_600_000
+    return {
+      ts: new Date(ts).toISOString(),
+      o: 100 + i, h: 102 + i, l: 99 + i, c: 101 + i,
+      activity: 10 + i,
+      environment: "demo",
+      fetched_at: new Date().toISOString(),
+    }
+  })
+}
+
+function servicePayload() {
+  const rows = ctraderH1Rows(70)
+  const time = rows[rows.length - 1].ts
   return {
     ok: true,
     symbol: "XAU/USD",
     interval: "1h",
     source: "spot",
-    provider: "twelvedata",
-    candles: [{ symbol: "XAU/USD", interval: "1h", source: "spot", time, open: 100, high: 102, low: 99, close: 101, volume: 0 }],
+    provider: "ctrader",
+    candles: rows.map((row) => ({
+      symbol: "XAU/USD", interval: "1h", source: "spot", provider: "ctrader",
+      time: row.ts, open: row.o, high: row.h, low: row.l, close: row.c, volume: row.activity,
+    })),
     signals: [{
       time,
       type: "SIGNAL",
@@ -98,8 +117,8 @@ function servicePayload(now = Date.now()) {
       symbol: "XAU/USD",
       interval: "1h",
       source: "spot",
-      provider: "twelvedata",
-      latest_close: 101,
+      provider: "ctrader",
+      latest_close: rows[rows.length - 1].c,
     },
   }
 }
@@ -141,12 +160,7 @@ function mockService(t: TestContext, payload: any) {
 }
 
 test("spot scan uses one atomic XAU/USD snapshot, not GC=F", async (t) => {
-  const db = mockSupabase([{
-    symbol: "GC=F",
-    source: "spot",
-    rows: 200,
-    last_fetched_at: new Date().toISOString(),
-  }])
+  const db = mockSupabase(ctraderH1Rows())
   const requests = mockService(t, servicePayload())
 
   const result = await runSpotInterval(db, "1h")
@@ -154,9 +168,12 @@ test("spot scan uses one atomic XAU/USD snapshot, not GC=F", async (t) => {
   assert.equal(result.status, "ok")
   assert.equal(result.symbol, "XAU/USD")
   assert.equal(result.source, "spot")
-  assert.equal(requests.length, 1, "legacy mislabeled cache must not skip the scan")
+  assert.match(result.note ?? "", /cTrader spot candles/)
+  assert.equal(requests.length, 1)
   assert.equal(requests[0].body.symbol, "XAU/USD")
-  assert.equal(requests[0].body.source, "spot")
+  assert.equal(requests[0].body.source, "cache")
+  assert.equal(requests[0].body.provider, "ctrader")
+  assert.ok(requests[0].body.candles.every((row: any) => row.source === "ctrader" && row.provider === "ctrader"))
   const save = db.rpcCalls.find((call) => call.name === "save_spot_scan")
   assert.ok(save, "spot snapshot must use the atomic RPC")
   assert.equal(save.args.p_symbol, "XAU/USD")
@@ -169,7 +186,7 @@ test("spot scan uses one atomic XAU/USD snapshot, not GC=F", async (t) => {
 })
 
 test("future provider bar is rejected before any persistence write", async (t) => {
-  const db = mockSupabase()
+  const db = mockSupabase(ctraderH1Rows())
   const payload = servicePayload()
   payload.candles[0].time = new Date(Date.now() + 60 * 60 * 1000).toISOString()
   mockService(t, payload)
@@ -178,11 +195,12 @@ test("future provider bar is rejected before any persistence write", async (t) =
 
   assert.equal(result.status, "error")
   assert.match(result.error ?? "", /rejected future candles bar-open/)
-  assert.equal(db.writes.length, 0)
+  assert.equal(db.writes.filter((write) => write.table !== "scan_runs").length, 0)
+  assert.ok(!db.rpcCalls.some((call) => call.name === "save_spot_scan"))
 })
 
 test("symbol/source mismatch is rejected before any persistence write", async (t) => {
-  const db = mockSupabase()
+  const db = mockSupabase(ctraderH1Rows())
   const payload = { ...servicePayload(), symbol: "GC=F", source: "spot" }
   mockService(t, payload)
 
@@ -190,11 +208,12 @@ test("symbol/source mismatch is rejected before any persistence write", async (t
 
   assert.equal(result.status, "error")
   assert.match(result.error ?? "", /identity mismatch/)
-  assert.equal(db.writes.length, 0)
+  assert.equal(db.writes.filter((write) => write.table !== "scan_runs").length, 0)
+  assert.ok(!db.rpcCalls.some((call) => call.name === "save_spot_scan"))
 })
 
 test("provider mismatch is rejected before any persistence write", async (t) => {
-  const db = mockSupabase()
+  const db = mockSupabase(ctraderH1Rows())
   const payload = servicePayload()
   payload.provider = "yfinance"
   payload.meta.provider = "yfinance"
@@ -204,12 +223,12 @@ test("provider mismatch is rejected before any persistence write", async (t) => 
 
   assert.equal(result.status, "error")
   assert.match(result.error ?? "", /provider/)
-  assert.equal(db.writes.length, 0)
-  assert.equal(db.rpcCalls.length, 0)
+  assert.equal(db.writes.filter((write) => write.table !== "scan_runs").length, 0)
+  assert.ok(!db.rpcCalls.some((call) => call.name === "save_spot_scan"))
 })
 
 test("spot snapshot identity conflicts are rejected before claim or persistence", async (t) => {
-  const db = mockSupabase()
+  const db = mockSupabase(ctraderH1Rows())
   const payload = servicePayload()
   Object.assign(payload.signals[0], { symbol: "GC=F" })
   mockService(t, payload)
@@ -218,60 +237,27 @@ test("spot snapshot identity conflicts are rejected before claim or persistence"
 
   assert.equal(result.status, "error")
   assert.match(result.error ?? "", /conflicting symbol/)
-  assert.equal(db.rpcCalls.length, 0)
-  assert.equal(db.writes.length, 0)
+  assert.ok(!db.rpcCalls.some((call) => call.name === "save_spot_scan"))
+  assert.equal(db.writes.filter((write) => write.table !== "scan_runs").length, 0)
 })
 
-test("fresh correctly identified spot cache can skip the service request", async (t) => {
-  const now = Date.now()
-  const db = mockSupabase([{
-    symbol: "XAU/USD",
-    interval: "1h",
-    source: "spot",
-    rows: 1,
-    last_fetched_at: new Date(now).toISOString(),
-  }], [{
-    symbol: "XAU/USD",
-    interval: "1h",
-    time: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
-    open: 100,
-    high: 102,
-    low: 99,
-    close: 101,
-    volume: 0,
-    source: "spot",
-    fetched_at: new Date(now).toISOString(),
-  }])
-  const requests = mockService(t, servicePayload(now))
+test("scan claim cooldown skips the service request without writes", async (t) => {
+  const db = mockSupabase(ctraderH1Rows(), [], "cooldown")
+  const requests = mockService(t, servicePayload())
 
   const result = await runSpotInterval(db, "1h")
 
   assert.equal(result.status, "skipped")
   assert.equal(result.symbol, "XAU/USD")
+  assert.equal(result.retryAfter, 30)
   assert.equal(requests.length, 0)
   assert.equal(db.writes.length, 0)
+  assert.ok(!db.rpcCalls.some((call) => call.name === "save_spot_scan"))
 })
 
-test("fresh metadata with forming spot candles cannot suppress a verified refresh", async (t) => {
-  const now = Date.now()
-  const db = mockSupabase([{
-    symbol: "XAU/USD",
-    interval: "1h",
-    source: "spot",
-    rows: 1,
-    last_fetched_at: new Date(now).toISOString(),
-  }], [{
-    symbol: "XAU/USD",
-    interval: "1h",
-    time: new Date(now - 30 * 60 * 1000).toISOString(),
-    open: 100,
-    high: 102,
-    low: 99,
-    close: 101,
-    volume: 0,
-    source: "spot",
-  }])
-  const requests = mockService(t, servicePayload(now))
+test("closed cTrader database history scans regardless of legacy cache metadata", async (t) => {
+  const db = mockSupabase(ctraderH1Rows())
+  const requests = mockService(t, servicePayload())
 
   const result = await runSpotInterval(db, "1h")
 
@@ -281,7 +267,7 @@ test("fresh metadata with forming spot candles cannot suppress a verified refres
 })
 
 test("preview scans use the preview service override", async (t) => {
-  const previewDb = mockSupabase()
+  const previewDb = mockSupabase(ctraderH1Rows())
   const previewRequests = mockService(t, servicePayload())
   process.env.VERCEL_ENV = "preview"
   process.env.PYTHON_SERVICE_URL_PREVIEW = "https://preview-service.invalid"
@@ -292,7 +278,7 @@ test("preview scans use the preview service override", async (t) => {
 })
 
 test("production scans ignore the preview service override", async (t) => {
-  const db = mockSupabase()
+  const db = mockSupabase(ctraderH1Rows())
   const requests = mockService(t, servicePayload())
   process.env.VERCEL_ENV = "production"
   process.env.PYTHON_SERVICE_URL_PREVIEW = "https://preview-service.invalid"
@@ -310,9 +296,13 @@ test("identity and timestamp helpers accept valid data and reject naive future b
   assert.throws(() => resolveServiceIdentity({ symbol: "GC=F", source: "spot" }), /identity mismatch/)
 
   const now = Date.UTC(2026, 11, 18, 17, 48)
-  const valid = servicePayload(now)
+  const valid = servicePayload()
+  valid.candles = valid.candles.slice(0, 1)
+  valid.candles[0].time = "2026-12-18T16:00:00.000Z"
+  valid.signals[0].time = "2026-12-18T16:00:00.000Z"
   assert.equal(validateServiceTimestamps(valid, now), null)
-  const future = servicePayload(now)
+  const future = servicePayload()
+  future.candles = future.candles.slice(0, 1)
   future.candles[0].time = "2026-12-19 04:00:00+00"
   assert.match(validateServiceTimestamps(future, now) ?? "", /rejected future candles/)
 })

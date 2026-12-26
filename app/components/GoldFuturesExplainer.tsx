@@ -83,8 +83,8 @@ function Body(): ReactNode {
         <h4>Where each gold number on this site comes from</h4>
         <ul className="gf-source-list">
           <li>
-            <strong>XAU/USD spot</strong> (live gold price card, spot charts, PO3, Module 2): <b>Twelve Data</b>.
-            {" "}The `GOLD PRICE` card calls Twelve Data&apos;s price endpoint; spot candles come from Twelve Data.
+            <strong>XAU/USD spot</strong> (live gold price card, spot charts, PO3, Module 2): price card <b>Twelve Data</b>; candles/charts <b>cTrader API via database history</b>.
+            {" "}The `GOLD PRICE` card calls Twelve Data&apos;s price endpoint; spot candles, charts, PO3 and Module 2 bars come from cTrader history stored in Supabase (Edge-synced from the cTrader Open API).
           </li>
           <li>
             <strong>GC=F live futures card</strong> (`GOLD FUTURES` above, currently labelled <b>Gold Feb 27</b>): <b>Yahoo Finance</b> COMEX gold futures (verified CME/COMEX instrument).

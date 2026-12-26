@@ -16,9 +16,13 @@ import {
   getGldOzPerShare,
   isGldMarketActive,
   isLondonNyOverlap,
+  isVerifiedBucket,
+  startOfUtcDayMs,
+  verifiedCutoffMs,
 } from "../lib/gold-intensity/math"
 import {
   fetchAllVenueBars,
+  fetchSpotVenueBars,
   mergeVenueBars,
   parseYahooChartBars,
 } from "../lib/gold-intensity/providers"
@@ -570,4 +574,127 @@ test("Gold intensity API routes fail closed on missing secrets and never hit ups
     if (prevAdmin === undefined) delete process.env.STRATEGY_ADMIN_KEY
     else process.env.STRATEGY_ADMIN_KEY = prevAdmin
   }
+})
+
+test("spot venue bars come from cTrader M5 table when Twelve Data is unconfigured", async () => {
+  const calls: { table?: string; select?: string; eqs: [string, unknown][] } = { eqs: [] }
+  const rows = [
+    { ts: "2026-12-24T17:55:00.000Z", o: 3628.46, h: 3632.8, l: 3628.1, c: 3629.92, activity: 1206 },
+    { ts: "2026-12-24T18:00:00.000Z", o: 3630.0, h: 3633.0, l: 3629.0, c: 3631.4, activity: 1068 },
+    // Forming bar — must be excluded (bucket end is after nowMs).
+    { ts: "2026-12-24T18:05:00.000Z", o: 3631.0, h: 3632.0, l: 3630.0, c: 3631.5, activity: 10 },
+  ]
+  const builder: Record<string, unknown> = {
+    select(cols: string) {
+      calls.select = cols
+      return builder
+    },
+    eq(col: string, val: unknown) {
+      calls.eqs.push([col, val])
+      return builder
+    },
+    in() {
+      return builder
+    },
+    gte() {
+      return builder
+    },
+    order() {
+      return builder
+    },
+    limit() {
+      return builder
+    },
+    then(onFulfilled: (v: { data: unknown[]; error: null }) => unknown) {
+      return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
+    },
+  }
+  const fakeSupabase = {
+    from(table: string) {
+      calls.table = table
+      return builder
+    },
+  } as never
+
+  const result = await fetchSpotVenueBars({
+    supabase: fakeSupabase,
+    env: {},
+    nowMs: Date.parse("2026-12-24T18:07:00.000Z"),
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.provider, "ctrader-db")
+  assert.equal(calls.table, "xauusd_analysis_candles")
+  assert.match(calls.select ?? "", /activity/)
+  assert.deepEqual(
+    calls.eqs.filter(([c]) => c === "period" || c === "source" || c === "symbol"),
+    [
+      ["source", "ctrader"],
+      ["symbol", "XAUUSD"],
+      ["period", "M5"],
+    ],
+  )
+  assert.equal(result.bars.length, 2)
+  assert.equal(result.bars[1].bucketTs, "2026-12-24T18:00:00.000Z")
+  assert.equal(result.bars[1].close, 3631.4)
+  assert.equal(result.bars[1].tickCount, 1068)
+})
+
+test("verified cutoff holds back the current UTC day until prior-day verification", () => {
+  const nowMs = Date.parse("2026-12-26T02:56:00.000Z")
+  assert.equal(startOfUtcDayMs(nowMs), Date.parse("2026-12-26T00:00:00.000Z"))
+  assert.equal(verifiedCutoffMs(nowMs), Date.parse("2026-12-26T00:00:00.000Z"))
+
+  // Prior UTC day buckets are verified; today's buckets are held back.
+  assert.equal(isVerifiedBucket("2026-12-25T23:55:00.000Z", nowMs), true)
+  assert.equal(isVerifiedBucket("2026-12-26T00:00:00.000Z", nowMs), false)
+  assert.equal(isVerifiedBucket("2026-12-26T02:55:00.000Z", nowMs), false)
+
+  // Once the next UTC day starts, the held-back day becomes verified.
+  const nextDayMs = Date.parse("2026-12-27T00:01:00.000Z")
+  assert.equal(isVerifiedBucket("2026-12-26T02:55:00.000Z", nextDayMs), true)
+})
+
+test("computeGoldVenueBars with nowMs drops current-UTC-day bars but keeps verified prior bars", () => {
+  const raw = [
+    {
+      bucketTs: "2026-12-25T23:55:00.000Z",
+      spotOpen: 3630,
+      spotHigh: 3635,
+      spotLow: 3629,
+      spotClose: 3634,
+      spotTickCount: 900,
+      futuresOpen: 3640,
+      futuresHigh: 3645,
+      futuresLow: 3639,
+      futuresClose: 3644,
+      futuresContracts: 120,
+      futuresTradeCount: null,
+    },
+    {
+      // Today (relative to nowMs) — must be excluded even though closed.
+      bucketTs: "2026-12-26T00:05:00.000Z",
+      spotOpen: 3634,
+      spotHigh: 3636,
+      spotLow: 3633,
+      spotClose: 3635,
+      spotTickCount: 400,
+      futuresOpen: 3644,
+      futuresHigh: 3646,
+      futuresLow: 3643,
+      futuresClose: 3645,
+      futuresContracts: 60,
+      futuresTradeCount: null,
+    },
+  ]
+  const nowMs = Date.parse("2026-12-26T02:56:00.000Z")
+  const gated = computeGoldVenueBars(raw, { nowMs })
+  assert.equal(gated.length, 1)
+  assert.equal(gated[0].bucket_ts, "2026-12-25T23:55:00.000Z")
+  assert.equal(gated[0].futures_vol_oz, 12000)
+  assert.equal(gated[0].avg_size_oz, null) // no trade count supplied
+
+  // Without nowMs the pure math path computes every supplied bar.
+  const ungated = computeGoldVenueBars(raw)
+  assert.equal(ungated.length, 2)
 })

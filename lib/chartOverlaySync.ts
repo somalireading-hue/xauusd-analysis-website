@@ -1,7 +1,7 @@
 /**
  * Keep cached scan overlays visible and aligned on the candles a chart draws.
  *
- * The dashboard's four spot panes draw candles from fresher Twelve Data spot
+ * The dashboard's four spot panes draw candles from fresher cTrader database spot
  * history (`resolveLiveChartHistory`) while their zone, liquidity, wave, and
  * signal rows come from the last cached Supabase scan. Overlay information must
  * stay visible in that mode instead of being blanked, and every timestamp drawn

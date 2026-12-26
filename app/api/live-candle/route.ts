@@ -13,7 +13,7 @@ function invalidRequest(message: string) {
   )
 }
 
-/** Browser refresh endpoint. Identity is fixed to Twelve Data XAU/USD spot. */
+/** Browser refresh endpoint. Identity is fixed to XAU/USD spot; primary history is cTrader database data (provisional analysis remains the legacy Python path). */
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams
   const interval = params.get("interval") ?? "1h"
