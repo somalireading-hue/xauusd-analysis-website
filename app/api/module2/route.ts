@@ -15,6 +15,7 @@ export async function GET(request: Request) {
       symbol: "XAU/USD",
       interval: "5m",
       source: "spot",
+      provider: result.provider ?? null,
       bars: result.bars,
       count: result.bars.length,
       fetchedAt: result.fetchedAt,

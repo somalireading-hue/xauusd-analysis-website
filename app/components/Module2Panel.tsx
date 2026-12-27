@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { LineStyle } from "lightweight-charts"
 import CandleChart, {
   type ChartCandle,
@@ -45,6 +45,11 @@ import {
   type Module2Options,
   type ResolvedModule2Options,
 } from "@/lib/module2"
+import {
+  evaluateModule2Combinations,
+  type M2CombinationResult,
+} from "@/lib/module2Combinations"
+import { useOptionalLiveCandleState } from "@/app/components/LiveCandles"
 
 const M2_THEME: ChartTheme = {
   background: { type: "solid", color: "#070b14" },
@@ -69,6 +74,8 @@ export interface Module2PanelProps {
   initialError: string | null
   initialOptions: ResolvedModule2Options
   initialDayKey: string | null
+  /** Actual source of the SSR bars ("ctrader-db" primary, "twelvedata" emergency fallback). */
+  initialProvider?: "ctrader-db" | "twelvedata" | null
   /** Initial expanded state; panel starts collapsed by default. */
   defaultExpanded?: boolean
 }
@@ -181,6 +188,7 @@ export default function Module2Panel({
   initialError,
   initialOptions,
   initialDayKey,
+  initialProvider = null,
   defaultExpanded = false,
 }: Module2PanelProps) {
   const [expanded, setExpanded] = useState(defaultExpanded)
@@ -191,6 +199,12 @@ export default function Module2Panel({
   const [lastFeedAsOf, setLastFeedAsOf] = useState<number | null>(initialAsOf)
   const [feedError, setFeedError] = useState<string | null>(initialError)
   const [refreshing, setRefreshing] = useState(false)
+  const [provider, setProvider] = useState<"ctrader-db" | "twelvedata" | null>(initialProvider)
+  const refreshingRef = useRef(false)
+  const liveCandleState = useOptionalLiveCandleState()
+  const [comboFilter, setComboFilter] = useState<"all" | "BUY" | "SELL" | "no-signal" | "unavailable" | "waiting">("all")
+  const [comboQuery, setComboQuery] = useState("")
+  const [comboSort, setComboSort] = useState<"status" | "branch" | "bias">("status")
 
   const initialClock = initialAsOf ?? (initialBars.length ? initialBars[initialBars.length - 1].time + 300 : nyEpoch("2026-01-05", 12, 0))
   const [nowSec, setNowSec] = useState<number>(initialClock)
@@ -297,10 +311,13 @@ export default function Module2Panel({
     }, 20)
   }
 
-  const refreshSpot = async () => {
-    if (refreshing) return
-    setRefreshing(true)
-    setFeedError(null)
+  const refreshSpot = async (silent = false) => {
+    if (refreshingRef.current) return
+    refreshingRef.current = true
+    if (!silent) {
+      setRefreshing(true)
+      setFeedError(null)
+    }
     try {
       const res = await fetch("/api/module2?refresh=1", { cache: "no-store" })
       const body = await res.json()
@@ -311,14 +328,31 @@ export default function Module2Panel({
         setDataQuality(body.dataQuality ?? null)
         setFetchedAt(typeof body.fetchedAt === "string" ? body.fetchedAt : null)
         setLastFeedAsOf(typeof body.asOf === "number" ? body.asOf : null)
-        setBt(null) // stale backtest cleared so user re-runs explicitly on new data
+        setProvider(body.provider === "ctrader-db" || body.provider === "twelvedata" ? body.provider : null)
+        setFeedError(null)
+        if (!silent) setBt(null) // manual refresh clears stale backtest; silent auto-refresh keeps it
       }
     } catch {
       setFeedError("Network error refreshing 5m candles — kept previous candles.")
     } finally {
-      setRefreshing(false)
+      refreshingRef.current = false
+      if (!silent) setRefreshing(false)
     }
   }
+
+  // Auto-refresh closed 5m bars every 60s (server caches 45s, so this is cheap).
+  // The forming candle itself comes from the shared LiveCandleProvider poller;
+  // this only advances the CLOSED-bar set the engine evaluates. Paused while
+  // the tab is hidden; cleaned up on unmount.
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      void refreshSpot(true)
+    }, 60_000)
+    return () => clearInterval(id)
+    // Mount once; refreshSpot reads latest state via refs/setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const chartWindow = useMemo(() => {
     const start = ctx.asianStart
@@ -412,6 +446,73 @@ export default function Module2Panel({
     return { candles: visible, lines, zones, markers, verticalLines }
   }, [bars, ctx, trade, analysis.workingOrder, fvg, opts.judasEndHour, opts.exitHour, simAsOf])
 
+  /* ---- Live connection status (real freshness only — never faked) ---- */
+  const live5m = liveCandleState?.data?.["5m"] ?? null
+  const lastClosedEnd = lastFeedAsOf ?? (bars.length ? bars[bars.length - 1].time + 300 : null)
+  const feedAgeSec = lastClosedEnd != null ? nowSec - lastClosedEnd : null
+  const connTier: "green" | "amber" | "red" =
+    bars.length === 0 ? "red"
+    : feedAgeSec == null ? "red"
+    : feedAgeSec <= 900 ? "green"
+    : feedAgeSec <= 3600 ? "amber"
+    : "red"
+  const providerLabel =
+    provider === "ctrader-db" ? "cTrader database (stored M5 + M1 tail)"
+    : provider === "twelvedata" ? "Twelve Data (emergency fallback — cTrader DB unavailable)"
+    : live5m ? `Live-candle provider: ${live5m.provider}`
+    : "unknown (no provider identity received yet)"
+
+  /* ---- Combination Signal Engine (40 valid combos, existing math) ---- */
+  const comboAsOf = Math.floor(simAsOf / 300) * 300
+  const isTodayNy = effectiveDayKey === nyWallParts(nowSec).date
+  const comboEval = useMemo(
+    () =>
+      evaluateModule2Combinations(bars, effectiveDayKey, opts, comboAsOf, {
+        nowMs: isTodayNy ? nowSec * 1000 : undefined,
+      }),
+    // nowSec intentionally excluded: the stale gate re-checks whenever bars,
+    // day, options or the 5m evaluation clock change — not every second.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bars, effectiveDayKey, opts, comboAsOf, isTodayNy],
+  )
+  const comboCounts = useMemo(() => {
+    const c = { buy: 0, sell: 0, none: 0, unavailable: 0, waiting: 0 }
+    for (const r of comboEval.results) {
+      if (r.signal === "BUY") c.buy++
+      else if (r.signal === "SELL") c.sell++
+      if (r.status === "no-signal") c.none++
+      else if (r.status === "unavailable") c.unavailable++
+      else if (r.status === "waiting") c.waiting++
+    }
+    return c
+  }, [comboEval])
+  const comboRows = useMemo(() => {
+    const q = comboQuery.trim().toLowerCase()
+    const filtered = comboEval.results.filter((r) => {
+      if (comboFilter === "BUY" && r.signal !== "BUY") return false
+      if (comboFilter === "SELL" && r.signal !== "SELL") return false
+      if (comboFilter === "no-signal" && r.status !== "no-signal") return false
+      if (comboFilter === "unavailable" && r.status !== "unavailable") return false
+      if (comboFilter === "waiting" && r.status !== "waiting") return false
+      if (q && !r.searchText.includes(q)) return false
+      return true
+    })
+    const statusRank = (r: M2CombinationResult) =>
+      r.status === "active" ? 0 : r.status === "waiting" ? 1 : r.status === "unavailable" ? 2 : 3
+    const branchRank = (r: M2CombinationResult) => (r.branch === "stophunt" ? 0 : 1)
+    filtered.sort((a, b) => {
+      if (comboSort === "status") {
+        const d = statusRank(a) - statusRank(b)
+        if (d) return d
+      } else if (comboSort === "branch") {
+        const d = branchRank(a) - branchRank(b)
+        if (d) return d
+      }
+      return a.id.localeCompare(b.id)
+    })
+    return filtered
+  }, [comboEval, comboFilter, comboQuery, comboSort])
+
   // Borama minus NY offset hours at current clock (8h in EST, 7h in EDT)
   const boramaMinusNy = 3 - nyUtcOffsetHours(nowSec)
 
@@ -438,11 +539,11 @@ export default function Module2Panel({
             <span className="collapse-chevron" aria-hidden="true" />
             {expanded ? "Hide Module 2" : "Show Module 2"}
           </button>
-          <button type="button" className="m2-btn m2-btn-primary" onClick={refreshSpot} disabled={refreshing}>
+          <button type="button" className="m2-btn m2-btn-primary" onClick={() => void refreshSpot(false)} disabled={refreshing}>
             {refreshing ? "Refreshing 5m…" : "Refresh 5m spot"}
           </button>
           <small>
-            {bars.length} closed 5m bars loaded · manual refresh only (no auto-poll)
+            {bars.length} closed 5m bars loaded · auto-refresh every 60s + live forming candle
           </small>
           {fetchedAt ? <small>Fetched: {fetchedAt.replace("T", " ").replace(".000Z", "Z")}</small> : null}
         </div>
@@ -461,6 +562,33 @@ export default function Module2Panel({
           {dataQuality.excluded_incomplete_candles ?? 0}, future {dataQuality.excluded_future_candles ?? 0}; non-5m-aligned {dataQuality.unaligned_candle_times ?? 0}, duplicates {dataQuality.duplicate_candle_times ?? 0}; {dataQuality.gap_count ?? 0} session/weekend gaps (gaps are normal at breaks/weekends and never bridge FVGs).
         </div>
       ) : null}
+
+      {/* Connection status — derived from real bar freshness, never faked */}
+      <div className={`m2-conn m2-conn-${connTier}`} role="status" aria-label={`Connection ${connTier}`}>
+        <span className="m2-conn-dot" aria-hidden="true" />
+        <strong>
+          {connTier === "green" ? "LIVE" : connTier === "amber" ? "DELAYED" : "OFFLINE"}
+        </strong>
+        <span>XAU/USD · 5m spot · {providerLabel}</span>
+        <span>
+          Last closed bar:{" "}
+          {lastClosedEnd != null
+            ? `${formatClockNy(lastClosedEnd - 300)}–${formatClockNy(lastClosedEnd)} NY (${feedAgeSec != null ? `${Math.max(0, Math.floor(feedAgeSec / 60))} min ago` : "—"})`
+            : "none loaded"}
+        </span>
+        <span>
+          Last tick (forming 5m):{" "}
+          {live5m?.candle
+            ? `${money(live5m.candle.close)} @ ${live5m.candle.time.replace("T", " ").replace(".000Z", "Z")} (${live5m.provider})`
+            : "no forming bar right now"}
+        </span>
+        <span>Feed fetched: {fetchedAt ? fetchedAt.replace("T", " ").replace(".000Z", "Z") : "—"}</span>
+        {connTier === "red" ? (
+          <span className="m2-conn-note">Market closed or feed down — signals suppressed, nothing shown as live.</span>
+        ) : comboEval.stale ? (
+          <span className="m2-conn-note">Combination engine: STALE FEED — all signals suppressed until fresh bars arrive.</span>
+        ) : null}
+      </div>
 
       {/* Live clocks — NY, UTC, Borama */}
       <div className="m2-clocks" aria-live="off">
@@ -970,7 +1098,8 @@ export default function Module2Panel({
         <div className="m2-chart-wrap">
           {chartWindow.candles.length ? (
             <CandleChart
-              title={`XAU/USD 5m spot — NY trading day ${effectiveDayKey} (closed bars)`}
+              title={`XAU/USD 5m spot — NY trading day ${effectiveDayKey} (closed bars + live forming 5m)`}
+              liveCandleInterval="5m"
               data={chartWindow.candles}
               markers={chartWindow.markers}
               lines={chartWindow.lines}
@@ -990,6 +1119,118 @@ export default function Module2Panel({
             Shaded blue = Asian 19:00–00:00 NY box; shaded zone + CE dashed = selected FVG; orange solid = <code>O</code> at 00:00 NY; vertical lines = Asian start, 00:00 NY midnight open, {p2(opts.judasEndHour)}:00 Judas cutoff, {p2(opts.exitHour)}:00 lunch exit (all IANA New York, DST-correct). Markers are placed on the 5m bar where each event occurred on closed bars.
           </p>
         </div>
+      </div>
+
+      {/* Combination Signal Engine — every valid setting combination, independently evaluated */}
+      <div className="m2-card m2-combo-card" id="m2-combinations">
+        <div className="m2-card-head-row">
+          <div>
+            <h3>Combination Signal Engine · {effectiveDayKey}</h3>
+            <p className="m2-dim">
+              Every valid combination of the evaluative settings — Daily Bias variant (5) × branch trigger
+              (Stophunt: MSS / Turtle Soup; FVG: 5m/15m/30m × MSS / Limit CE) = <strong>40 combinations</strong> —
+              evaluated independently through the same engine math. Pools, SL anchor/buffer, targets and
+              Judas/exit hours below stay at your current settings. Green/red appear only for a genuinely open
+              trade; amber = waiting or unavailable; grey = no signal.
+            </p>
+          </div>
+          <div className="m2-combo-summary" aria-label="Combination counts">
+            <span className="m2-chip m2-chip-green">BUY {comboCounts.buy}</span>
+            <span className="m2-chip m2-chip-red">SELL {comboCounts.sell}</span>
+            <span className="m2-chip m2-chip-amber">Waiting {comboCounts.waiting}</span>
+            <span className="m2-chip m2-chip-grey">No signal {comboCounts.none}</span>
+            <span className="m2-chip m2-chip-amber">Unavailable {comboCounts.unavailable}</span>
+            <span className="m2-chip">Total {comboEval.results.length}</span>
+          </div>
+        </div>
+
+        <div className="m2-combo-controls">
+          <div className="m2-seg" role="group" aria-label="Filter combinations">
+            <button type="button" className={comboFilter === "all" ? "active" : ""} onClick={() => setComboFilter("all")}>All</button>
+            <button type="button" className={comboFilter === "BUY" ? "active" : ""} onClick={() => setComboFilter("BUY")}>BUY ({comboCounts.buy})</button>
+            <button type="button" className={comboFilter === "SELL" ? "active" : ""} onClick={() => setComboFilter("SELL")}>SELL ({comboCounts.sell})</button>
+            <button type="button" className={comboFilter === "no-signal" ? "active" : ""} onClick={() => setComboFilter("no-signal")}>No-signal ({comboCounts.none})</button>
+            <button type="button" className={comboFilter === "waiting" ? "active" : ""} onClick={() => setComboFilter("waiting")}>Waiting ({comboCounts.waiting})</button>
+            <button type="button" className={comboFilter === "unavailable" ? "active" : ""} onClick={() => setComboFilter("unavailable")}>Unavailable ({comboCounts.unavailable})</button>
+          </div>
+          <input
+            type="search"
+            className="m2-combo-search"
+            placeholder="Search bias, branch, trigger…"
+            value={comboQuery}
+            onChange={(e) => setComboQuery(e.target.value)}
+            aria-label="Search combinations"
+          />
+          <select
+            className="m2-combo-sort"
+            value={comboSort}
+            onChange={(e) => setComboSort(e.target.value as "status" | "branch" | "bias")}
+            aria-label="Sort combinations"
+          >
+            <option value="status">Sort: status first</option>
+            <option value="branch">Sort: branch</option>
+            <option value="bias">Sort: combination ID</option>
+          </select>
+        </div>
+
+        {comboEval.stale ? (
+          <div className="m2-alert m2-alert-warn" role="alert">
+            Stale feed — the last closed 5m bar is too old, so every combination is shown as unavailable
+            instead of pretending to be live. Fresh bars will auto-recover this automatically.
+          </div>
+        ) : null}
+
+        <div className="m2-combo-list" aria-label="All valid combinations">
+          {comboRows.map((r) => {
+            const settingSummary =
+              r.branch === "stophunt"
+                ? `ST ${r.stTrigger === "turtle-soup" ? "Turtle Soup" : "MSS"}`
+                : `FVG ${r.fvgTimeframe} ${r.fvgEntry === "limit-ce" ? "Limit CE" : "MSS"}`
+            const badge =
+              r.status === "active" ? r.signal
+              : r.status === "waiting" ? (r.pendingDirection ? `WAITING ${r.pendingDirection === "bullish" ? "BUY" : "SELL"}` : "WAITING")
+              : r.status === "unavailable" ? "UNAVAILABLE"
+              : "NO SIGNAL"
+            return (
+              <details key={r.id} className={`m2-combo-row m2-light-${r.light}`}>
+                <summary className="m2-combo-row-head">
+                  <span className="m2-light-dot" aria-hidden="true" />
+                  <span className={`m2-sig-badge m2-sig-${r.light}`}>{badge}</span>
+                  <span className="m2-combo-id">{r.id}</span>
+                  <span className="m2-combo-settings">{r.biasLabel} · {settingSummary}</span>
+                  <span className="m2-combo-status">{r.statusLabel}</span>
+                  <span className="m2-combo-eval">{formatDateTimeNy(r.evaluatedAt)} NY</span>
+                </summary>
+                <div className="m2-combo-detail">
+                  <p>{r.reason}</p>
+                  <div className="m2-combo-meta">
+                    <span>Signal active since: {r.signalSince != null ? `${formatDateTimeNy(r.signalSince)} NY` : "—"}</span>
+                    <span>Signal inactive at: {r.signalUntil != null ? `${formatDateTimeNy(r.signalUntil)} NY` : "—"}</span>
+                    {r.trade ? (
+                      <>
+                        <span>Trade: {r.trade.direction} · entry {money(r.trade.entryPrice)} · SL {money(r.trade.stopPrice)} · {r.trade.status}</span>
+                        {r.trade.status === "closed" ? (
+                          <span>Exit {r.trade.exitPrice != null ? money(r.trade.exitPrice) : "—"} ({r.trade.exitReason ?? "—"}) · net {tradeNetR(r.trade).toFixed(2)}R</span>
+                        ) : null}
+                      </>
+                    ) : null}
+                    {r.workingOrder ? (
+                      <span>Resting limit {money(r.workingOrder.limitPrice)} · planned SL {money(r.workingOrder.stopPrice)}</span>
+                    ) : null}
+                  </div>
+                </div>
+              </details>
+            )
+          })}
+          {comboRows.length === 0 ? (
+            <p className="m2-note-line">No combinations match the current filter/search. All {comboEval.results.length} valid combinations still exist — clear the filter to see them.</p>
+          ) : null}
+        </div>
+        <p className="m2-dim m2-combo-foot">
+          Showing {comboRows.length} of {comboEval.results.length} valid combinations — combinations are never
+          silently omitted. Evaluation re-runs automatically when fresh closed bars arrive; identical inputs
+          always produce identical results, so signals cannot duplicate.
+        </p>
       </div>
 
       {/* Backtest */}

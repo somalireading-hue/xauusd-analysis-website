@@ -3,10 +3,11 @@ import {
   type ProvisionalAnalysisPayload,
 } from "./provisionalModel"
 
-export const LIVE_CANDLE_INTERVALS = ["1h", "4h"] as const
+export const LIVE_CANDLE_INTERVALS = ["5m", "1h", "4h"] as const
 export type LiveCandleInterval = (typeof LIVE_CANDLE_INTERVALS)[number]
 
 export const LIVE_CANDLE_INTERVAL_SECONDS: Record<LiveCandleInterval, number> = {
+  "5m": 300,
   "1h": 3_600,
   "4h": 14_400,
 }
@@ -87,7 +88,7 @@ export interface LiveHistorySelection {
 }
 
 export function isLiveCandleInterval(value: unknown): value is LiveCandleInterval {
-  return value === "1h" || value === "4h"
+  return typeof value === "string" && (LIVE_CANDLE_INTERVALS as readonly string[]).includes(value)
 }
 
 export function unavailableLiveCandle(
@@ -344,14 +345,17 @@ export function normalizeLiveCandle(
     }
   }
 
-  const provisional = Object.prototype.hasOwnProperty.call(source, "provisional")
-    ? normalizeProvisionalAnalysis(
-        source.provisional,
-        interval,
-        { timeMs: Date.parse(normalized.candle.time), close: normalized.candle.close, fetchedAt },
-        current,
-      )
-    : undefined
+  // Provisional analysis exists only for 1h/4h; a 5m (or any other) payload
+  // simply carries no provisional block rather than failing normalization.
+  const provisional =
+    Object.prototype.hasOwnProperty.call(source, "provisional") && (interval === "1h" || interval === "4h")
+      ? normalizeProvisionalAnalysis(
+          source.provisional,
+          interval,
+          { timeMs: Date.parse(normalized.candle.time), close: normalized.candle.close, fetchedAt },
+          current,
+        )
+      : undefined
 
   return {
     ok: true,

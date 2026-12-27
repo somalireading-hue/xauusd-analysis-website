@@ -117,3 +117,33 @@ test("every Module 2 table sits inside an overflow-x auto wrapper so mobile card
   assert.equal(wrappedCount, tableCount, "every m2 table must be wrapped in m2-table-wrap (overflow-x: auto)")
   assert.match(html, /<div class="m2-table-wrap">\s*<table class="m2-table m2-pool-table">/)
 })
+
+test("Module2Panel Combination Engine renders all 40 valid combinations plus honest connection status", () => {
+  const bars = buildPanelBars()
+  const html = renderToStaticMarkup(
+    React.createElement(Module2Panel, {
+      defaultExpanded: true,
+      initialBars: bars,
+      initialAsOf: nyEpoch("2026-12-21", 12),
+      initialFetchedAt: "2026-12-21T17:00:01Z",
+      initialDataQuality: { input_rows: bars.length, excluded_incomplete_candles: 0, gap_count: 3 },
+      initialError: null,
+      initialOptions: { ...DEFAULT_MODULE2_OPTIONS },
+      initialDayKey: "2026-12-21",
+      initialProvider: "ctrader-db",
+    }),
+  )
+  const txt = plain(html)
+  assert.match(txt, /Combination Signal Engine/)
+  assert.match(txt, /Total 40/)
+  assert.match(txt, /Showing 40 of 40 valid combinations/)
+  assert.match(txt, /never\s+silently omitted|never silently omitted|are never\s+silently omitted/)
+  const rowCount = (html.match(/m2-combo-row m2-light-/g) ?? []).length
+  assert.equal(rowCount, 40, `expected 40 combination rows, got ${rowCount}`)
+  // Spot-check dependency-valid ids from both branches.
+  assert.match(html, /ST\|manual-bullish\|turtle-soup/)
+  assert.match(html, /FVG\|d4h-agree\|30m\|limit-ce/)
+  // Connection status names the instrument, timeframe and real provider.
+  assert.match(txt, /XAU\/USD · 5m spot · cTrader database/)
+  assert.match(txt, /Last closed bar:/)
+})

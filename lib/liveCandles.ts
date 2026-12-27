@@ -3,6 +3,7 @@ import { getAnonClient } from "./supabase.ts"
 import {
   aggregateM1Buckets,
   readCtraderM1Bars,
+  readCtraderM5Bars,
   readCtraderSpotClosedBars,
 } from "./ctraderSpot.ts"
 import {
@@ -39,9 +40,10 @@ async function requestLiveCandle(
 
 /**
  * PRIMARY live spot history: cTrader database data only.
- * Closed bars come from stored H1 (UTC-aggregated for 4H) plus complete
- * M1-derived buckets; the forming bar is aggregated from current-bucket M1
- * minutes in `xauusd_candles`. No Twelve Data call is made on this path.
+ * Closed bars come from stored M5 (5m) or stored H1 (1H, UTC-aggregated for
+ * 4H) plus complete M1-derived buckets; the forming bar is aggregated from
+ * current-bucket M1 minutes in `xauusd_candles`. No Twelve Data call is made
+ * on this path.
  */
 export async function getCtraderLiveHistory(
   interval: LiveCandleInterval,
@@ -54,7 +56,11 @@ export async function getCtraderLiveHistory(
     return unavailableLiveCandle(interval, "cTrader spot history is not configured (Supabase client unavailable)", fetchedAt)
   }
   const [closedRes, m1Res] = await Promise.all([
-    readCtraderSpotClosedBars(supabase, interval, now, 500),
+    // 5m closed bars come from stored M5 + complete M1-derived buckets; the
+    // 1H/4H path keeps using stored H1 (UTC-aggregated for 4H).
+    interval === "5m"
+      ? readCtraderM5Bars(supabase, now, 500)
+      : readCtraderSpotClosedBars(supabase, interval, now, 500),
     readCtraderM1Bars(supabase, 3000),
   ])
   if (closedRes.error) return unavailableLiveCandle(interval, closedRes.error.slice(0, 160), fetchedAt)

@@ -445,6 +445,7 @@ export default async function Page({
       asOf: null,
       dataQuality: null,
       error: "Module 2 5m spot feed is temporarily unavailable",
+      provider: null,
     })),
     getMarketExtras(),
     fetchLatestGoldVenueBars(getAnonClient(), 120),
@@ -729,6 +730,7 @@ export default async function Page({
                   initialError={m2Feed.error}
                   initialOptions={m2Settings.options}
                   initialDayKey={m2InitialDay}
+                  initialProvider={m2Feed.provider ?? null}
                   defaultExpanded
                 />
               }
