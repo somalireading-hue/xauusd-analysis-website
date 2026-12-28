@@ -4,202 +4,230 @@ import { useState } from "react"
 
 type FilterMode = "all" | "entries" | "skipped"
 
-interface Point {
-  x: number
-  price: number
+interface Candle {
+  i: number
+  t: string
+  o: number
+  h: number
+  l: number
+  c: number
   sma50: number
   sma200: number
   marker?: {
     type: "long" | "short" | "skip"
     label: string
     reason: string
+    sl?: number
+    tp?: number
   }
 }
 
-// Illustrative H1 XAU/USD sequence showing the exact visual difference between
-// accepted Brk10_Slope_Spread_2R entries and filtered-out (skipped) breakouts.
-const SAMPLE_POINTS: Point[] = [
-  { x: 0, price: 2642, sma50: 2640, sma200: 2641 },
-  { x: 1, price: 2646, sma50: 2641, sma200: 2641 },
-  { x: 2, price: 2643, sma50: 2641, sma200: 2641 },
+const CANDLES: Candle[] = [
+  { i: 0, t: "01:00", o: 2641, h: 2645, l: 2639, c: 2643, sma50: 2641.2, sma200: 2641.8 },
+  { i: 1, t: "02:00", o: 2643, h: 2647, l: 2641, c: 2646, sma50: 2641.6, sma200: 2641.8 },
+  { i: 2, t: "03:00", o: 2646, h: 2648, l: 2641, c: 2642, sma50: 2641.7, sma200: 2641.7 },
   {
-    x: 3,
-    price: 2651,
-    sma50: 2642,
-    sma200: 2641,
+    i: 3, t: "04:00", o: 2642, h: 2653, l: 2641, c: 2651, sma50: 2642.1, sma200: 2641.6,
     marker: {
       type: "skip",
       label: "SKIP",
-      reason: "10-bar breakout, but SMA50 & SMA200 are too close (< 0.5×ATR14).",
+      reason: "Broke 10-bar high, but SMA50 & SMA200 are flat (< 0.5×ATR14 apart). Chop filter blocked entry.",
     },
   },
-  { x: 4, price: 2644, sma50: 2642, sma200: 2641 },
-  { x: 5, price: 2640, sma50: 2642, sma200: 2641 },
+  { i: 4, t: "05:00", o: 2651, h: 2652, l: 2642, c: 2644, sma50: 2642.3, sma200: 2641.6 },
+  { i: 5, t: "06:00", o: 2644, h: 2645, l: 2638, c: 2640, sma50: 2642.1, sma200: 2641.5 },
   {
-    x: 6,
-    price: 2634,
-    sma50: 2641,
-    sma200: 2641,
+    i: 6, t: "07:00", o: 2640, h: 2641, l: 2632, c: 2634, sma50: 2641.4, sma200: 2641.4,
     marker: {
       type: "skip",
       label: "SKIP",
-      reason: "Breakdown in chop — no trend separation.",
+      reason: "Broke 10-bar low, but zero trend separation. Avoids getting whipped out in range.",
     },
   },
-  { x: 7, price: 2641, sma50: 2642, sma200: 2641 },
-  { x: 8, price: 2649, sma50: 2645, sma200: 2641 },
-  { x: 9, price: 2655, sma50: 2649, sma200: 2642 },
+  { i: 7, t: "08:00", o: 2634, h: 2643, l: 2633, c: 2642, sma50: 2642.0, sma200: 2641.4 },
+  { i: 8, t: "09:00", o: 2642, h: 2651, l: 2641, c: 2650, sma50: 2644.8, sma200: 2641.6 },
+  { i: 9, t: "10:00", o: 2650, h: 2657, l: 2648, c: 2656, sma50: 2648.6, sma200: 2642.1 },
   {
-    x: 10,
-    price: 2662,
-    sma50: 2654,
-    sma200: 2643,
+    i: 10, t: "11:00", o: 2656, h: 2665, l: 2655, c: 2663, sma50: 2653.4, sma200: 2643.0,
     marker: {
       type: "long",
       label: "BUY",
-      reason: "Valid LONG: SMA50 > SMA200 (+0.5×ATR), rising slope, close > 10-bar high.",
+      reason: "ALL 3 RULES PASS: SMA50 > SMA200 (+0.5×ATR14), rising slope, close > 10-bar high. Enter next open.",
+      sl: 2652,
+      tp: 2685,
     },
   },
-  { x: 11, price: 2668, sma50: 2658, sma200: 2645 },
-  { x: 12, price: 2675, sma50: 2663, sma200: 2647 },
-  { x: 13, price: 2681, sma50: 2667, sma200: 2649 },
-  { x: 14, price: 2676, sma50: 2669, sma200: 2652 },
+  { i: 11, t: "12:00", o: 2663, h: 2671, l: 2661, c: 2669, sma50: 2657.6, sma200: 2644.2 },
+  { i: 12, t: "13:00", o: 2669, h: 2678, l: 2667, c: 2676, sma50: 2662.0, sma200: 2645.7 },
+  { i: 13, t: "14:00", o: 2676, h: 2685, l: 2674, c: 2683, sma50: 2666.2, sma200: 2647.5 },
+  { i: 14, t: "15:00", o: 2683, h: 2684, l: 2675, c: 2678, sma50: 2669.0, sma200: 2649.4 },
   {
-    x: 15,
-    price: 2684,
-    sma50: 2672,
-    sma200: 2654,
+    i: 15, t: "16:00", o: 2678, h: 2689, l: 2677, c: 2687, sma50: 2672.5, sma200: 2651.5,
     marker: {
       type: "long",
       label: "BUY",
-      reason: "Valid LONG continuation (enter next bar open; SL 1.5×ATR, TP 3.0×ATR).",
+      reason: "Trend continuation LONG: strong spread & rising SMA50. Target 2.0R above next open.",
+      sl: 2676,
+      tp: 2709,
     },
   },
-  { x: 16, price: 2692, sma50: 2676, sma200: 2657 },
-  { x: 17, price: 2688, sma50: 2677, sma200: 2660 },
-  { x: 18, price: 2679, sma50: 2675, sma200: 2662 },
+  { i: 16, t: "17:00", o: 2687, h: 2697, l: 2686, c: 2695, sma50: 2676.0, sma200: 2653.8 },
+  { i: 17, t: "18:00", o: 2695, h: 2696, l: 2687, c: 2689, sma50: 2677.2, sma200: 2656.0 },
+  { i: 18, t: "19:00", o: 2689, h: 2690, l: 2677, c: 2679, sma50: 2675.0, sma200: 2658.2 },
   {
-    x: 19,
-    price: 2670,
-    sma50: 2672,
-    sma200: 2664,
+    i: 19, t: "20:00", o: 2679, h: 2680, l: 2667, c: 2669, sma50: 2671.5, sma200: 2660.2,
     marker: {
       type: "skip",
       label: "SKIP",
-      reason: "Price broke low, but SMA50 is still above SMA200 — no short allowed.",
+      reason: "Price broke low, but SMA50 is still above SMA200 — counter-trend shorts are blocked.",
     },
   },
-  { x: 20, price: 2662, sma50: 2666, sma200: 2665 },
-  { x: 21, price: 2655, sma50: 2660, sma200: 2665 },
-  { x: 22, price: 2647, sma50: 2653, sma200: 2664 },
+  { i: 20, t: "21:00", o: 2669, h: 2670, l: 2658, c: 2660, sma50: 2665.2, sma200: 2661.5 },
+  { i: 21, t: "22:00", o: 2660, h: 2662, l: 2652, c: 2654, sma50: 2659.0, sma200: 2661.8 },
+  { i: 22, t: "23:00", o: 2654, h: 2656, l: 2644, c: 2646, sma50: 2652.0, sma200: 2661.0 },
   {
-    x: 23,
-    price: 2638,
-    sma50: 2646,
-    sma200: 2662,
+    i: 23, t: "00:00", o: 2646, h: 2648, l: 2635, c: 2637, sma50: 2645.2, sma200: 2659.6,
     marker: {
       type: "short",
       label: "SELL",
-      reason: "Valid SHORT: SMA50 < SMA200 (-0.5×ATR), falling slope, close < 10-bar low.",
+      reason: "ALL 3 RULES PASS: SMA50 < SMA200 (-0.5×ATR14), falling slope, close < 10-bar low. Enter next open.",
+      sl: 2649,
+      tp: 2613,
     },
   },
-  { x: 24, price: 2631, sma50: 2641, sma200: 2659 },
-  { x: 25, price: 2624, sma50: 2636, sma200: 2656 },
+  { i: 24, t: "01:00", o: 2637, h: 2638, l: 2627, c: 2629, sma50: 2640.0, sma200: 2657.6 },
+  { i: 25, t: "02:00", o: 2629, h: 2631, l: 2620, c: 2623, sma50: 2635.2, sma200: 2655.2 },
 ]
 
-const W = 720
-const H = 260
-const PAD_X = 24
-const PAD_Y = 26
-const MIN_P = 2618
-const MAX_P = 2698
+const W = 760
+const H = 310
+const PAD_L = 16
+const PAD_R = 46
+const PAD_T = 22
+const PAD_B = 28
+const MIN_P = 2610
+const MAX_P = 2712
 
-function toX(idx: number) {
-  return PAD_X + (idx / (SAMPLE_POINTS.length - 1)) * (W - PAD_X * 2)
+const plotW = W - PAD_L - PAD_R
+const plotH = H - PAD_T - PAD_B
+const stepX = plotW / CANDLES.length
+const candleW = Math.max(8, stepX * 0.56)
+
+function cx(i: number) {
+  return PAD_L + i * stepX + stepX / 2
 }
 
-function toY(price: number) {
-  return H - PAD_Y - ((price - MIN_P) / (MAX_P - MIN_P)) * (H - PAD_Y * 2)
+function cy(p: number) {
+  return PAD_T + plotH - ((p - MIN_P) / (MAX_P - MIN_P)) * plotH
 }
 
-function buildPath(getter: (p: Point) => number) {
-  return SAMPLE_POINTS.map((p, i) => `${i === 0 ? "M" : "L"} ${toX(p.x).toFixed(1)} ${toY(getter(p)).toFixed(1)}`).join(" ")
+function linePath(fn: (d: Candle) => number) {
+  return CANDLES.map((d, idx) => `${idx === 0 ? "M" : "L"} ${cx(d.i).toFixed(1)} ${cy(fn(d)).toFixed(1)}`).join(" ")
 }
 
 export default function StrategyBlueprintChart() {
   const [filter, setFilter] = useState<FilterMode>("all")
-  const [selected, setSelected] = useState<Point | null>(
-    SAMPLE_POINTS.find((p) => p.marker?.type === "long") ?? null
-  )
+  const [selected, setSelected] = useState<Candle>(CANDLES[10])
 
-  const visibleMarkers = SAMPLE_POINTS.filter((p) => {
-    if (!p.marker) return false
-    if (filter === "entries") return p.marker.type === "long" || p.marker.type === "short"
-    if (filter === "skipped") return p.marker.type === "skip"
+  const markers = CANDLES.filter((d) => {
+    if (!d.marker) return false
+    if (filter === "entries") return d.marker.type === "long" || d.marker.type === "short"
+    if (filter === "skipped") return d.marker.type === "skip"
     return true
   })
 
+  const activeBox =
+    selected?.marker && selected.marker.sl != null && selected.marker.tp != null
+      ? {
+          x: cx(selected.i),
+          w: stepX * 4.5,
+          entry: selected.c,
+          sl: selected.marker.sl,
+          tp: selected.marker.tp,
+          isLong: selected.marker.type === "long",
+        }
+      : null
+
   return (
-    <section className="mb-8 rounded-xl border border-[#1e293b] bg-[#0f1420] p-4 sm:p-5">
+    <section className="mb-8 rounded-2xl border border-[#1e293b] bg-gradient-to-b from-[#0f1623] to-[#0b0e14] p-4 shadow-2xl sm:p-5">
+      {/* Header */}
       <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-base font-semibold text-white sm:text-lg">
-            Where You Enter vs. Where You Skip (H1 Example)
+          <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-[#00f0ff]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#00f0ff] shadow-[0_0_8px_#00f0ff]" />
+            XAU/USD · H1 · Brk10_Slope_Spread_2R
+          </div>
+          <h2 className="mt-0.5 text-base font-bold text-white sm:text-lg">
+            Entry vs. Skip Signal Map
           </h2>
-          <p className="text-xs text-[#8fa0b8]">
-            Tap any marker on your phone to see why <strong className="text-white">Brk10_Slope_Spread_2R</strong> entered or skipped.
-          </p>
         </div>
 
         <div className="flex gap-1.5 font-mono text-[11px]">
           {(
             [
-              { id: "all", label: "All" },
-              { id: "entries", label: "Entries" },
-              { id: "skipped", label: "Skipped" },
+              { id: "all", label: "All Signals" },
+              { id: "entries", label: "Entries Only" },
+              { id: "skipped", label: "Skipped Only" },
             ] as const
-          ).map((btn) => (
+          ).map((b) => (
             <button
-              key={btn.id}
+              key={b.id}
               type="button"
-              onClick={() => setFilter(btn.id)}
+              onClick={() => setFilter(b.id)}
               className={`rounded-lg border px-2.5 py-1.5 font-semibold transition ${
-                filter === btn.id
-                  ? "border-[#00f0ff] bg-[#00f0ff]/15 text-[#00f0ff]"
-                  : "border-[#263449] bg-[#121826] text-[#8fa0b8]"
+                filter === b.id
+                  ? "border-[#00f0ff] bg-[#00f0ff]/15 text-[#00f0ff] shadow-[0_0_12px_rgba(0,240,255,0.2)]"
+                  : "border-[#263449] bg-[#121826] text-[#8fa0b8] hover:text-white"
               }`}
             >
-              {btn.label}
+              {b.label}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Responsive SVG Chart */}
-      <div className="overflow-x-auto rounded-lg border border-[#1e293b] bg-[#0b0e14] p-2">
+      {/* Candlestick SVG Canvas */}
+      <div className="overflow-x-auto rounded-xl border border-[#1e293b] bg-[#080b10]">
         <svg
           viewBox={`0 0 ${W} ${H}`}
-          className="h-auto w-full min-w-[320px] select-none"
+          className="h-auto w-full min-w-[340px] select-none"
           role="img"
-          aria-label="Illustrative H1 XAU/USD chart showing valid entries versus skipped breakouts"
+          aria-label="H1 XAU/USD candlestick chart showing Brk10_Slope_Spread_2R valid entries and skipped breakouts"
         >
-          {/* Horizontal grid */}
-          {[2625, 2645, 2665, 2685].map((lvl) => (
+          <defs>
+            <linearGradient id="tpGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.28" />
+              <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0.06" />
+            </linearGradient>
+            <linearGradient id="slGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#ff2a6d" stopOpacity="0.06" />
+              <stop offset="100%" stopColor="#ff2a6d" stopOpacity="0.28" />
+            </linearGradient>
+            <filter id="glowCyan" x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur stdDeviation="2" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+
+          {/* Price grid + right axis */}
+          {[2620, 2640, 2660, 2680, 2700].map((lvl) => (
             <g key={lvl}>
               <line
-                x1={PAD_X}
-                y1={toY(lvl)}
-                x2={W - PAD_X}
-                y2={toY(lvl)}
-                stroke="#1e293b"
-                strokeDasharray="3 4"
+                x1={PAD_L}
+                y1={cy(lvl)}
+                x2={W - PAD_R}
+                y2={cy(lvl)}
+                stroke="#162030"
                 strokeWidth="1"
               />
               <text
-                x={W - PAD_X + 2}
-                y={toY(lvl) + 3}
-                fill="#5b6b82"
-                fontSize="9"
+                x={W - PAD_R + 6}
+                y={cy(lvl) + 3}
+                fill="#64748b"
+                fontSize="10"
                 fontFamily="monospace"
               >
                 {lvl}
@@ -207,47 +235,156 @@ export default function StrategyBlueprintChart() {
             </g>
           ))}
 
-          {/* SMA200 */}
-          <path d={buildPath((p) => p.sma200)} fill="none" stroke="#f5c542" strokeWidth="1.6" strokeDasharray="5 3" />
-          {/* SMA50 */}
-          <path d={buildPath((p) => p.sma50)} fill="none" stroke="#00f0ff" strokeWidth="1.8" />
-          {/* Price */}
-          <path d={buildPath((p) => p.price)} fill="none" stroke="#e2e8f0" strokeWidth="2.2" strokeLinejoin="round" />
+          {/* Active SL/TP Risk-Reward Box */}
+          {activeBox && (
+            <g>
+              <rect
+                x={activeBox.x}
+                y={Math.min(cy(activeBox.entry), cy(activeBox.tp))}
+                width={activeBox.w}
+                height={Math.abs(cy(activeBox.tp) - cy(activeBox.entry))}
+                fill="url(#tpGrad)"
+                stroke="#2dd4bf"
+                strokeOpacity="0.55"
+                strokeWidth="1"
+                rx="2"
+              />
+              <rect
+                x={activeBox.x}
+                y={Math.min(cy(activeBox.entry), cy(activeBox.sl))}
+                width={activeBox.w}
+                height={Math.abs(cy(activeBox.sl) - cy(activeBox.entry))}
+                fill="url(#slGrad)"
+                stroke="#ff2a6d"
+                strokeOpacity="0.55"
+                strokeWidth="1"
+                rx="2"
+              />
+              <text
+                x={activeBox.x + activeBox.w - 4}
+                y={cy(activeBox.tp) + (activeBox.isLong ? 11 : -4)}
+                textAnchor="end"
+                fill="#2dd4bf"
+                fontSize="9"
+                fontWeight="bold"
+                fontFamily="monospace"
+              >
+                TP 2R ({activeBox.tp})
+              </text>
+              <text
+                x={activeBox.x + activeBox.w - 4}
+                y={cy(activeBox.sl) + (activeBox.isLong ? -4 : 11)}
+                textAnchor="end"
+                fill="#ff2a6d"
+                fontSize="9"
+                fontWeight="bold"
+                fontFamily="monospace"
+              >
+                SL 1R ({activeBox.sl})
+              </text>
+            </g>
+          )}
 
-          {/* Markers */}
-          {visibleMarkers.map((p) => {
-            const cx = toX(p.x)
-            const cy = toY(p.price)
-            const type = p.marker!.type
-            const isSel = selected?.x === p.x
-            const color = type === "long" ? "#2dd4bf" : type === "short" ? "#ff2a6d" : "#8fa0b8"
-            const yOffset = type === "short" ? -16 : 16
+          {/* SMA200 (Gold dashed) */}
+          <path
+            d={linePath((d) => d.sma200)}
+            fill="none"
+            stroke="#f5c542"
+            strokeWidth="1.6"
+            strokeDasharray="6 4"
+            opacity="0.9"
+          />
+          {/* SMA50 (Cyan glow) */}
+          <path
+            d={linePath((d) => d.sma50)}
+            fill="none"
+            stroke="#00f0ff"
+            strokeWidth="2"
+            filter="url(#glowCyan)"
+          />
+
+          {/* Candlesticks */}
+          {CANDLES.map((d) => {
+            const bull = d.c >= d.o
+            const col = bull ? "#2dd4bf" : "#ff2a6d"
+            const top = cy(Math.max(d.o, d.c))
+            const bot = cy(Math.min(d.o, d.c))
+            const bodyH = Math.max(2, bot - top)
+            const x = cx(d.i)
+            const isSel = selected.i === d.i
+            return (
+              <g key={d.i} opacity={isSel ? 1 : 0.92}>
+                <line x1={x} y1={cy(d.h)} x2={x} y2={cy(d.l)} stroke={col} strokeWidth="1.4" />
+                <rect
+                  x={x - candleW / 2}
+                  y={top}
+                  width={candleW}
+                  height={bodyH}
+                  fill={bull ? col : "#080b10"}
+                  stroke={col}
+                  strokeWidth="1.3"
+                  rx="1.5"
+                />
+              </g>
+            )
+          })}
+
+          {/* Time axis labels */}
+          {CANDLES.filter((_, i) => i % 5 === 0).map((d) => (
+            <text
+              key={d.i}
+              x={cx(d.i)}
+              y={H - 8}
+              textAnchor="middle"
+              fill="#475569"
+              fontSize="9"
+              fontFamily="monospace"
+            >
+              {d.t}
+            </text>
+          ))}
+
+          {/* Interactive Signal Pills */}
+          {markers.map((d) => {
+            const m = d.marker!
+            const x = cx(d.i)
+            const isSel = selected.i === d.i
+            const isTop = m.type === "short" || m.type === "skip"
+            const y = isTop ? cy(d.h) - 18 : cy(d.l) + 18
+            const color = m.type === "long" ? "#2dd4bf" : m.type === "short" ? "#ff2a6d" : "#94a3b8"
+            const pillW = m.type === "skip" ? 38 : 34
 
             return (
-              <g
-                key={p.x}
-                onClick={() => setSelected(p)}
-                className="cursor-pointer"
-              >
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={isSel ? 8 : 5}
-                  fill={color}
-                  fillOpacity={isSel ? 0.35 : 0.2}
+              <g key={d.i} onClick={() => setSelected(d)} className="cursor-pointer">
+                <line
+                  x1={x}
+                  y1={isTop ? cy(d.h) - 2 : cy(d.l) + 2}
+                  x2={x}
+                  y2={isTop ? y + 7 : y - 7}
                   stroke={color}
-                  strokeWidth={isSel ? 2 : 1.5}
+                  strokeWidth="1"
+                  strokeDasharray="2 2"
+                />
+                <rect
+                  x={x - pillW / 2}
+                  y={y - 9}
+                  width={pillW}
+                  height={16}
+                  rx="4"
+                  fill={isSel ? color : "#0f1420"}
+                  stroke={color}
+                  strokeWidth={isSel ? 2 : 1.3}
                 />
                 <text
-                  x={cx}
-                  y={cy + yOffset}
+                  x={x}
+                  y={y + 2.5}
                   textAnchor="middle"
-                  fill={color}
-                  fontSize="10"
+                  fill={isSel ? "#080b10" : color}
+                  fontSize="9"
                   fontWeight="bold"
                   fontFamily="monospace"
                 >
-                  {type === "long" ? "▲ BUY" : type === "short" ? "▼ SELL" : "✕ SKIP"}
+                  {m.label}
                 </text>
               </g>
             )
@@ -255,19 +392,18 @@ export default function StrategyBlueprintChart() {
         </svg>
       </div>
 
-      {/* Legend */}
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-[11px] text-[#8fa0b8]">
-        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-[#e2e8f0]" />Price</span>
-        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-[#00f0ff]" />SMA50</span>
-        <span className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 rounded-full bg-[#f5c542]" />SMA200</span>
-        <span className="text-[#2dd4bf]">▲ BUY = Enter Long</span>
-        <span className="text-[#ff2a6d]">▼ SELL = Enter Short</span>
-        <span className="text-[#8fa0b8]">✕ SKIP = No Trade</span>
+      {/* Clean Legend */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-[11px] text-[#94a3b8]">
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-[#00f0ff]" />SMA50</span>
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded border-t-2 border-dashed border-[#f5c542]" />SMA200</span>
+        <span className="text-[#2dd4bf]">■ BUY (2R Box)</span>
+        <span className="text-[#ff2a6d]">■ SELL (2R Box)</span>
+        <span className="text-[#94a3b8]">■ SKIP (Filtered Out)</span>
       </div>
 
-      {/* Tap detail box (great for mobile) */}
+      {/* Tap Detail Card */}
       {selected?.marker && (
-        <div className="mt-3 rounded-lg border border-[#263449] bg-[#121826] p-3 text-xs">
+        <div className="mt-3 rounded-xl border border-[#263449] bg-[#121826]/90 p-3.5 text-xs">
           <div className="flex items-center justify-between gap-2 font-mono">
             <span
               className={
@@ -275,14 +411,14 @@ export default function StrategyBlueprintChart() {
                   ? "font-bold text-[#2dd4bf]"
                   : selected.marker.type === "short"
                     ? "font-bold text-[#ff2a6d]"
-                    : "font-bold text-[#8fa0b8]"
+                    : "font-bold text-[#94a3b8]"
               }
             >
-              {selected.marker.label} @ ${selected.price.toFixed(0)}
+              {selected.marker.label} · {selected.t} UTC · Close ${selected.c}
             </span>
-            <span className="text-[#5b6b82]">Tap any dot to inspect</span>
+            <span className="text-[10px] text-[#64748b]">Tap any pill</span>
           </div>
-          <p className="mt-1 text-[#cbd5e1]">{selected.marker.reason}</p>
+          <p className="mt-1.5 leading-relaxed text-[#e2e8f0]">{selected.marker.reason}</p>
         </div>
       )}
     </section>
