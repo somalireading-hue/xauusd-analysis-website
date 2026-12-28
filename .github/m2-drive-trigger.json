@@ -1,4 +1,0 @@
-{
-  "mode": "compare",
-  "note": "London comparison v2: compare step fixed in workflow; reps backtest = last 6 months of selection only; gate counts/trade distributions full selection vs saved old results."
-}
