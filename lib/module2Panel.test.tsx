@@ -65,8 +65,10 @@ test("Module2Panel renders engine title, clocks, branches, pre-midnight touch wa
   assert.match(txt, /Borama/)
   assert.match(txt, /Africa\/Mogadishu/)
   assert.match(txt, /Combination Signal Engine/)
-  assert.match(txt, /10,834,560 valid combinations/)
+  assert.match(txt, /1,872 valid combinations/)
+  assert.match(txt, /1,872 curated combinations/)
   assert.match(txt, /no shared base configuration/i)
+  assert.match(txt, /Show historical trade counts/)
   assert.match(txt, /Stophunt/)
   assert.match(txt, /FVG/)
   assert.match(txt, /not official ICT/)
@@ -137,17 +139,18 @@ test("Module2Panel Combination Engine renders the full 10.8M space as a lazy fir
   const txt = plain(html)
   assert.match(txt, /Combination Signal Engine/)
   // Full dependency-aware space, computed dynamically — never the old 40.
-  assert.match(txt, /10,834,560 valid combinations/)
+  assert.match(txt, /1,872 valid combinations/)
   assert.match(txt, /VALID COMBINATIONS/)
-  assert.match(txt, /10\.83M/) // abbreviated tile figure; full 10,834,560 shown below it
+  assert.match(txt, /Stophunt 576 · FVG-MSS 864 · Limit CE 432/) // tile breakdown under the 1,872 total
   assert.match(txt, /EVALUATED \(THIS SESSION\)/)
-  assert.match(txt, /ever omitted/)
+  assert.match(txt, /curated combinations/)
+  assert.match(txt, /historical trade count/)
   assert.match(txt, /no shared base configuration/i)
   // Lazy pagination: exactly one 25-row page renders up front.
   const rowCount = (html.match(/m2-combo-row m2-light-/g) ?? []).length
   assert.equal(rowCount, 25, `expected first lazy page of 25 rows, got ${rowCount}`)
   assert.match(txt, /Page 1 of/)
-  assert.match(txt, /10,834,560 valid combinations in this/)
+  assert.match(txt, /1,872 valid combinations in this/)
   // Page-0 rows are Stophunt defaults-first configurations with complete labels.
   assert.match(html, /m2-combo-eval\">#0/)
   assert.match(txt, /Bias D · prior day · MSS · O-cross required · Quiet pools PDH\/PDL/)

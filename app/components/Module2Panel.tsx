@@ -43,11 +43,14 @@ import {
 } from "@/lib/module2"
 import {
   countFvgCombinations,
+  countFvgLimitCeCombinations,
+  countFvgMssCombinations,
   countStophuntCombinations,
   createModule2CombinationSession,
   decodeModule2Combination,
   M2_COMBO_DELAYED_AFTER_MS,
   M2_COMBO_STALE_AFTER_MS,
+  totalModule2Combinations,
   type M2CombinationResult,
 } from "@/lib/module2Combinations"
 import { useOptionalLiveCandleState } from "@/app/components/LiveCandles"
@@ -141,7 +144,7 @@ function fmtN(n: number): string {
   return n.toLocaleString("en-US")
 }
 
-/** Compact tile figure: full number below the label when abbreviated (e.g. 10.83M). */
+/** Compact tile figure: full number below the label when abbreviated (e.g. millions). */
 function fmtTileN(n: number): string {
   return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : fmtN(n)
 }
@@ -519,6 +522,38 @@ export default function Module2Panel({
   // buy+sell+waiting+noSignal+unavailable === evaluated, always.
   const comboStats = comboSession.stats()
   const comboMatchedTotal = comboBrowseMode ? comboSession.totalValid : comboMatchedCount
+  // Historical trade counts: computed on the session (cached per config) by an
+  // explicit button + chunked async effect, never during render. Only rows
+  // the user actually looks at (the visible page) get computed; counts are
+  // honest ("withheld while computing" — never shown before computed).
+  const [comboTcOn, setComboTcOn] = useState(false)
+  const [comboTcTick, setComboTcTick] = useState(0)
+  const comboTcNonceRef = useRef(0)
+  const comboTcMissing = comboVisibleRows.map((r) => r.index).filter((i) => comboSession.tradeCountCached(i) === null)
+  const comboTcPending = comboTcOn && comboTcMissing.length > 0
+  useEffect(() => {
+    if (!comboTcOn) return
+    const token = ++comboTcNonceRef.current
+    const step = () => {
+      if (comboTcNonceRef.current !== token) return
+      const t0 = performance.now()
+      let computed = 0
+      for (const idx of comboTcMissing) {
+        if (performance.now() - t0 >= 20) break
+        comboSession.tradeCount(idx)
+        computed++
+      }
+      setComboTcTick((t) => t + 1)
+      if (computed < comboTcMissing.length) setTimeout(step, 0)
+    }
+    step()
+    return () => {
+      comboTcNonceRef.current++
+    }
+    // comboTcMissing is derived from the visible page; re-run when it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comboTcOn, comboSession, comboVisibleRows, comboTcTick])
+  void comboTcTick
   const comboPageCount = Math.max(
     1,
     Math.ceil((comboBrowseMode ? comboSession.totalValid : Math.max(comboMatchedCount, comboVisibleRows.length)) / COMBO_PAGE_SIZE),
@@ -527,6 +562,10 @@ export default function Module2Panel({
     scanTokenRef.current++
     setComboScanning(false)
   }
+  // Trade-count toggle resets whenever the session changes (new bars/day/cost).
+  useEffect(() => {
+    setComboTcOn(false)
+  }, [comboSession])
   const commitEngineCost = () => {
     if (engineCostDraft !== null) {
       const v = Number(engineCostDraft)
@@ -690,18 +729,19 @@ export default function Module2Panel({
           <div>
             <h3>Combination Signal Engine · {effectiveDayKey} · {comboSession.totalValid.toLocaleString("en-US")} valid combinations</h3>
             <p className="m2-dim">
-              <strong>Every valid combination of every evaluative setting</strong> — 5 bias variants ×
-              Stophunt ({countStophuntCombinations().toLocaleString("en-US")}: MSS/Turtle Soup × open-cross × quiet-pool
-              subsets) + FVG ({countFvgCombinations().toLocaleString("en-US")}: 5m/15m/30m × MSS/Limit CE × sweep pools ×
-              either-side sweep × skip-pre-midnight × SL anchor × open-cross where the entry reads it) × SL buffers
-              {" {0, 0.25, 0.5, 1}×ATR"} × 9 target presets (Ch11 $2.5/$4.5, Ch11 $25/$45, liquidity, 5 ADR, fixed-R
-              1/1.5/2/2.5/3) × all 99 valid (Judas-end, flat) hour pairs. Dependency-aware: FVG Limit CE never reads
-              the open-cross rule so that dimension is not duplicated there, and Stophunt always anchors SL at the
-              Judas extreme. <strong>There is no shared base configuration</strong> — every card lists its complete
-              settings. Cost ($/oz) changes only net-R labelling, so it remains one global assumption (below), never
-              a dimension. Rows evaluate lazily from the verified closed-bar feed as you page, filter or scan; tile
-              counts cover evaluated rows only and are never extrapolated. Green/red only for a genuinely open trade;
-              amber = waiting or unavailable; grey = no signal.
+              <strong>{totalModule2Combinations().toLocaleString("en-US")} curated combinations</strong> — behavior-distinct
+              settings only (chosen by trading logic, never backtest ranking): 3 bias variants × SL buffers{" "}
+              {"{0, 0.5}×ATR"} × targets (Ch11 $25/$45, liquidity, fixed 2R) × hour windows (05→12, 05→16, 10→12,
+              10→16) × Stophunt (MSS/Turtle Soup × open-cross × quiet pools) + FVG-MSS (5m/15m/30m × SL anchor ×
+              open-cross) + FVG-Limit CE (5m/15m/30m × SL anchor). Dependency-aware: FVG Limit CE never reads the
+              open-cross rule so that dimension is not duplicated there, Stophunt always anchors SL at the Judas
+              extreme, and FVG sweeps use PDH/PDL counter-bias side only. <strong>There is no shared base
+              configuration</strong> — every card lists its complete settings. Cost ($/oz) changes only net-R
+              labelling, so it remains one global assumption (below), never a dimension. Rows evaluate lazily from the
+              verified closed-bar feed as you page, filter or scan; tile counts cover evaluated rows only and are
+              never extrapolated. Green/red only for a genuinely open trade; amber = waiting or unavailable; grey =
+              no signal. Each card also shows its <strong>historical trade count</strong> over the loaded 5m history
+              (withheld while computing; flagged when under 30 trades).
             </p>
           </div>
           <div className="m2-control">
@@ -727,6 +767,9 @@ export default function Module2Panel({
             <strong>{fmtTileN(comboSession.totalValid)}</strong>
             <span>VALID COMBINATIONS</span>
             <small className="m2-tile-full">{fmtN(comboSession.totalValid)}</small>
+            <small className="m2-tile-full">Stophunt {countStophuntCombinations().toLocaleString("en-US")} · FVG-MSS{" "}
+              {countFvgMssCombinations().toLocaleString("en-US")} · Limit CE{" "}
+              {countFvgLimitCeCombinations().toLocaleString("en-US")}</small>
           </div>
           <div className="m2-tile m2-tile-evaluated">
             <strong>{fmtTileN(comboStats.evaluated)}</strong>
@@ -810,6 +853,25 @@ export default function Module2Panel({
           </p>
         ) : null}
 
+        <div className="m2-combo-tc-controls">
+          <button
+            type="button"
+            className={comboTcOn ? "m2-btn active" : "m2-btn"}
+            onClick={() => setComboTcOn((v) => !v)}
+            aria-pressed={comboTcOn}
+          >
+            {comboTcOn ? "Hide historical trade counts" : "Show historical trade counts"}
+          </button>
+          {comboTcPending ? (
+            <span>
+              Computing historical trade counts… {comboTcMissing.length} remaining · withheld until computed
+            </span>
+          ) : null}
+          {comboTcOn && !comboTcPending && comboVisibleRows.length > 0 ? (
+            <span>Counts cover the loaded history; rows under 30 trades are flagged (thin sample).</span>
+          ) : null}
+        </div>
+
         {comboSession.stale ? (
           <div className="m2-alert m2-alert-warn" role="alert">
             Offline / stale feed — the last completed 5m candle ended {dataAgeLabel} ago (&gt;30 min), so every
@@ -839,6 +901,14 @@ export default function Module2Panel({
                   <span className="m2-combo-settings">{r.configLabel}</span>
                   <span className="m2-combo-status">{r.statusLabel}</span>
                   <span className="m2-combo-eval">#{r.index.toLocaleString("en-US")} · {formatDateTimeNy(r.evaluatedAt)} NY</span>
+                  {comboTcOn ? (() => {
+                    const tc = comboSession.tradeCountCached(r.index)
+                    return (
+                      <span className={tc !== null && tc < 30 ? "m2-combo-tc m2-combo-tc-thin" : "m2-combo-tc"}>
+                        {tc === null ? "Trades — computing…" : `Trades ${tc}${tc < 30 ? " · <30 thin sample" : ""}`}
+                      </span>
+                    )
+                  })() : null}
                 </summary>
                 <div className="m2-combo-detail">
                   <div className="m2-combo-config-grid">
@@ -864,6 +934,12 @@ export default function Module2Panel({
                       <span>Resting limit {money(r.workingOrder.limitPrice)} · planned SL {money(r.workingOrder.stopPrice)} · {r.workingOrder.direction} · cancels {formatDateTimeNy(r.workingOrder.cancelTime)} NY</span>
                     ) : null}
                     <span>Cost assumption (global, labelling only): ${money(r.costPerOz)}/oz · Last evaluation: {formatDateTimeNy(r.evaluatedAt)} NY{comboSession.delayed && !comboSession.stale ? " (delayed data)" : ""}</span>
+                    {comboTcOn ? (() => {
+                      const tc = comboSession.tradeCountCached(r.index)
+                      return (
+                        <span>Historical trades (loaded 5m history): {tc === null ? "computing…" : `${tc}${tc < 30 ? " — under 30 trades; treat ranking with caution" : ""}`}</span>
+                      )
+                    })() : null}
                   </div>
                 </div>
               </details>

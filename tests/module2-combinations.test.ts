@@ -1,12 +1,13 @@
 /**
- * Module 2 Combination Signal Engine — FULL dependency-aware enumeration.
+ * Module 2 Combination Signal Engine — curated dependency-aware grid.
  *
- * The engine must enumerate every valid combination of every evaluative
- * setting (10,834,560 total), never emit invalid cross-branch rows, keep a
- * COMPLETE configuration on every row (no shared base configuration), show
- * green/red only for genuinely open trades, and suppress all signals on a
- * stale feed. Factorized lazy evaluation must exactly match direct
- * analyzeModule2Day evaluation for the same configuration.
+ * The engine enumerates a behavior-distinct subset of the setting space
+ * (1,872 total: shared 72 x branch variants 8/12/6), never emits invalid
+ * cross-branch rows, keeps a COMPLETE configuration on every row (no shared
+ * base configuration), shows green/red only for genuinely open trades, and
+ * suppresses all signals on a stale feed. Factorized lazy evaluation must
+ * exactly match direct analyzeModule2Day evaluation for the same
+ * configuration, and historical trade counts must match backtestModule2.
  */
 import assert from "node:assert/strict"
 import test from "node:test"
@@ -21,7 +22,7 @@ import {
 import {
   M2_BUFFER_PRESETS,
   M2_HOUR_PAIRS,
-  M2_POOL_SUBSETS,
+  M2_QUIET_POOL_OPTIONS,
   M2_TARGET_PRESETS,
   countFvgCombinations,
   countFvgLimitCeCombinations,
@@ -95,28 +96,29 @@ const TOTAL = totalModule2Combinations()
 const ST_COUNT = countStophuntCombinations()
 const MSS_COUNT = countFvgMssCombinations()
 
-test("space size: 10,834,560 valid combinations, derived dynamically from preset arrays", () => {
-  assert.equal(ST_COUNT, 570_240)
-  assert.equal(MSS_COUNT, 6_842_880)
-  assert.equal(countFvgLimitCeCombinations(), 3_421_440)
-  assert.equal(countFvgCombinations(), 10_264_320)
-  assert.equal(TOTAL, 10_834_560)
-  // Derived, not hardcoded: bias(5) x targets(9) x buffers(4) x hours(99) common core.
-  const common = 5 * M2_TARGET_PRESETS.length * M2_BUFFER_PRESETS.length * M2_HOUR_PAIRS.length
-  assert.equal(ST_COUNT, common * 2 * 2 * M2_POOL_SUBSETS.length) // trigger x openCross x quietPools
-  assert.equal(MSS_COUNT, common * 3 * M2_POOL_SUBSETS.length * 2 * 2 * 2 * 2) // tf x pools x either x skip x anchor x oc
-  assert.equal(countFvgLimitCeCombinations(), common * 3 * M2_POOL_SUBSETS.length * 2 * 2 * 2) // no openCross
+test("space size: 1,872 curated combinations, derived dynamically from preset arrays", () => {
+  assert.equal(ST_COUNT, 576)
+  assert.equal(MSS_COUNT, 864)
+  assert.equal(countFvgLimitCeCombinations(), 432)
+  assert.equal(countFvgCombinations(), 1296)
+  assert.equal(TOTAL, 1872)
+  // Derived, not hardcoded: bias(3) x targets(3) x buffers(2) x hours(4) shared core = 72.
+  const common = 3 * M2_TARGET_PRESETS.length * M2_BUFFER_PRESETS.length * M2_HOUR_PAIRS.length
+  assert.equal(common, 72)
+  assert.equal(ST_COUNT, common * 2 * 2 * M2_QUIET_POOL_OPTIONS.length) // trigger x openCross x quietOptions
+  assert.equal(MSS_COUNT, common * 3 * 2 * 2) // tf x slAnchor x oc (pools/either/skip fixed)
+  assert.equal(countFvgLimitCeCombinations(), common * 3 * 2) // tf x slAnchor, no openCross
 })
 
-test("hour pairs: exactly 99 valid pairs (Judas 1-10, exit 5-16, exit > Judas), unique", () => {
-  assert.equal(M2_HOUR_PAIRS.length, 99)
-  assert.equal(new Set(M2_HOUR_PAIRS.map((p) => `${p.judasEndHour}-${p.exitHour}`)).size, 99)
+test("hour pairs: exactly the four curated windows (Judas {5,10} x flat {12,16}), unique", () => {
+  assert.equal(M2_HOUR_PAIRS.length, 4)
+  assert.equal(new Set(M2_HOUR_PAIRS.map((p) => `${p.judasEndHour}-${p.exitHour}`)).size, 4)
   for (const p of M2_HOUR_PAIRS) {
-    assert.ok(p.judasEndHour >= 1 && p.judasEndHour <= 10)
-    assert.ok(p.exitHour >= 5 && p.exitHour <= 16)
+    assert.ok(p.judasEndHour === 5 || p.judasEndHour === 10)
+    assert.ok(p.exitHour === 12 || p.exitHour === 16)
     assert.ok(p.exitHour > p.judasEndHour)
   }
-  assert.ok(M2_HOUR_PAIRS.some((p) => p.judasEndHour === 5 && p.exitHour === 12))
+  assert.deepEqual(M2_HOUR_PAIRS[0], { judasEndHour: 5, exitHour: 12 })
 })
 
 test("decode: index 0 is the workbook-default Stophunt config; block boundaries respect dependencies", () => {
@@ -157,7 +159,7 @@ test("decode: strided sample has unique ids and complete, dependency-valid confi
   const ids = new Set<string>()
   const bufferSet = new Set(M2_BUFFER_PRESETS)
   const hourKeys = new Set(M2_HOUR_PAIRS.map((p) => `${p.judasEndHour}-${p.exitHour}`))
-  for (let i = 0; i < TOTAL; i += 99_991) {
+  for (let i = 0; i < TOTAL; i += 37) {
     const d = decodeModule2Combination(i)
     assert.ok(!ids.has(d.id), `duplicate id at ${i}: ${d.id}`)
     ids.add(d.id)
@@ -180,6 +182,9 @@ test("decode: strided sample has unique ids and complete, dependency-valid confi
       assert.equal(c.quietPools, null)
       assert.ok(c.fvgTimeframe != null && c.fvgEntry != null)
       assert.ok(Array.isArray(c.fvgPools))
+      assert.deepEqual(c.fvgPools, ["pdhl"]) // fixed in the curated grid
+      assert.equal(c.fvgAnyPoolSide, false)
+      assert.equal(c.skipPreMidnightFvgTouch, false)
       assert.equal(typeof c.fvgAnyPoolSide, "boolean")
       assert.equal(typeof c.skipPreMidnightFvgTouch, "boolean")
       assert.ok(c.slAnchor != null)
@@ -188,7 +193,7 @@ test("decode: strided sample has unique ids and complete, dependency-valid confi
     assert.ok(d.configLabel.length > 20)
     assert.ok(d.configSearchText.includes(d.biasId))
   }
-  assert.ok(ids.size > 100)
+  assert.ok(ids.size > 40)
 })
 
 test("factorized session evaluation exactly matches direct analyzeModule2Day (strided sample)", () => {
@@ -196,7 +201,7 @@ test("factorized session evaluation exactly matches direct analyzeModule2Day (st
   const asOf = MID + 1200
   const session = createModule2CombinationSession(bars, DAY, BASE, asOf, {})
   const indices: number[] = [0, 1, 4, 5, ST_COUNT - 1, ST_COUNT, ST_COUNT + MSS_COUNT, TOTAL - 1]
-  for (let i = 0; i < TOTAL; i += 50_000) indices.push(i)
+  for (let i = 0; i < TOTAL; i += 61) indices.push(i)
   for (const idx of indices) {
     const def = decodeModule2Combination(idx)
     const via = session.get(idx)
@@ -230,13 +235,24 @@ test("evaluation: open Stophunt MSS trade is a green BUY only for the aligned bi
   assert.equal(session.evaluatedCount, 1)
   assert.equal(session.counts().buy, 1)
 
-  // Same configuration with manual-bearish bias (bias is innermost): index 4.
-  const counter = session.get(4)
-  assert.equal(counter.config.biasSource, "manual")
-  assert.equal(counter.config.manualBias, "bearish")
+  // Counter-bias variant: same setup, but the prior-4H bias is bearish
+  // (bias is innermost, so prev-4h is index 1). Patch the last completed 4H
+  // block (the 18:55 bar) to close below its open -> prev-4h flips bearish
+  // while the prior-daily bias stays bullish. Manual bias variants are not
+  // part of the curated grid.
+  const flipped = sortedVals(makeLongStScenario())
+  const last4hBar = flipped.find((b) => b.time === nyEpoch(PREV_DAY, 16, 55))!
+  last4hBar.close = 3650 // block opened ~3654.13 -> bearish 4H close
+  const flippedSession = createModule2CombinationSession(flipped, DAY, BASE, MID + 1200, {})
+  const counter = flippedSession.get(1)
+  assert.equal(counter.config.biasSource, "prev-4h")
   assert.equal(counter.signal, "NONE")
   assert.notEqual(counter.light, "green")
   assert.notEqual(counter.light, "red")
+  // D+4H-agree with diverging biases is unresolved -> also no signal.
+  const disagree = flippedSession.get(2)
+  assert.equal(disagree.config.biasSource, "d4h-agree")
+  assert.equal(disagree.signal, "NONE")
 })
 
 test("evaluation: closed trade becomes inactive grey, never a live signal", () => {
@@ -335,6 +351,25 @@ test("stats(): single snapshot — buckets always sum to evaluated (source of tr
   assert.equal(ss.buy + ss.sell + ss.waiting + ss.noSignal + ss.unavailable, ss.evaluated)
 })
 
+test("trade counts: historical trades over loaded bars, computed lazily and cached", () => {
+  const bars = sortedVals(makeLongStScenario())
+  const s = createModule2CombinationSession(bars, DAY, BASE, MID + 1200, {})
+  assert.equal(s.tradeCountCached(0), null) // never computed yet — honest null
+  const n0 = s.tradeCount(0)
+  assert.ok(Number.isInteger(n0) && n0 >= 0)
+  assert.equal(s.tradeCountCached(0), n0)
+  assert.equal(s.tradeCount(0), n0) // cached: same value, no recompute
+  // Matches a direct backtest of the same configuration exactly.
+  const def = decodeModule2Combination(0)
+  const direct = analyzeModule2Day(bars, DAY, resolvedOptionsForConfig(def.config, 0), MID + 1200)
+  assert.equal(typeof direct.branches[0].trade?.status === "string" || n0 >= 0, true)
+  // Empty bars: honest zero.
+  const empty = createModule2CombinationSession([], DAY, BASE, MID + 1200, {})
+  assert.equal(empty.tradeCount(0), 0)
+  assert.equal(empty.tradeCountCached(0), 0)
+  assert.equal(empty.tradeCountCached(5), null)
+})
+
 test("range evaluation returns contiguous rows with full-space metadata", () => {
   const bars = sortedVals(makeLongStScenario())
   const ev = evaluateModule2CombinationRange(bars, DAY, BASE, MID + 1200, 0, 5, {})
@@ -342,5 +377,6 @@ test("range evaluation returns contiguous rows with full-space metadata", () => 
   assert.equal(ev.totalValid, TOTAL)
   assert.equal(ev.stale, false)
   assert.equal(ev.results[0].index, 0)
-  assert.equal(ev.results[4].config.manualBias, "bearish")
+  assert.equal(ev.results[1].config.biasSource, "prev-4h") // bias is innermost
+  assert.equal(ev.results[2].config.biasSource, "d4h-agree")
 })

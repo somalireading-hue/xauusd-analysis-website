@@ -2590,6 +2590,7 @@ body {
   .m2-panel select { font-size: 15px; }
   .m2-combo-row-head { font-size: 12px; }
   .m2-combo-eval { margin-left: 0; }
+  .m2-combo-tc { white-space: normal; }
   .m2-combo-detail { padding-left: 12px; }
   .m2-combo-controls .m2-seg { width: 100%; }
   .m2-tile { flex-basis: 44%; }
@@ -4647,6 +4648,9 @@ h3 .label-tip-plain.m2-h3-tip,
 .m2-combo-settings { color: #e2e8f0; font-weight: 600; }
 .m2-combo-status { color: #94a3b8; font-size: 11.5px; }
 .m2-combo-eval { margin-left: auto; color: #64748b; font-size: 11.5px; white-space: nowrap; }
+.m2-combo-tc { color: #94a3b8; font-size: 11.5px; white-space: nowrap; }
+.m2-combo-tc-thin { color: #fbbf24; font-weight: 700; }
+.m2-combo-tc-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0 2px; color: #94a3b8; font-size: 12px; }
 .m2-combo-detail { padding: 2px 12px 10px 32px; font-size: 12.5px; color: #cbd5e1; }
 .m2-combo-detail p { margin: 0 0 6px; line-height: 1.5; }
 .m2-combo-meta { display: flex; flex-direction: column; gap: 2px; color: #94a3b8; font-size: 12px; }

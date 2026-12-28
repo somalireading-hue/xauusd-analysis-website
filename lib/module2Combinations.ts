@@ -1,26 +1,25 @@
 /**
- * Module 2 Combination Signal Engine — FULL dependency-aware enumeration.
+ * Module 2 Combination Signal Engine — curated dependency-aware grid (1,872).
  *
- * Every valid combination of every evaluative Module 2 setting is enumerated
- * and independently evaluable — there is NO shared "base configuration":
+ * Every row is a complete, independently evaluable configuration — there is
+ * NO shared "base configuration". The grid is a deliberately reduced,
+ * behavior-distinct subset of the full setting space (values chosen by
+ * trading logic and behavioral distinctness, never by backtest ranking;
+ * settings that produce identical or near-identical trades were removed):
  *
- *   Bias (5: prior-day / prior-4H / D+4H-agree / manual-bullish / manual-bearish)
- *   x Branch (Stophunt | FVG)
- *   x branch-specific dimensions (Stophunt trigger; FVG timeframe + entry mode)
- *   x liquidity-pool configuration (quiet pools for Stophunt; sweep pools +
- *     either-side rule for FVG)
- *   x filters (open-cross requirement where the branch actually reads it;
- *     skip-pre-midnight-FVG-touch for FVG)
- *   x SL anchor (FVG only — Stophunt always anchors at the Judas extreme)
- *   x SL buffer presets {0, 0.25, 0.5, 1} x ATR(5m)
- *   x target presets (Ch11 $2.5/$4.5, Ch11 $25/$45, liquidity, ADR(5),
- *     fixed-R {1, 1.5, 2, 2.5, 3})
- *   x all 99 valid (Judas-end, flat) hour pairs (Judas 01-10, exit 05-16, exit>Judas)
+ *   Shared (72): Bias (3: prior-day / prior-4H / D+4H-agree)
+ *   x SL buffers {0, 0.5} x ATR(5m)
+ *   x targets (Ch11 $25/$45, liquidity, fixed-2R)
+ *   x hour windows {(05,12), (05,16), (10,12), (10,16)}
+ *   x branch variants:
+ *     Stophunt (8):   trigger x open-cross x quiet pools {off, PDH/PDL}
+ *     FVG-MSS (12):   timeframe x SL anchor x open-cross
+ *     FVG-LimitCE (6): timeframe x SL anchor
+ *   FVG sweep pools fixed PDH/PDL, counter-bias-side only, skip-tap off.
  *
  * Dependency rules respected (never blindly multiplied):
  *   - Stophunt triggers / quiet pools only exist on the Stophunt branch.
- *   - FVG timeframes, entry modes, sweep pools, either-side rule,
- *     skip-pre-midnight and SL anchor only exist on the FVG branch.
+ *   - FVG timeframes, entry modes and SL anchor only exist on the FVG branch.
  *   - FVG Limit-CE never reads `requireOpenCross` (its arming bar is always the
  *     first counter-bias open-cross), so that dimension is NOT enumerated for
  *     Limit-CE rows — it would only duplicate identical configurations.
@@ -28,19 +27,23 @@
  *     ONE global display assumption (session-level), not a dimension.
  *
  * Space size (computed dynamically from the preset arrays below):
- *   Stophunt 570,240 + FVG-MSS 6,842,880 + FVG-LimitCE 3,421,440 = 10,834,560.
+ *   Stophunt 576 + FVG-MSS 864 + FVG-LimitCE 432 = 1,872.
+ *   Retained configurations evaluate bit-identically to the full-space
+ *   engine (same mathematics; only the index assignment changed).
  *
  * Evaluation is staged/lazy and factorized: the day base (Asian range, prior
  * pools, ADR, raw biases) is computed ONCE per session and shared; each row
  * reuses the exact existing Module 2 mathematics via the shared base plus its
  * own stamps/scope. Rows are evaluated on demand (visible page / filter scan)
- * and cached — 10.8M rows are never evaluated up front, and no combination is
- * ever silently omitted: any index in [0, totalValid) decodes to its complete
+ * and cached; any index in [0, totalValid) decodes to its complete
  * configuration and evaluates independently. Deterministic: evaluation is a
- * pure function of (bars, dayKey, configuration, cost, asOf).
+ * pure function of (bars, dayKey, configuration, cost, asOf). Historical
+ * trade counts (per configuration over the loaded bars) are computed lazily
+ * on the same session and cached; rows with <30 historical trades are flagged.
  */
 import {
   analyzePreparedDay,
+  backtestModule2,
   computeDayBase,
   nyEpoch,
   prepareModule2Bars,
@@ -58,12 +61,7 @@ import {
   type ResolvedModule2Options,
 } from "./module2.ts"
 
-export type M2ComboBiasId =
-  | "prev-daily"
-  | "prev-4h"
-  | "d4h-agree"
-  | "manual-bullish"
-  | "manual-bearish"
+export type M2ComboBiasId = "prev-daily" | "prev-4h" | "d4h-agree"
 
 export type M2ComboSignal = "BUY" | "SELL" | "NONE"
 export type M2ComboStatus = "active" | "waiting" | "no-signal" | "unavailable"
@@ -187,8 +185,6 @@ const BIAS_VARIANTS: Array<{
   { id: "prev-daily", label: "D · prior day", biasSource: "prev-daily", manualBias: null },
   { id: "prev-4h", label: "4H · prior 4H", biasSource: "prev-4h", manualBias: null },
   { id: "d4h-agree", label: "D+4H agree", biasSource: "d4h-agree", manualBias: null },
-  { id: "manual-bullish", label: "Manual bullish", biasSource: "manual", manualBias: "bullish" },
-  { id: "manual-bearish", label: "Manual bearish", biasSource: "manual", manualBias: "bearish" },
 ]
 
 export const M2_ST_TRIGGERS: readonly M2StTrigger[] = ["mss", "turtle-soup"]
@@ -196,8 +192,8 @@ export const M2_FVG_TIMEFRAMES: readonly M2FvgTimeframe[] = ["15m", "5m", "30m"]
 export const M2_FVG_ENTRIES: readonly M2FvgEntry[] = ["mss", "limit-ce"]
 export const M2_SL_ANCHORS: readonly M2SlAnchor[] = ["judas-extreme", "fvg-edge"]
 
-/** SL buffer presets (x ATR5m): {0, 0.25, 0.5, 1}; 0.5 (workbook default) first. */
-export const M2_BUFFER_PRESETS: readonly number[] = [0.5, 0, 0.25, 1]
+/** SL buffers (x ATR5m): unbuffered baseline 0 + established default cushion 0.5 (first). */
+export const M2_BUFFER_PRESETS: readonly number[] = [0.5, 0]
 
 export interface M2TargetPreset {
   id: string
@@ -211,13 +207,7 @@ export interface M2TargetPreset {
 export const M2_TARGET_PRESETS: readonly M2TargetPreset[] = [
   { id: "ch11-25-45", label: "Ch11 $25/$45", targetMode: "ch11", targetR: null, tp1Usd: 25, tp2Usd: 45 },
   { id: "liquidity", label: "Liquidity pools", targetMode: "liquidity", targetR: null, tp1Usd: null, tp2Usd: null },
-  { id: "adr5", label: "5 ADR", targetMode: "adr5", targetR: null, tp1Usd: null, tp2Usd: null },
-  { id: "ch11-2p5-4p5", label: "Ch11 $2.5/$4.5", targetMode: "ch11", targetR: null, tp1Usd: 2.5, tp2Usd: 4.5 },
   { id: "fixed-2", label: "Fixed 2R", targetMode: "fixed-r", targetR: 2, tp1Usd: null, tp2Usd: null },
-  { id: "fixed-1.5", label: "Fixed 1.5R", targetMode: "fixed-r", targetR: 1.5, tp1Usd: null, tp2Usd: null },
-  { id: "fixed-1", label: "Fixed 1R", targetMode: "fixed-r", targetR: 1, tp1Usd: null, tp2Usd: null },
-  { id: "fixed-2.5", label: "Fixed 2.5R", targetMode: "fixed-r", targetR: 2.5, tp1Usd: null, tp2Usd: null },
-  { id: "fixed-3", label: "Fixed 3R", targetMode: "fixed-r", targetR: 3, tp1Usd: null, tp2Usd: null },
 ]
 
 export interface M2HourPair {
@@ -225,38 +215,24 @@ export interface M2HourPair {
   exitHour: number
 }
 
-/** All 99 valid (JudasEnd, flat) pairs: Judas 1-10, exit 5-16, exit > Judas. Default (5,12) first. */
-export const M2_HOUR_PAIRS: readonly M2HourPair[] = (() => {
-  const all: M2HourPair[] = []
-  for (let j = 1; j <= 10; j++) {
-    for (let e = 5; e <= 16; e++) {
-      if (e > j) all.push({ judasEndHour: j, exitHour: e })
-    }
-  }
-  all.sort((a, b) => {
-    const da = a.judasEndHour === 5 && a.exitHour === 12 ? 0 : 1
-    const db = b.judasEndHour === 5 && b.exitHour === 12 ? 0 : 1
-    return da - db || a.judasEndHour - b.judasEndHour || a.exitHour - b.exitHour
-  })
-  return all
-})()
+/**
+ * Curated hour windows: Judas-end {05, 10} x flat {12:00 lunch, 16:00 close}.
+ * Default (5,12) first. (The full valid set has 99 pairs; hour-shifted
+ * neighbours produce near-identical entry sets, so four orthogonal windows
+ * represent the space.)
+ */
+export const M2_HOUR_PAIRS: readonly M2HourPair[] = [
+  { judasEndHour: 5, exitHour: 12 },
+  { judasEndHour: 5, exitHour: 16 },
+  { judasEndHour: 10, exitHour: 12 },
+  { judasEndHour: 10, exitHour: 16 },
+]
 
-const POOL_KEYS: readonly M2PoolGroup[] = ["pdhl", "lo", "ny"]
+/** Stophunt quiet-pool variants: PDF default [PDH/PDL] first, then rule off. */
+export const M2_QUIET_POOL_OPTIONS: readonly M2PoolGroup[][] = [["pdhl"], []]
 
-/** All 8 liquidity-pool subsets (including empty = rule off); workbook default [pdhl] first. */
-export const M2_POOL_SUBSETS: readonly M2PoolGroup[][] = (() => {
-  const subs: M2PoolGroup[][] = []
-  for (let mask = 0; mask < 8; mask++) {
-    subs.push(POOL_KEYS.filter((_, i) => (mask & (1 << i)) !== 0))
-  }
-  const isDefault = (s: M2PoolGroup[]) => s.length === 1 && s[0] === "pdhl"
-  subs.sort((a, b) => {
-    const da = isDefault(a) ? 0 : 1
-    const db = isDefault(b) ? 0 : 1
-    return da - db || a.length - b.length || a.join(",").localeCompare(b.join(","))
-  })
-  return subs
-})()
+/** FVG sweep pools are FIXED to the PDF default in this grid (not a dimension). */
+export const M2_FVG_FIXED_POOLS: readonly M2PoolGroup[] = ["pdhl"]
 
 /* ------------------------------------------------------------------ */
 /* Space size — always derived from the dimension arrays above.        */
@@ -266,33 +242,18 @@ const COMMON_DIMS =
   BIAS_VARIANTS.length * M2_TARGET_PRESETS.length * M2_BUFFER_PRESETS.length * M2_HOUR_PAIRS.length
 
 export function countStophuntCombinations(): number {
-  // trigger x openCross x quietPools
-  return COMMON_DIMS * M2_ST_TRIGGERS.length * 2 * M2_POOL_SUBSETS.length
+  // trigger x openCross x quietPool variants
+  return COMMON_DIMS * M2_ST_TRIGGERS.length * 2 * M2_QUIET_POOL_OPTIONS.length
 }
 
 export function countFvgMssCombinations(): number {
-  // timeframe x pools x eitherSide x skipPreMidnight x slAnchor x openCross
-  return (
-    COMMON_DIMS *
-    M2_FVG_TIMEFRAMES.length *
-    M2_POOL_SUBSETS.length *
-    2 *
-    2 *
-    M2_SL_ANCHORS.length *
-    2
-  )
+  // timeframe x slAnchor x openCross (pools/either-side/skip fixed — see header)
+  return COMMON_DIMS * M2_FVG_TIMEFRAMES.length * M2_SL_ANCHORS.length * 2
 }
 
 export function countFvgLimitCeCombinations(): number {
-  // timeframe x pools x eitherSide x skipPreMidnight x slAnchor (NO openCross — never read)
-  return (
-    COMMON_DIMS *
-    M2_FVG_TIMEFRAMES.length *
-    M2_POOL_SUBSETS.length *
-    2 *
-    2 *
-    M2_SL_ANCHORS.length
-  )
+  // timeframe x slAnchor (NO openCross — never read for Limit-CE)
+  return COMMON_DIMS * M2_FVG_TIMEFRAMES.length * M2_SL_ANCHORS.length
 }
 
 export function countFvgCombinations(): number {
@@ -463,8 +424,8 @@ export function decodeModule2Combination(index: number): M2CombinationDef {
   if (index < stCount) {
     const c = decodeCommon(index)
     let n = c.rest
-    const qpIdx = n % M2_POOL_SUBSETS.length
-    n = Math.floor(n / M2_POOL_SUBSETS.length)
+    const qpIdx = n % M2_QUIET_POOL_OPTIONS.length
+    n = Math.floor(n / M2_QUIET_POOL_OPTIONS.length)
     const ocIdx = n % 2
     n = Math.floor(n / 2)
     const trigIdx = n % M2_ST_TRIGGERS.length
@@ -476,7 +437,7 @@ export function decodeModule2Combination(index: number): M2CombinationDef {
       fvgTimeframe: null,
       fvgEntry: null,
       requireOpenCross: ocIdx === 0,
-      quietPools: [...M2_POOL_SUBSETS[qpIdx]],
+      quietPools: [...M2_QUIET_POOL_OPTIONS[qpIdx]],
       fvgPools: null,
       fvgAnyPoolSide: null,
       skipPreMidnightFvgTouch: null,
@@ -498,15 +459,10 @@ export function decodeModule2Combination(index: number): M2CombinationDef {
   let n = c.rest
   const slIdx = n % M2_SL_ANCHORS.length
   n = Math.floor(n / M2_SL_ANCHORS.length)
-  const skipIdx = n % 2
-  n = Math.floor(n / 2)
-  const anyIdx = n % 2
-  n = Math.floor(n / 2)
-  const poolIdx = n % M2_POOL_SUBSETS.length
-  n = Math.floor(n / M2_POOL_SUBSETS.length)
+  const ocIdx = isMss ? n % 2 : 0
+  if (isMss) n = Math.floor(n / 2)
   const tfIdx = n % M2_FVG_TIMEFRAMES.length
   n = Math.floor(n / M2_FVG_TIMEFRAMES.length)
-  const ocIdx = isMss ? n % 2 : 0
   return buildDef(index, {
     biasSource: c.bias.biasSource,
     manualBias: c.bias.manualBias,
@@ -516,9 +472,9 @@ export function decodeModule2Combination(index: number): M2CombinationDef {
     fvgEntry: isMss ? "mss" : "limit-ce",
     requireOpenCross: isMss ? ocIdx === 0 : null,
     quietPools: null,
-    fvgPools: [...M2_POOL_SUBSETS[poolIdx]],
-    fvgAnyPoolSide: anyIdx === 1,
-    skipPreMidnightFvgTouch: skipIdx === 1,
+    fvgPools: [...M2_FVG_FIXED_POOLS],
+    fvgAnyPoolSide: false,
+    skipPreMidnightFvgTouch: false,
     slAnchor: M2_SL_ANCHORS[slIdx],
     stopBufferAtr: c.buffer,
     targetMode: c.target.targetMode,
@@ -598,6 +554,10 @@ export interface Module2CombinationSession {
   counts(): M2ComboCounts
   /** THE single counter snapshot for all UI surfaces (see M2ComboStats). */
   stats(): M2ComboStats
+  /** Historical trades taken by this configuration over the loaded bars (computed + cached). */
+  tradeCount(index: number): number
+  /** Cached historical trade count, or null if not computed yet (never computes). */
+  tradeCountCached(index: number): number | null
   /** Evaluate (or return cached) one combination by global index. */
   get(index: number): M2CombinationResult
   getRange(start: number, endExclusive: number): M2CombinationResult[]
@@ -649,6 +609,7 @@ export function createModule2CombinationSession(
     : computeDayBase(prepared, dayKey, clock)
 
   const cache = new Map<number, M2CombinationResult>()
+  const tradeCountCache = new Map<number, number>()
   const tally: M2ComboCounts = { buy: 0, sell: 0, waiting: 0, noSignal: 0, unavailable: 0 }
 
   function tallyResult(r: M2CombinationResult): void {
@@ -813,6 +774,21 @@ export function createModule2CombinationSession(
     },
     has(index: number) {
       return cache.has(index)
+    },
+    tradeCount(index: number) {
+      const hit = tradeCountCache.get(index)
+      if (hit !== undefined) return hit
+      if (!bars.length) {
+        tradeCountCache.set(index, 0)
+        return 0
+      }
+      const def = decodeModule2Combination(index)
+      const summary = backtestModule2(bars, resolvedOptionsForConfig(def.config, base.costPerOz))
+      tradeCountCache.set(index, summary.tradesTaken)
+      return summary.tradesTaken
+    },
+    tradeCountCached(index: number) {
+      return tradeCountCache.get(index) ?? null
     },
   }
 }

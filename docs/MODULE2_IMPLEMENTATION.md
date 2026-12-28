@@ -1,8 +1,8 @@
 # Module 2 — What Was Built and Changed
 
 **Status:** Implemented on branch `arena/dda09bdb-xauusd-analysis-website`, PR #25 (open, **not merged** — awaiting review approval).
-**Commits:** `844b343` (live 5m + first Combination Engine) → `d6b731e` (refinement) → `fcf160c` (full 10.8M engine) → `0216e42` (counters / prior-day walk-back / header fixes).
-**Date:** 2026-12-28 · **Verification:** 348/348 tests pass, typecheck clean, production build green.
+**Commits:** `844b343` (live 5m + first Combination Engine) → `d6b731e` (refinement) → `fcf160c` (full 10.8M engine) → `0216e42` (counters / prior-day walk-back / header fixes) → curated 1,872-combination reduction + per-row historical trade counts (this update).
+**Date:** 2026-12-28 · **Verification:** 349/349 tests pass, typecheck clean, production build green.
 
 ---
 
@@ -27,34 +27,39 @@ All times are `America/New_York` (DST-aware). Only **closed** 5m bars ever confi
 
 The panel opens directly onto the Combination Engine. There is **no shared "Base Configuration"** and no manual branch/risk controls: every evaluative setting is a dimension, and every card displays its complete configuration.
 
-### 3.1 Enumeration — 10,834,560 valid combinations (computed dynamically)
+### 3.1 Enumeration — 1,872 curated combinations (computed dynamically)
 
-Common core for both branches: 5 biases × SL buffers {0, 0.25, 0.5, 1}×ATR × 9 target presets × 99 valid hour pairs.
+The engine originally enumerated the full setting space (10,834,560 combinations). It was then deliberately reduced to **1,872 behavior-distinct combinations** (well under the 2,304 cap): kept values were chosen by **trading logic and behavioral distinctness — never by backtest ranking** — and settings that produce identical or near-identical trades were removed.
+
+Shared core for both branches (72): 3 biases × SL buffers {0, 0.5}×ATR × 3 target presets × 4 hour windows.
 
 | Block | Count | Branch dimensions |
 |---|---|---|
-| Stophunt | 570,240 | trigger (MSS / Turtle Soup) × open-cross (on/off) × quiet-pool subsets (8, incl. off) |
-| FVG MSS | 6,842,880 | timeframe (5m/15m/30m) × sweep-pool subsets (8) × either-side sweep × skip-pre-midnight-tap × SL anchor (Judas extreme / FVG far edge) × open-cross |
-| FVG Limit CE | 3,421,440 | same as MSS **minus open-cross** |
-| **Total** | **10,834,560** | |
+| Stophunt | 576 | trigger (MSS / Turtle Soup) × open-cross (on/off) × quiet pools {PDH/PDL, off} |
+| FVG MSS | 864 | timeframe (5m/15m/30m) × SL anchor (Judas extreme / FVG far edge) × open-cross |
+| FVG Limit CE | 432 | timeframe × SL anchor (**no open-cross dimension**) |
+| **Total** | **1,872** | 72 × (8 + 12 + 6) |
 
-- **Biases (5):** prior-day, prior-4H, D+4H-agree, manual bullish, manual bearish.
-- **Targets (9):** Ch11 $2.5/$4.5, Ch11 $25/$45, liquidity pools, 5 ADR, fixed-R {1, 1.5, 2, 2.5, 3}.
-- **Hour pairs (99):** every valid (Judas-end, flat) pair — Judas end 01–10 NY, flat 05–16 NY, exit after Judas.
-- **Dependency rules respected (never blindly multiplied):** Stophunt triggers/quiet pools exist only on Stophunt; FVG timeframes/entries/pools/SL-anchor only on FVG; **FVG Limit-CE never reads the open-cross rule** (its arming bar is always the first counter-bias cross), so that dimension is not duplicated there; Stophunt always anchors SL at the Judas extreme, so SL anchor is FVG-only.
+- **Biases (3):** prior-day, prior-4H, D+4H-agree. (Manual-overrides and buffers 0.25/1.0 were removed: manual copies the data-driven biases on a given day, and the removed buffers sit between/near the kept 0 and 0.5.)
+- **Targets (3):** Ch11 $25/$45, liquidity pools, fixed 2R. (ADR(5) ~near-duplicate risk of liquidity mode; adjacent fixed-R levels 1/1.5/2.5/3R and the $2.5/$4.5 Ch11 scaling change only the exit label/threshold marginally — the three retained presets span the distinct behaviors.)
+- **Hour windows (4):** Judas-end {05, 10} × flat {12:00 lunch, 16:00 close} (of the 99 valid pairs; hour-shifted neighbours produce near-identical entry sets).
+- **FVG sweeps fixed:** PDH/PDL pools only, counter-bias side only, skip-pre-midnight-tap off (the workbook default and the PDF's main-line rule).
+- **Dependency rules respected (never blindly multiplied):** Stophunt triggers/quiet pools exist only on Stophunt; FVG timeframes/entries/SL-anchor only on FVG; **FVG Limit-CE never reads the open-cross rule** (its arming bar is always the first counter-bias cross), so that dimension is not duplicated there; Stophunt always anchors SL at the Judas extreme, so SL anchor is FVG-only.
 - **Cost ($/oz)** is one global display assumption (default $0.45): it changes only net-R labelling, never any signal, so it is deliberately not a dimension.
+- **Retained rows are unchanged:** every kept configuration evaluates bit-identically to the full-space engine (same mathematics; only the index assignment changed). Equivalence is pinned by the strided sample comparing session results to direct `analyzeModule2Day` evaluation.
 
 ### 3.2 Evaluation — lazy, factorized, cached
 
-Naïve per-combination evaluation of 10.8M rows would take ~5 hours, so evaluation is staged:
+Evaluation is staged (the full-space 10.8M design would have needed it; the curated 1,872 keeps the same machinery):
 
 - The shared day base (Asian range, prior-day/LO/NY pools, ADR(5), raw daily & 4H bias candidates) is computed **once per session** in `lib/module2.ts` (`computeDayBase`, `resolveBias`, `fvgPoolSweep`, memoized `selectFvgCandidate`) and reused by every row. This refactor is behavior-identical — guarded by the existing engine test battery plus a 175-sample equivalence check against direct `analyzeModule2Day` (0 mismatches).
-- Rows decode from their global index by mixed-radix arithmetic (no 10.8M array exists) and evaluate on demand: visible 25-row pages synchronously (~15 ms), status filters/search via chunked, cancellable full-space scans with progress. Results cache per session; evaluation is deterministic (pure function of bars + configuration + cost + as-of), so signals cannot duplicate.
+- Rows decode from their global index by mixed-radix arithmetic and evaluate on demand: visible 25-row pages synchronously (~15 ms), status filters/search via chunked, cancellable scans with progress. Results cache per session; evaluation is deterministic (pure function of bars + configuration + cost + as-of), so signals cannot duplicate.
+- **Historical trade counts (new):** each row can show the number of trades that exact configuration would have taken over the loaded 5m history (`backtestModule2` `tradesTaken`). Counts are computed lazily on the session (cached per configuration) only when the user opts in via "Show historical trade counts", chunked at 20ms slices over the visible page, and are **withheld until computed** ("Trades — computing…") — never fabricated. Rows under 30 trades are flagged amber ("<30 thin sample") since rankings on so few trades are not meaningful. The toggle resets whenever bars/day/cost change (new session).
 - **Signal mapping (unchanged math):** open trade → BUY green / SELL red (`active`); confirmed-unfilled, resting limit, or eligible-watching → amber `waiting`; closed/other → grey `no-signal` (with active/inactive timestamps — a closed trade is never shown live); stale feed or no bars → amber `unavailable`. Green/red on delayed data is always labelled delayed.
 
 ### 3.3 Counters — single source of truth
 
-`session.stats()` returns one snapshot object used by **all** surfaces (tiles, filter chips, helper text, scan progress, footer). Invariant, test-pinned: `buy + sell + waiting + noSignal + unavailable === evaluated`. Tiles show total valid (abbreviated `10.83M` with full `10,834,560` beneath), evaluated-this-session, and the five status counts **over evaluated rows only** — never extrapolated to the full space. All numbers use en-US thousands separators.
+`session.stats()` returns one snapshot object used by **all** surfaces (tiles, filter chips, helper text, scan progress, footer). Invariant, test-pinned: `buy + sell + waiting + noSignal + unavailable === evaluated`. Tiles show total valid (`1,872`, with the Stophunt/FVG-MSS/Limit-CE breakdown beneath), evaluated-this-session, and the five status counts **over evaluated rows only** — never extrapolated. All numbers use en-US thousands separators.
 
 ## 4. Prior-day resolution (bias & pools)
 
@@ -71,8 +76,8 @@ Daily bias, PDH/PDL, and prev-London/NY pools now resolve to the **last NY tradi
 | File | Change |
 |---|---|
 | `lib/module2.ts` | Factorization for shared-base evaluation (`computeDayBase`, `resolveBias`, `fvgPoolSweep`, memoized FVG candidate selection, branch-scoped bundles); prior-day ≥60-bar walk-back in `computeDayBase` |
-| `lib/module2Combinations.ts` | Full dependency-aware enumeration (decoding, counts), lazy cached session with `stats()` snapshot, factorized evaluation, freshness gates |
-| `app/components/Module2Panel.tsx` | Combination Engine UI (tiles/chips/search/sort/pagination/expandable complete-config cards); Base Configuration + manual controls removed; prior-day readout line |
+| `lib/module2Combinations.ts` | Curated dependency-aware enumeration (decoding, counts), lazy cached session with `stats()` snapshot + per-config historical trade counts, factorized evaluation, freshness gates |
+| `app/components/Module2Panel.tsx` | Combination Engine UI (tiles/chips/search/sort/pagination/expandable complete-config cards); Base Configuration + manual controls removed; prior-day readout line; opt-in historical trade counts with <30 flag |
 | `app/components/DeskShell.tsx` | Header spot ticker provider fix |
 | `app/globals.css` | Compact opaque sticky topbar, tile sizing/sub-lines, mobile chip fixes (folded into existing media blocks) |
 | `lib/module2.test.ts`, `tests/module2-combinations.test.ts`, `lib/module2Panel.test.tsx`, `lib/engineCollapse.test.tsx`, `lib/simpleDesk.test.tsx` | Tests for full enumeration/decoding, evaluation equivalence, stale/delayed gates, stats invariant, prior-day walk-back, lazy first page, header/collapse behavior |
@@ -81,8 +86,8 @@ Earlier steps within PR #25 (superseded designs, kept for history): `844b343` ad
 
 ## 7. Verification performed
 
-- **348/348 tests pass** (`npm test`), `npm run typecheck` clean, `npm run build` green.
-- **Equivalence:** factorized session results vs direct engine evaluation on 175 sampled indices across all branches/dimensions — 0 mismatches (signal, status label, entry, SL, trade state).
+- **349/349 tests pass** (`npm test`), `npm run typecheck` clean, `npm run build` green.
+- **Equivalence:** factorized session results vs direct engine evaluation on a strided sample across all branches/dimensions — 0 mismatches (signal, status label, entry, SL, trade state).
 - **Real bars:** production cTrader tail bars evaluated through the new session (honest Asian-forming reads; 5,000-row scan ≈ 1 s on the small tail; ~0.6 ms/row on full days).
 - **Deployments:** PR preview built READY by Vercel for each pushed commit.
 
