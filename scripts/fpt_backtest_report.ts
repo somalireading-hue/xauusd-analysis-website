@@ -6,6 +6,8 @@
  * paginates safely, runs the FPT engine with the DEFAULT research config,
  * and writes an aggregates-only JSON report. It performs NO database writes,
  * NO orders, and never prints secret values. Raw bars are not written out.
+ * The report file is written progressively (with a stage marker) so a
+ * failure mid-run still leaves an honest, inspectable artifact.
  *
  * Env: SUPABASE_PROJECT_REF, SUPABASE_SERVICE_ROLE_KEY (GitHub Actions secrets)
  * Args (optional): monthsBack maxBars outputPath
@@ -20,11 +22,11 @@ import {
 } from "../lib/ctraderSpot"
 import {
   DEFAULT_FPT_CONFIG,
+  FPT_SETUP_DEFS,
   analyzeFpt,
   computeFptMetrics,
   simulateFptPortfolio,
   splitFptInOut,
-  FPT_SETUP_DEFS,
   type FptMetrics,
 } from "../lib/fpt"
 import { prepareModule2Bars, type M2Bar } from "../lib/module2"
@@ -33,9 +35,36 @@ import { fetchPagedSpotBars, summarizeSpotCoverage } from "../lib/spotHistory"
 const monthsBack = Number(process.argv[2] ?? process.env.FPT_BACKTEST_MONTHS ?? 13)
 const maxBars = Math.min(150000, Math.max(1000, Number(process.argv[3] ?? process.env.FPT_BACKTEST_MAXBARS ?? 150000)))
 const outPath = process.argv[4] ?? "fpt-backtest-report.json"
-
 const ref = (process.env.SUPABASE_PROJECT_REF ?? "").trim()
 const key = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim()
+
+const report: Record<string, unknown> = {
+  generatedAt: new Date().toISOString(),
+  strategy: "fpt_fair_price_theory_v1",
+  instrument: "XAU/USD spot (cTrader database, M5)",
+  monthsRequested: monthsBack,
+  maxBarsCap: maxBars,
+  config: DEFAULT_FPT_CONFIG,
+  readOnly: true,
+  stage: "init",
+  ok: false,
+}
+
+function persist(): void {
+  try {
+    writeFileSync(outPath, JSON.stringify(report, null, 2))
+  } catch {
+    /* artifact write is best-effort; stdout summary still prints */
+  }
+}
+
+function sanitizeMessage(err: unknown): string {
+  let msg = err instanceof Error ? err.message : String(err)
+  msg = msg.replace(/https?:\/\/[^\s"'\\]+/g, "<url>")
+  if (ref) msg = msg.split(ref).join("<ref>")
+  if (key) msg = msg.split(key).join("<secret>")
+  return msg.slice(0, 300)
+}
 
 function metricsBlock(m: FptMetrics) {
   return {
@@ -54,47 +83,37 @@ function metricsBlock(m: FptMetrics) {
 }
 
 async function main(): Promise<void> {
-  const report: Record<string, unknown> = {
-    generatedAt: new Date().toISOString(),
-    strategy: "fpt_fair_price_theory_v1",
-    instrument: "XAU/USD spot (cTrader database, M5)",
-    monthsRequested: monthsBack,
-    maxBarsCap: maxBars,
-    config: DEFAULT_FPT_CONFIG,
-    readOnly: true,
-  }
-
   if (!ref || !key) {
-    report.ok = false
     report.error =
       "Missing SUPABASE_PROJECT_REF / SUPABASE_SERVICE_ROLE_KEY environment. Real-history evidence cannot be produced without read-only database access."
-    writeFileSync(outPath, JSON.stringify(report, null, 2))
+    persist()
     console.log("FPT-BACKTEST: missing Supabase configuration — see report.")
     return
   }
-
   if (!/^[a-z0-9-]+$/i.test(ref)) {
-    report.ok = false
     report.error = "SUPABASE_PROJECT_REF is not a valid project reference."
     report.stage = "config"
-    writeFileSync(outPath, JSON.stringify(report, null, 2))
+    persist()
     console.log("FPT-BACKTEST: invalid project ref — see report.")
     return
   }
+
   report.stage = "client"
+  persist()
   const supabase = createClient(`https://${ref}.supabase.co`, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
   const nowSec = Math.floor(Date.now() / 300) * 300
   const fromSec = nowSec - Math.floor(monthsBack * 30.44 * 86400)
+
   report.stage = "environment-pick"
+  persist()
   const environment = await pickCtraderEnvironment(supabase, "M5")
   report.environment = environment
   if (!environment) {
-    report.ok = false
     report.error = "No cTrader M5 environment found in the database."
-    writeFileSync(outPath, JSON.stringify(report, null, 2))
+    persist()
     console.log("FPT-BACKTEST: no cTrader M5 environment — see report.")
     return
   }
@@ -125,6 +144,7 @@ async function main(): Promise<void> {
   }
 
   report.stage = "page-fetch"
+  persist()
   const paged = await fetchPagedSpotBars(fetchPage, { pageSize: 1000, maxBars, fromSec, toSec: nowSec })
   const bars = prepareModule2Bars(paged.bars, nowSec)
   const coverage = summarizeSpotCoverage(bars, fromSec, nowSec, { intervalSec: 300, truncated: paged.truncated })
@@ -142,16 +162,17 @@ async function main(): Promise<void> {
     fetchError: paged.error,
     pagesFetched: paged.pagesFetched,
   }
+  persist()
 
   if (!bars.length) {
-    report.ok = false
     report.error = "No usable spot bars retrieved for the requested range."
-    writeFileSync(outPath, JSON.stringify(report, null, 2))
+    persist()
     console.log("FPT-BACKTEST: no bars retrieved — see report.")
     return
   }
 
   report.stage = "engine"
+  persist()
   const t0 = Date.now()
   const analysis = analyzeFpt(bars, DEFAULT_FPT_CONFIG, {
     instrument: "XAU/USD",
@@ -195,8 +216,8 @@ async function main(): Promise<void> {
     ...metricsBlock(portfolio.metrics),
   }
   report.unresolvedTotal = analysis.openTrades.length
+  persist()
 
-  writeFileSync(outPath, JSON.stringify(report, null, 2))
   console.log(
     `FPT-BACKTEST ok bars=${coverage.count} complete=${coverage.complete} sessions=${analysis.days.length} ` +
       `signals=${analysis.trades.length} closed=${analysis.metrics.trades} unresolved=${analysis.metrics.unresolved} ` +
@@ -205,19 +226,10 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  const fallback = {
-    generatedAt: new Date().toISOString(),
-    strategy: "fpt_fair_price_theory_v1",
-    ok: false,
-    stageNote: "see report.stage on the partial report if one was written before the failure",
-    errorName: err instanceof Error ? err.name : "UnknownError",
-    error: "Backtest report run failed (message suppressed to avoid leaking connection details).",
-  }
-  try {
-    writeFileSync(outPath, JSON.stringify(fallback, null, 2))
-  } catch {
-    /* noop */
-  }
+  report.ok = false
+  report.errorName = err instanceof Error ? err.name : "UnknownError"
+  report.errorMessage = sanitizeMessage(err)
+  persist()
   console.log("FPT-BACKTEST failed — see report artifact.")
   process.exitCode = 1
 })
