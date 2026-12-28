@@ -93,6 +93,7 @@ Earlier steps within PR #25 (superseded designs, kept for history): `844b343` ad
 
 ## 8. Known limitations (honest notes)
 
+- **No out-of-sample test exists for Module 2.** No holdout, walk-forward, or other out-of-sample evaluation has been run for any of the 1,872 combinations or for the reference configuration. The per-row historical trade counts and the 5m backtest are **in-sample** over the loaded history only and must not be read as evidence of future performance. At pre-merge verification (loaded history 2026-11-30 → 2026-12-28, 18 tested NY days), every retained configuration had fewer than 30 trades (Stophunt max 9, FVG-MSS max 3, FVG-LimitCE max 2) — all counts are thin-sample.
 - Counts cover **evaluated rows only**. Scanning for a rare status (e.g. BUY when none exists early in the space) evaluates until enough matches are found or the space is exhausted — with progress and cancel, never silently truncated.
 - The chart/session-map/backtest readouts use a labelled **reference configuration** (workbook defaults) for context overlays only; the Combination Engine is the source of truth for every variant.
 - Forming candles are aggregated from stored M1 records (database polling), not tick data.

@@ -741,7 +741,9 @@ export default function Module2Panel({
               verified closed-bar feed as you page, filter or scan; tile counts cover evaluated rows only and are
               never extrapolated. Green/red only for a genuinely open trade; amber = waiting or unavailable; grey =
               no signal. Each card also shows its <strong>historical trade count</strong> over the loaded 5m history
-              (withheld while computing; flagged when under 30 trades).
+              (withheld while computing; flagged when under 30 trades). <strong>No out-of-sample test exists
+              for these configurations</strong> — historical trade counts are in-sample over the loaded history
+              only, never evidence of future performance.
             </p>
           </div>
           <div className="m2-control">
@@ -868,7 +870,7 @@ export default function Module2Panel({
             </span>
           ) : null}
           {comboTcOn && !comboTcPending && comboVisibleRows.length > 0 ? (
-            <span>Counts cover the loaded history; rows under 30 trades are flagged (thin sample).</span>
+            <span>Counts cover the loaded history; rows under 30 trades are flagged (thin sample). In-sample only — no out-of-sample test.</span>
           ) : null}
         </div>
 
