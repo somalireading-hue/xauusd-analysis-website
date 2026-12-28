@@ -126,6 +126,74 @@ const AUDIT_RESULTS = [
   },
 ]
 
+const SWARM_2Y_RESULTS = [
+  {
+    strat: "Brk10_Both_AllHrs_2R ★",
+    trades: 1113,
+    wr: "47.8%",
+    netR: "+68.34 R",
+    expR: "+0.061 R",
+    usdOz: "+$1,933.60",
+    pf: "1.14",
+    h25_1: "-10.89",
+    h25_2: "+8.83",
+    h26_1: "+67.44",
+    h26_2: "+2.91",
+  },
+  {
+    strat: "Brk10_Both_LonNY_2R",
+    trades: 405,
+    wr: "48.4%",
+    netR: "+18.40 R",
+    expR: "+0.045 R",
+    usdOz: "+$899.38",
+    pf: "1.10",
+    h25_1: "-20.10",
+    h25_2: "+5.42",
+    h26_1: "+27.73",
+    h26_2: "+5.40",
+  },
+  {
+    strat: "Brk15_Both_LonNY_2R",
+    trades: 352,
+    wr: "48.3%",
+    netR: "+13.36 R",
+    expR: "+0.038 R",
+    usdOz: "+$750.39",
+    pf: "1.09",
+    h25_1: "-16.37",
+    h25_2: "+6.19",
+    h26_1: "+17.55",
+    h26_2: "+6.03",
+  },
+  {
+    strat: "Brk10_LongOnly_LonNY_2R",
+    trades: 249,
+    wr: "49.4%",
+    netR: "+9.28 R",
+    expR: "+0.037 R",
+    usdOz: "+$373.76",
+    pf: "1.09",
+    h25_1: "-10.59",
+    h25_2: "+8.43",
+    h26_1: "+8.28",
+    h26_2: "+3.17",
+  },
+  {
+    strat: "Brk10_LongOnly_LonNY_3R",
+    trades: 249,
+    wr: "48.6%",
+    netR: "+8.01 R",
+    expR: "+0.032 R",
+    usdOz: "+$412.21",
+    pf: "1.07",
+    h25_1: "-10.50",
+    h25_2: "+9.16",
+    h26_1: "+6.44",
+    h26_2: "+2.93",
+  },
+]
+
 const ROADMAP_ITEMS = [
   {
     priority: "P0 · Causality",
@@ -700,6 +768,60 @@ export default function StrategyBlueprint() {
               </li>
             </ul>
           </div>
+        </section>
+
+        {/* 2-Year Supabase Mega Swarm Results */}
+        <section className="mb-10">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-mono text-xs uppercase tracking-widest text-[#2dd4bf]">
+              Live Supabase 2-Year Mega Swarm (140,231 M5 → H1 · 2024-12-29 → 2026-12-28)
+            </h2>
+            <span className="font-mono text-[11px] text-[#8fa0b8]">
+              Next-bar open · stop-first · $0.50/oz cost · overlapping signals allowed
+            </span>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-[#2dd4bf]/30 bg-[#0f1420]">
+            <table className="w-full min-w-[780px] text-left text-xs">
+              <thead className="border-b border-[#1e293b] bg-[#121826] font-mono text-[11px] uppercase tracking-wider text-[#8fa0b8]">
+                <tr>
+                  <th className="px-4 py-3">Variant</th>
+                  <th className="px-3 py-3 text-right">Trades</th>
+                  <th className="px-3 py-3 text-right">WR</th>
+                  <th className="px-3 py-3 text-right">Net R</th>
+                  <th className="px-3 py-3 text-right">Exp R</th>
+                  <th className="px-3 py-3 text-right">USD/oz</th>
+                  <th className="px-3 py-3 text-right">PF</th>
+                  <th className="px-3 py-3 text-right">25 H1</th>
+                  <th className="px-3 py-3 text-right">25 H2</th>
+                  <th className="px-3 py-3 text-right">26 H1</th>
+                  <th className="px-3 py-3 text-right">26 H2</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1e293b] font-mono">
+                {SWARM_2Y_RESULTS.map((row, idx) => (
+                  <tr
+                    key={row.strat}
+                    className={idx === 0 ? "bg-[#2dd4bf]/5 hover:bg-[#2dd4bf]/10" : "hover:bg-[#121826]/70"}
+                  >
+                    <td className="px-4 py-3 font-sans font-semibold text-white">{row.strat}</td>
+                    <td className="px-3 py-3 text-right text-[#cbd5e1]">{row.trades}</td>
+                    <td className="px-3 py-3 text-right text-[#cbd5e1]">{row.wr}</td>
+                    <td className="px-3 py-3 text-right font-bold text-[#2dd4bf]">{row.netR}</td>
+                    <td className="px-3 py-3 text-right text-white">{row.expR}</td>
+                    <td className="px-3 py-3 text-right text-[#f5c542]">{row.usdOz}</td>
+                    <td className="px-3 py-3 text-right text-white">{row.pf}</td>
+                    <td className="px-3 py-3 text-right text-[#ff2a6d]">{row.h25_1}</td>
+                    <td className="px-3 py-3 text-right text-[#2dd4bf]">{row.h25_2}</td>
+                    <td className="px-3 py-3 text-right text-[#2dd4bf]">{row.h26_1}</td>
+                    <td className="px-3 py-3 text-right text-[#2dd4bf]">{row.h26_2}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-[#8fa0b8]">
+            Winner: <strong className="text-white">Brk10_Both_AllHrs_2R</strong> — H1 close beyond previous 10-bar high/low aligned with SMA50/SMA200, SL 1.5×ATR14, TP 3.0×ATR14 (2R), time-stop bar 6. Note: swap and single-position overlap lock are not yet applied in the SQL swarm.
+          </p>
         </section>
 
         {/* Audit Benchmark Table */}
