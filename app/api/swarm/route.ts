@@ -39,32 +39,51 @@ export async function GET() {
       )
     }
 
-    // Fetch ALL ctrader M5 bars in one server-side query (no connector cap).
-    const { data, error } = await supabase
-      .from("xauusd_analysis_candles")
-      .select("ts,o,h,l,c")
-      .eq("period", "M5")
-      .eq("source", "ctrader")
-      .eq("environment", "demo")
-      .gte("ts", "2026-06-21T00:00:00Z")
-      .lt("ts", "2026-12-29T00:00:00Z")
-      .order("ts", { ascending: true })
+    // Fetch ALL ctrader M5 bars via pagination. The anon key is RLS-capped at
+    // 1000 rows/request, so we page through with .range() until a short page.
+    const PAGE = 1000
+    const MAX_ROWS = 60000
+    const all: SwarmRow[] = []
+    let offset = 0
+    let fetchError: string | null = null
 
-    if (error) {
+    while (offset < MAX_ROWS) {
+      const { data, error } = await supabase
+        .from("xauusd_analysis_candles")
+        .select("ts,o,h,l,c")
+        .eq("period", "M5")
+        .eq("source", "ctrader")
+        .eq("environment", "demo")
+        .gte("ts", "2026-06-21T00:00:00Z")
+        .lt("ts", "2026-12-29T00:00:00Z")
+        .order("ts", { ascending: true })
+        .range(offset, offset + PAGE - 1)
+
+      if (error) {
+        fetchError = error.message
+        break
+      }
+      if (!data || data.length === 0) break
+      all.push(...(data as SwarmRow[]))
+      if (data.length < PAGE) break
+      offset += PAGE
+    }
+
+    if (fetchError) {
       return NextResponse.json(
-        { error: `Supabase fetch failed: ${error.message}` },
+        { error: `Supabase fetch failed: ${fetchError}` },
         { status: 500 },
       )
     }
 
-    if (!data || data.length === 0) {
+    if (all.length === 0) {
       return NextResponse.json(
         { error: "No ctrader M5 bars returned from Supabase." },
         { status: 500 },
       )
     }
 
-    const bars: M2Bar[] = (data as SwarmRow[]).map((r) => ({
+    const bars: M2Bar[] = all.map((r) => ({
       time: toEpoch(r.ts),
       open: r.o,
       high: r.h,
