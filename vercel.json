@@ -9,7 +9,7 @@
     },
     "swarm-run": {
       "path": "/api/swarm",
-      "schedule": "* * * * *",
+      "schedule": "*/15 * * * *",
       "requestMethod": "GET"
     }
   }
