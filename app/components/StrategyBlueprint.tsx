@@ -128,7 +128,33 @@ const AUDIT_RESULTS = [
 
 const SWARM_2Y_RESULTS = [
   {
-    strat: "Brk10_Both_AllHrs_2R ★",
+    strat: "Brk10_Slope_Spread_2R ★ (NEW WINNER)",
+    trades: 819,
+    wr: "50.2%",
+    netR: "+100.88 R",
+    expR: "+0.123 R",
+    usdOz: "+$2,676.82",
+    pf: "1.30",
+    h25_1: "+0.39",
+    h25_2: "+26.39",
+    h26_1: "+61.23",
+    h26_2: "+12.82",
+  },
+  {
+    strat: "Brk10_SlopeFilter_2R",
+    trades: 867,
+    wr: "49.3%",
+    netR: "+98.49 R",
+    expR: "+0.114 R",
+    usdOz: "+$2,847.74",
+    pf: "1.28",
+    h25_1: "-3.82",
+    h25_2: "+22.05",
+    h26_1: "+65.89",
+    h26_2: "+14.35",
+  },
+  {
+    strat: "Brk10_Both_AllHrs_2R (Base)",
     trades: 1113,
     wr: "47.8%",
     netR: "+68.34 R",
@@ -141,56 +167,30 @@ const SWARM_2Y_RESULTS = [
     h26_2: "+2.91",
   },
   {
-    strat: "Brk10_Both_LonNY_2R",
-    trades: 405,
-    wr: "48.4%",
-    netR: "+18.40 R",
-    expR: "+0.045 R",
-    usdOz: "+$899.38",
-    pf: "1.10",
-    h25_1: "-20.10",
-    h25_2: "+5.42",
-    h26_1: "+27.73",
-    h26_2: "+5.40",
+    strat: "Brk10_TrendSpread_0.5ATR",
+    trades: 1038,
+    wr: "48.1%",
+    netR: "+64.74 R",
+    expR: "+0.062 R",
+    usdOz: "+$1,832.46",
+    pf: "1.15",
+    h25_1: "-6.97",
+    h25_2: "+7.95",
+    h26_1: "+64.13",
+    h26_2: "-0.44",
   },
   {
-    strat: "Brk15_Both_LonNY_2R",
-    trades: 352,
-    wr: "48.3%",
-    netR: "+13.36 R",
-    expR: "+0.038 R",
-    usdOz: "+$750.39",
-    pf: "1.09",
-    h25_1: "-16.37",
-    h25_2: "+6.19",
-    h26_1: "+17.55",
-    h26_2: "+6.03",
-  },
-  {
-    strat: "Brk10_LongOnly_LonNY_2R",
-    trades: 249,
-    wr: "49.4%",
-    netR: "+9.28 R",
-    expR: "+0.037 R",
-    usdOz: "+$373.76",
-    pf: "1.09",
-    h25_1: "-10.59",
-    h25_2: "+8.43",
-    h26_1: "+8.28",
-    h26_2: "+3.17",
-  },
-  {
-    strat: "Brk10_LongOnly_LonNY_3R",
-    trades: 249,
-    wr: "48.6%",
-    netR: "+8.01 R",
-    expR: "+0.032 R",
-    usdOz: "+$412.21",
-    pf: "1.07",
-    h25_1: "-10.50",
-    h25_2: "+9.16",
-    h26_1: "+6.44",
-    h26_2: "+2.93",
+    strat: "Brk10_Displacement_1.0ATR",
+    trades: 789,
+    wr: "46.8%",
+    netR: "+49.12 R",
+    expR: "+0.062 R",
+    usdOz: "+$1,729.19",
+    pf: "1.14",
+    h25_1: "-11.99",
+    h25_2: "+12.36",
+    h26_1: "+53.52",
+    h26_2: "-4.85",
   },
 ]
 
@@ -810,10 +810,10 @@ export default function StrategyBlueprint() {
                     <td className="px-3 py-3 text-right text-white">{row.expR}</td>
                     <td className="px-3 py-3 text-right text-[#f5c542]">{row.usdOz}</td>
                     <td className="px-3 py-3 text-right text-white">{row.pf}</td>
-                    <td className="px-3 py-3 text-right text-[#ff2a6d]">{row.h25_1}</td>
-                    <td className="px-3 py-3 text-right text-[#2dd4bf]">{row.h25_2}</td>
-                    <td className="px-3 py-3 text-right text-[#2dd4bf]">{row.h26_1}</td>
-                    <td className="px-3 py-3 text-right text-[#2dd4bf]">{row.h26_2}</td>
+                    <td className={`px-3 py-3 text-right ${row.h25_1.startsWith("+") ? "text-[#2dd4bf]" : "text-[#ff2a6d]"}`}>{row.h25_1}</td>
+                    <td className={`px-3 py-3 text-right ${row.h25_2.startsWith("+") ? "text-[#2dd4bf]" : "text-[#ff2a6d]"}`}>{row.h25_2}</td>
+                    <td className={`px-3 py-3 text-right ${row.h26_1.startsWith("+") ? "text-[#2dd4bf]" : "text-[#ff2a6d]"}`}>{row.h26_1}</td>
+                    <td className={`px-3 py-3 text-right ${row.h26_2.startsWith("+") ? "text-[#2dd4bf]" : "text-[#ff2a6d]"}`}>{row.h26_2}</td>
                   </tr>
                 ))}
               </tbody>
