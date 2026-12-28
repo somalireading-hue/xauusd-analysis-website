@@ -715,6 +715,197 @@ export function fptSensitivity(
 }
 
 /* ------------------------------------------------------------------ */
+/* Portfolio simulation — documented single-position policy             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Portfolio model: SINGLE POSITION AT A TIME.
+ *
+ * The four setups are evaluated independently (their per-setup statistics in
+ * FptMetrics remain separate attribution views where overlaps are allowed),
+ * but a combined portfolio equity curve must never double-count account risk.
+ * So the portfolio simulator walks candidate trades in a deterministic order
+ * (entry time, then setup-definition order A->D, then session date) and accepts
+ * a trade only when no previously accepted trade is still open: a later signal
+ * whose entry bar is at or before the accepted trade's exit bar is skipped
+ * (same-bar entry/exit overlap counts as overlapping — conservative) and
+ * reported. Each accepted trade is risked at 1R of account equity — the R unit
+ * is already normalised by that trade's own risk distance — so accepted closed
+ * trades' R values sum directly into portfolio equity without ever allocating
+ * full account risk twice. Unresolved trades occupy the slot until their last
+ * observable bar and are excluded from realised metrics.
+ */
+export interface FptPortfolioSkip {
+  trade: FptTrade
+  reason: "overlap-single-position"
+}
+
+export interface FptPortfolioResult {
+  policy: "single-position"
+  accepted: FptTrade[]
+  skipped: FptPortfolioSkip[]
+  /** Closed-trade metrics over accepted trades only (unresolved excluded). */
+  metrics: FptMetrics
+  /** Realised equity curve over accepted closed trades. */
+  equity: Array<{ time: number; cumR: number }>
+}
+
+export function simulateFptPortfolio(trades: FptTrade[]): FptPortfolioResult {
+  const order = new Map(FPT_SETUP_DEFS.map((d, i) => [d.id, i] as const))
+  const candidates = [...trades].sort(
+    (a, b) =>
+      a.entryTime - b.entryTime ||
+      (order.get(a.setupId) ?? 99) - (order.get(b.setupId) ?? 99) ||
+      a.sessionDate.localeCompare(b.sessionDate) ||
+      a.exitTime - b.exitTime,
+  )
+  const accepted: FptTrade[] = []
+  const skipped: FptPortfolioSkip[] = []
+  let busyUntil = Number.NEGATIVE_INFINITY
+  for (const t of candidates) {
+    if (t.entryTime > busyUntil) {
+      accepted.push(t)
+      busyUntil = t.exitTime
+    } else {
+      skipped.push({ trade: t, reason: "overlap-single-position" })
+    }
+  }
+  return {
+    policy: "single-position",
+    accepted,
+    skipped,
+    metrics: computeFptMetrics(accepted),
+    equity: fptEquityCurve(accepted),
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Genuine walk-forward validation: train -> select -> lock -> test    */
+/* ------------------------------------------------------------------ */
+
+export interface FptWalkForwardFold {
+  fold: number
+  trainEndDate: string
+  testStartDate: string
+  testEndDate: string
+  selectedThresholdAtr: number
+  selection: "train-grid" | "fallback-default"
+  trainTrades: number
+  testTrades: number
+  metrics: FptSubsetMetrics
+}
+
+export interface FptWalkForwardResult {
+  folds: FptWalkForwardFold[]
+  /** Concatenated out-of-sample result over all fold test segments (closed trades). */
+  aggregate: FptSubsetMetrics
+  thresholdsTried: number[]
+}
+
+type FptAnalyzeSubset = (bars: FptBar[], cfg: Partial<FptConfig>) => { days: FptDay[]; trades: FptTrade[] }
+
+/**
+ * Genuine walk-forward optimisation over the displacement threshold.
+ *
+ * For each chronological fold the dataset is split by session date into an
+ * expanding training window and the following unseen test segment. Parameters
+ * are selected using ONLY training bars (strictly before the test segment's
+ * first session window), locked, and only then evaluated on the test segment
+ * (prefix bars up to the segment end, so the causal engine sees the same
+ * history a live forward run would — with the already-locked parameters).
+ * Test outcomes never influence that fold's selection. Selection criterion
+ * (deterministic): among grid values whose TRAIN window yields at least
+ * `minTrainTrades` closed trades, maximise train net R, then profit factor,
+ * then prefer the smallest threshold. If no grid value qualifies, the base
+ * configuration's threshold is locked unchanged ("fallback-default" — still
+ * honest out-of-sample evaluation, just without tuning). Fold test segments
+ * are disjoint session-date ranges, so no trade can appear in two folds.
+ *
+ * The injectable analyzeFn exists for deterministic unit tests; production
+ * callers use the real causal engine.
+ */
+export function walkForwardFptOptimized(
+  bars: FptBar[],
+  base: Partial<FptConfig> = {},
+  opts: {
+    folds?: number
+    thresholds?: number[]
+    minTrainTrades?: number
+    meta?: { instrument: string; provider: string }
+    analyzeFn?: FptAnalyzeSubset
+  } = {},
+): FptWalkForwardResult {
+  const folds = Math.max(1, Math.floor(opts.folds ?? 3))
+  const grid = (opts.thresholds ?? [0.1, 0.25, 0.5]).filter((v) => Number.isFinite(v) && v > 0)
+  const thresholds = grid.length ? grid : [resolveFptConfig(base).displacementThresholdAtr]
+  const minTrainTrades = Math.max(0, Math.floor(opts.minTrainTrades ?? 5))
+  const analyze: FptAnalyzeSubset =
+    opts.analyzeFn ?? ((b, c) => analyzeFpt(b, c, opts.meta ?? { instrument: "XAU/USD", provider: "cTrader" }))
+  const emptyAggregate: FptSubsetMetrics = { trades: 0, wins: 0, losses: 0, winRate: 0, profitFactor: 0, netR: 0, avgR: 0 }
+
+  const full = analyze(bars, base)
+  const dayByDate = new Map(full.days.map((d) => [d.sessionDate, d] as const))
+  const sessionDates = [...dayByDate.keys()].sort()
+  const segments = folds + 1
+  if (sessionDates.length < segments) return { folds: [], aggregate: { ...emptyAggregate }, thresholdsTried: thresholds }
+
+  const bounds: number[] = []
+  for (let i = 0; i <= segments; i++) bounds.push(Math.floor((sessionDates.length * i) / segments))
+
+  const baseThreshold = resolveFptConfig(base).displacementThresholdAtr
+  const outFolds: FptWalkForwardFold[] = []
+  const allTestTrades: FptTrade[] = []
+
+  for (let f = 1; f <= folds; f++) {
+    const testDates = sessionDates.slice(bounds[f], bounds[f + 1])
+    if (!testDates.length) continue
+    const trainEndDate = sessionDates[bounds[f] - 1] ?? testDates[0]
+    const testStartDay = dayByDate.get(testDates[0])!
+    const testEndDay = dayByDate.get(testDates[testDates.length - 1])!
+    const trainBars = bars.filter((b) => b.time < testStartDay.windowStart)
+    const testBars = bars.filter((b) => b.time < testEndDay.windowEnd)
+
+    // 1) Select on TRAIN ONLY — the test segment's bars/outcomes are not read here.
+    let best: { threshold: number; metrics: FptMetrics } | null = null
+    for (const th of thresholds) {
+      const train = analyze(trainBars, { ...base, displacementThresholdAtr: th })
+      const m = computeFptMetrics(train.trades)
+      if (m.trades < minTrainTrades) continue
+      if (
+        !best ||
+        m.netR > best.metrics.netR ||
+        (m.netR === best.metrics.netR && m.profitFactor > best.metrics.profitFactor) ||
+        (m.netR === best.metrics.netR && m.profitFactor === best.metrics.profitFactor && th < best.threshold)
+      ) {
+        best = { threshold: th, metrics: m }
+      }
+    }
+    const locked = best ? best.threshold : baseThreshold
+    const selection: FptWalkForwardFold["selection"] = best ? "train-grid" : "fallback-default"
+    const trainTrades = best ? best.metrics.trades : computeFptMetrics(analyze(trainBars, base).trades).trades
+
+    // 2) Locked parameters evaluate the unseen segment.
+    const testAnalysis = analyze(testBars, { ...base, displacementThresholdAtr: locked })
+    const testSet = new Set(testDates)
+    const testTrades = testAnalysis.trades.filter((t) => t.closed && testSet.has(t.sessionDate))
+    allTestTrades.push(...testTrades)
+    outFolds.push({
+      fold: f,
+      trainEndDate,
+      testStartDate: testDates[0],
+      testEndDate: testDates[testDates.length - 1],
+      selectedThresholdAtr: locked,
+      selection,
+      trainTrades,
+      testTrades: testTrades.length,
+      metrics: subsetMetrics(testTrades),
+    })
+  }
+
+  return { folds: outFolds, aggregate: subsetMetrics(allTestTrades), thresholdsTried: thresholds }
+}
+
+/* ------------------------------------------------------------------ */
 /* Main analysis                                                       */
 /* ------------------------------------------------------------------ */
 
