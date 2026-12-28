@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { LineStyle } from "lightweight-charts"
 import CandleChart, {
   type ChartCandle,
@@ -21,30 +21,42 @@ import {
   addDaysDate,
   analyzeModule2Day,
   backtestModule2,
+  diagnoseModule2History,
+  DEFAULT_MODULE2_OPTIONS,
   defaultModule2DayKey,
   formatClockBorama,
   formatClockNy,
   formatDateTimeNy,
   listModule2Days,
-  module2OptionsToSearchParams,
   nyEpoch,
   nyWallParts,
   priorWeekdayDate,
   tradeNetR,
   weekdayOfDate,
   type M2Bar,
-  type M2BiasSource,
   type M2BranchResult,
   type M2Direction,
-  type M2FvgEntry,
-  type M2FvgTimeframe,
   type M2PoolGroup,
   type M2SlAnchor,
-  type M2StTrigger,
   type M2TargetMode,
+  type M2HistoryDiagnostic,
   type Module2Options,
   type ResolvedModule2Options,
 } from "@/lib/module2"
+import {
+  countFvgCombinations,
+  countFvgLimitCeCombinations,
+  countFvgMssCombinations,
+  countStophuntCombinations,
+  createModule2CombinationSession,
+  decodeModule2Combination,
+  resolvedOptionsForConfig,
+  M2_COMBO_DELAYED_AFTER_MS,
+  M2_COMBO_STALE_AFTER_MS,
+  totalModule2Combinations,
+  type M2CombinationResult,
+} from "@/lib/module2Combinations"
+import { useOptionalLiveCandleState } from "@/app/components/LiveCandles"
 
 const M2_THEME: ChartTheme = {
   background: { type: "solid", color: "#070b14" },
@@ -69,6 +81,8 @@ export interface Module2PanelProps {
   initialError: string | null
   initialOptions: ResolvedModule2Options
   initialDayKey: string | null
+  /** Actual source of the SSR bars ("ctrader-db" primary, "twelvedata" emergency fallback). */
+  initialProvider?: "ctrader-db" | "twelvedata" | null
   /** Initial expanded state; panel starts collapsed by default. */
   defaultExpanded?: boolean
 }
@@ -129,6 +143,15 @@ function p2(n: number): string {
   return String(n).padStart(2, "0")
 }
 
+function fmtN(n: number): string {
+  return n.toLocaleString("en-US")
+}
+
+/** Compact tile figure: full number below the label when abbreviated (e.g. millions). */
+function fmtTileN(n: number): string {
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : fmtN(n)
+}
+
 function money(n: number | null | undefined, digits = 2): string {
   if (n == null || !Number.isFinite(n)) return "—"
   return n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
@@ -136,40 +159,99 @@ function money(n: number | null | undefined, digits = 2): string {
 
 const WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
-const POOL_OPTIONS: Array<{ key: M2PoolGroup; short: string; detail: string }> = [
-  { key: "pdhl", short: "PDH / PDL", detail: "Prior Mon–Fri daily H/L in 00:00–24:00 NY (Monday uses Friday — not Sunday)" },
-  { key: "lo", short: "Prev London H/L", detail: "Proxy hours 02:00–05:00 NY on prior weekday (PDF says Previous Session H/L without clock hours)" },
-  { key: "ny", short: "Prev NY H/L", detail: "Proxy hours 07:00–16:00 NY on prior weekday (PDF says NY H/L without clock hours)" },
-]
+const COMBO_PAGE_SIZE = 25
 
-function PoolCheckboxes({
-  legend,
-  values,
-  onChange,
-}: {
-  legend: string
-  values: M2PoolGroup[]
-  onChange: (next: M2PoolGroup[]) => void
-}) {
-  const toggle = (key: M2PoolGroup) => {
-    if (values.includes(key)) onChange(values.filter((v) => v !== key))
-    else onChange([...values, key])
+const M2_DIAG_FAMILY_LABEL: Record<string, string> = {
+  stophunt: "Stophunt",
+  "fvg-mss": "FVG-MSS",
+  "fvg-limitce": "FVG-Limit CE",
+}
+
+const M2_DIAG_CAT_LABEL: Record<string, string> = {
+  data: "Data problem",
+  setup: "No setup",
+  entry: "Entry blocked",
+  config: "Config",
+  signal: "Signal",
+}
+
+/** "Why no signal?" — first blocking rule per testable day × family for one configuration. */
+function ComboDiag({ hist }: { hist: M2HistoryDiagnostic }) {
+  const t = hist.totals
+  const fmtPrice = (v: number | null) => (v != null && Number.isFinite(v) ? money(v) : "—")
+  const fmtTime = (v: number | null) => (v != null ? `${formatDateTimeNy(v)} NY` : "—")
+  type Row = { dayKey: string; fam: string; cat: string; result: string; rule: React.ReactNode; price: string; time: string }
+  const rows: Row[] = []
+  for (const day of hist.days) {
+    if (!day.testable) {
+      const g = day.dayGate!
+      rows.push({ dayKey: day.dayKey, fam: "All", cat: "data", result: "Day not testable", rule: <><strong>{g.label}</strong> — {g.detail}</>, price: fmtPrice(g.price), time: fmtTime(g.time) })
+      continue
+    }
+    for (const f of day.families) {
+      const fam = M2_DIAG_FAMILY_LABEL[f.family] ?? f.family
+      if (f.outcome === "signal" && f.trade) {
+        const tr = f.trade
+        rows.push({
+          dayKey: day.dayKey, fam, cat: "signal", result: "Signal",
+          rule: <>{tr.direction} entered @ {money(tr.entryPrice)} ({formatDateTimeNy(tr.entryTime)} NY){tr.status === "closed" ? ` → ${tr.exitReason ?? "closed"} @ ${tr.exitPrice != null ? money(tr.exitPrice) : "—"}` : " — still open at cutoff"}</>,
+          price: fmtPrice(tr.entryPrice), time: fmtTime(tr.entryTime),
+        })
+      } else {
+        const g = f.gate!
+        rows.push({ dayKey: day.dayKey, fam, cat: g.category, result: "Blocked", rule: <><strong>{g.label}</strong> — {g.detail}</>, price: fmtPrice(g.price), time: fmtTime(g.time) })
+      }
+    }
   }
   return (
-    <fieldset className="m2-fieldset">
-      <legend>{legend}</legend>
-      <div className="m2-check-list">
-        {POOL_OPTIONS.map((p) => (
-          <label key={p.key} className="m2-check" title={p.detail}>
-            <input type="checkbox" checked={values.includes(p.key)} onChange={() => toggle(p.key)} />
-            <span>{p.short}</span>
-          </label>
-        ))}
+    <div className="m2-diag-body">
+      <p className="m2-note-line">
+        {t.testableDays} testable NY day(s) · {t.dataBlockedDays} data-blocked day(s) · {t.weekdaysInRange} weekdays in the loaded bars.
+        Shared settings (bias, buffers, targets, hours) come from this configuration; each family keeps this
+        configuration&apos;s branch settings where it has them, otherwise workbook defaults. In-sample over the loaded history only.
+      </p>
+      <div className="m2-table-wrap">
+        <table className="m2-table m2-table-compact">
+          <thead><tr><th>Family</th><th>Signal days</th><th>Blocked days</th><th>First blocking rules (count)</th></tr></thead>
+          <tbody>
+            {(Object.keys(t.perFamily) as Array<keyof typeof t.perFamily>).map((fam) => {
+              const pf = t.perFamily[fam]
+              return (
+                <tr key={fam}>
+                  <td>{M2_DIAG_FAMILY_LABEL[fam] ?? fam}</td>
+                  <td>{pf.signalDays}</td>
+                  <td>{pf.blockedDays}</td>
+                  <td>{pf.reasons.length ? pf.reasons.map((r) => `${r.label} ×${r.count} (${M2_DIAG_CAT_LABEL[r.category] ?? r.category})`).join(" · ") : "—"}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
       </div>
-      <small className="m2-help">
-        Pool hours used here (proxies — PDF lists pool names only): PDH/PDL = prior Mon–Fri 00:00–24:00 NY · Prev LO = 02:00–05:00 NY · Prev NY = 07:00–16:00 NY.
-      </small>
-    </fieldset>
+      <p className="m2-note-line">
+        <span className="m2-diag-cat m2-diag-cat-data">Data problem</span> loaded bars are missing/insufficient ·{" "}
+        <span className="m2-diag-cat m2-diag-cat-setup">No setup</span> market never formed it ·{" "}
+        <span className="m2-diag-cat m2-diag-cat-entry">Entry blocked</span> setup formed but entry failed/unfilled ·{" "}
+        <span className="m2-diag-cat m2-diag-cat-signal">Signal</span> trade entered.
+      </p>
+      <div className="m2-table-wrap m2-diag-scroll">
+        <table className="m2-table m2-table-compact">
+          <thead><tr><th>Date (NY)</th><th>Family</th><th>Result</th><th>First blocking rule / signal</th><th>Price</th><th>NY time</th></tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td>{r.dayKey}</td>
+                <td>{r.fam}</td>
+                <td><span className={`m2-diag-cat m2-diag-cat-${r.cat}`}>{M2_DIAG_CAT_LABEL[r.cat] ?? r.cat}</span> {r.result}</td>
+                <td>{r.rule}</td>
+                <td>{r.price}</td>
+                <td>{r.time}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   )
 }
 
@@ -179,18 +261,35 @@ export default function Module2Panel({
   initialFetchedAt,
   initialDataQuality,
   initialError,
-  initialOptions,
   initialDayKey,
+  initialProvider = null,
   defaultExpanded = false,
 }: Module2PanelProps) {
   const [expanded, setExpanded] = useState(defaultExpanded)
-  const [opts, setOpts] = useState<ResolvedModule2Options>(initialOptions)
+  // Reference configuration for chart/context readouts ONLY (workbook defaults).
+  // The Combination Engine enumerates every evaluative setting itself — nothing
+  // here is applied to engine rows, and there are no manual setting controls.
+  const opts = DEFAULT_MODULE2_OPTIONS
   const [bars, setBars] = useState<M2Bar[]>(initialBars)
   const [dataQuality, setDataQuality] = useState<M2DataQuality | null>(initialDataQuality)
   const [fetchedAt, setFetchedAt] = useState<string | null>(initialFetchedAt)
   const [lastFeedAsOf, setLastFeedAsOf] = useState<number | null>(initialAsOf)
   const [feedError, setFeedError] = useState<string | null>(initialError)
   const [refreshing, setRefreshing] = useState(false)
+  const [provider, setProvider] = useState<"ctrader-db" | "twelvedata" | null>(initialProvider)
+  const refreshingRef = useRef(false)
+  const liveCandleState = useOptionalLiveCandleState()
+  const [comboFilter, setComboFilter] = useState<"all" | "BUY" | "SELL" | "no-signal" | "unavailable" | "waiting">("all")
+  const [comboQuery, setComboQuery] = useState("")
+  const [comboSort, setComboSort] = useState<"index" | "status" | "branch">("status")
+  const [comboPage, setComboPage] = useState(0)
+  const [comboRows, setComboRows] = useState<M2CombinationResult[]>([])
+  const [comboScanned, setComboScanned] = useState(0)
+  const [comboMatchedCount, setComboMatchedCount] = useState(0)
+  const [comboScanning, setComboScanning] = useState(false)
+  const [engineCost, setEngineCost] = useState<number>(DEFAULT_MODULE2_OPTIONS.costPerOz)
+  const [engineCostDraft, setEngineCostDraft] = useState<string | null>(null)
+  const scanTokenRef = useRef(0)
 
   const initialClock = initialAsOf ?? (initialBars.length ? initialBars[initialBars.length - 1].time + 300 : nyEpoch("2026-01-05", 12, 0))
   const [nowSec, setNowSec] = useState<number>(initialClock)
@@ -228,21 +327,6 @@ export default function Module2Panel({
     return initialDayKey && initialDayKey.length ? initialDayKey : defaultModule2DayKey(dayChoices, nowSec, opts.exitHour) ?? nowWallDay(nowSec)
   }, [dayKey, initialDayKey, dayChoices, nowSec, opts.exitHour])
 
-  // Keep URL bar in sync locally via history.replaceState (never re-runs SSR or fetches).
-  useEffect(() => {
-    try {
-      const url = new URL(window.location.href)
-      for (const key of Array.from(url.searchParams.keys())) {
-        if (key.startsWith("m2")) url.searchParams.delete(key)
-      }
-      const m2sp = module2OptionsToSearchParams(opts, effectiveDayKey)
-      m2sp.forEach((v, k) => url.searchParams.set(k, v))
-      window.history.replaceState(null, "", url.toString())
-    } catch {
-      // history API not critical
-    }
-  }, [opts, effectiveDayKey])
-
   // Simulated as-of: for historical days before today use end of data for that session so closed trades display fully;
   // for the current NY trading day use real current clock (only bars closed by asOf are used anyway).
   const simAsOf = useMemo(() => {
@@ -257,32 +341,12 @@ export default function Module2Panel({
   )
   const ctx = analysis.context
 
-  const lastClosedAtr5 = useMemo(() => {
-    // Simple Wilder-style estimate from last 14 closed 5m TRs in loaded bars for display only.
-    const closed = bars.filter((b) => b.time + 300 <= simAsOf)
-    if (!closed.length) return null
-    const slice = closed.slice(-14)
-    let sumTr = 0
-    for (let i = 0; i < slice.length; i++) {
-      const b = slice[i]
-      const prevClose = i === 0 ? b.open : slice[i - 1].close
-      sumTr += Math.max(b.high - b.low, Math.abs(b.high - prevClose), Math.abs(b.low - prevClose))
-    }
-    return sumTr / slice.length
-  }, [bars, simAsOf])
-
-  const stBranch = analysis.branches.find((b) => b.branch === "stophunt")
-  const fvgBranch = analysis.branches.find((b) => b.branch === "fvg")
   const trade = analysis.trade
   const fvg = ctx.selectedFvg
 
   const [btCost, setBtCost] = useState<number>(0.3)
   const [bt, setBt] = useState<ReturnType<typeof backtestModule2> | null>(null)
   const [btRunning, setBtRunning] = useState(false)
-
-  const setOpt = <K extends keyof ResolvedModule2Options>(key: K, value: ResolvedModule2Options[K]) => {
-    setOpts((prev) => ({ ...prev, [key]: value }))
-  }
 
   const runBacktest = () => {
     setBtRunning(true)
@@ -297,10 +361,13 @@ export default function Module2Panel({
     }, 20)
   }
 
-  const refreshSpot = async () => {
-    if (refreshing) return
-    setRefreshing(true)
-    setFeedError(null)
+  const refreshSpot = async (silent = false) => {
+    if (refreshingRef.current) return
+    refreshingRef.current = true
+    if (!silent) {
+      setRefreshing(true)
+      setFeedError(null)
+    }
     try {
       const res = await fetch("/api/module2?refresh=1", { cache: "no-store" })
       const body = await res.json()
@@ -311,14 +378,31 @@ export default function Module2Panel({
         setDataQuality(body.dataQuality ?? null)
         setFetchedAt(typeof body.fetchedAt === "string" ? body.fetchedAt : null)
         setLastFeedAsOf(typeof body.asOf === "number" ? body.asOf : null)
-        setBt(null) // stale backtest cleared so user re-runs explicitly on new data
+        setProvider(body.provider === "ctrader-db" || body.provider === "twelvedata" ? body.provider : null)
+        setFeedError(null)
+        if (!silent) setBt(null) // manual refresh clears stale backtest; silent auto-refresh keeps it
       }
     } catch {
       setFeedError("Network error refreshing 5m candles — kept previous candles.")
     } finally {
-      setRefreshing(false)
+      refreshingRef.current = false
+      if (!silent) setRefreshing(false)
     }
   }
+
+  // Auto-refresh closed 5m bars every 60s (server caches 45s, so this is cheap).
+  // The forming candle itself comes from the shared LiveCandleProvider poller;
+  // this only advances the CLOSED-bar set the engine evaluates. Paused while
+  // the tab is hidden; cleaned up on unmount.
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      void refreshSpot(true)
+    }, 60_000)
+    return () => clearInterval(id)
+    // Mount once; refreshSpot reads latest state via refs/setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const chartWindow = useMemo(() => {
     const start = ctx.asianStart
@@ -331,7 +415,7 @@ export default function Module2Panel({
     const zones: ZoneSpec[] = []
     const markers: ChartMarker[] = []
     const verticalLines: ChartVerticalLine[] = [
-      { time: ctx.midnight, color: "#f59e0b", title: "00:00 NY Open", dashed: true, labelPriority: 20 },
+      { time: ctx.midnight, color: "#f59e0b", title: "00:00 NY Midnight (midO)", dashed: true, labelPriority: 20 },
       { time: ctx.judasEnd, color: "#a78bfa", title: `${p2(opts.judasEndHour)}:00 NY Judas end`, dashed: true, labelPriority: 12 },
       { time: ctx.exitTime, color: "#f43f5e", title: `${p2(opts.exitHour)}:00 NY Lunch exit`, dashed: true, labelPriority: 18 },
       { time: ctx.asianStart, color: "#38bdf8", title: `${p2(M2_ASIAN_START_HOUR)}:00 NY Asian start`, dashed: false, labelPriority: 8 },
@@ -350,7 +434,7 @@ export default function Module2Panel({
       lines.push({ price: ctx.asian.low, color: "#38bdf8", title: "ARL", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
     }
     if (ctx.midO != null) {
-      lines.push({ price: ctx.midO, color: "#f59e0b", title: "O (00:00 NY)", lineStyle: LineStyle.Solid, axisLabelVisible: false })
+      lines.push({ price: ctx.midO, color: "#f59e0b", title: "midO (00:00 NY)", lineStyle: LineStyle.Solid, axisLabelVisible: false })
     }
     // Module 2 PDH/PDL are NY weekday 00:00-24:00 levels (not the spot UTC-day PDH) — open the M2 pool explainer.
     if (ctx.pools.pdh != null) lines.push({ price: ctx.pools.pdh, color: "#fb923c", title: "PDH", guideKey: "m2-pools", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
@@ -412,6 +496,239 @@ export default function Module2Panel({
     return { candles: visible, lines, zones, markers, verticalLines }
   }, [bars, ctx, trade, analysis.workingOrder, fvg, opts.judasEndHour, opts.exitHour, simAsOf])
 
+  /* ---- Live connection status (real freshness only — never faked) ---- */
+  const live5m = liveCandleState?.data?.["5m"] ?? null
+  const lastClosedEnd = lastFeedAsOf ?? (bars.length ? bars[bars.length - 1].time + 300 : null)
+  const feedAgeSec = lastClosedEnd != null ? nowSec - lastClosedEnd : null
+  // ONE freshness ladder shared with the Combination Engine (constants from
+  // module2Combinations): LIVE ≤10 min since last completed 5m · DELAYED
+  // ≤30 min (signals still shown but explicitly labelled delayed) ·
+  // OFFLINE beyond 30 min (engine suppresses every signal).
+  const connTier: "green" | "amber" | "red" =
+    bars.length === 0 ? "red"
+    : feedAgeSec == null ? "red"
+    : feedAgeSec <= M2_COMBO_DELAYED_AFTER_MS / 1000 ? "green"
+    : feedAgeSec <= M2_COMBO_STALE_AFTER_MS / 1000 ? "amber"
+    : "red"
+  const dataAgeLabel =
+    feedAgeSec == null ? "—"
+    : feedAgeSec < 3600 ? `${Math.max(0, Math.floor(feedAgeSec / 60))} min`
+    : `${Math.floor(feedAgeSec / 3600)}h ${Math.floor((feedAgeSec % 3600) / 60)}m`
+  const fmtIsoUtc = (iso: string | null | undefined) =>
+    iso ? iso.replace("T", " ").replace(".000Z", "Z") : "—"
+  const providerLabel =
+    provider === "ctrader-db" ? "cTrader database (stored M5 + M1 tail)"
+    : provider === "twelvedata" ? "Twelve Data (emergency fallback — cTrader DB unavailable)"
+    : live5m ? `Live-candle provider: ${live5m.provider}`
+    : "unknown (no provider identity received yet)"
+
+  /* ---- Full Combination Engine: every valid configuration, lazily evaluated ---- */
+  const comboAsOf = Math.floor(simAsOf / 300) * 300
+  const isTodayNy = effectiveDayKey === nyWallParts(nowSec).date
+  const comboSession = useMemo(
+    () =>
+      createModule2CombinationSession(bars, effectiveDayKey, { costPerOz: engineCost }, comboAsOf, {
+        nowMs: isTodayNy ? nowSec * 1000 : undefined,
+      }),
+    // nowSec intentionally excluded: freshness re-checks when bars/day/cost or the 5m evaluation clock changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bars, effectiveDayKey, engineCost, comboAsOf, isTodayNy],
+  )
+  // Debounced search text (config-text scan; 250ms avoids scan storms while typing).
+  const [comboQueryApplied, setComboQueryApplied] = useState("")
+  useEffect(() => {
+    const id = setTimeout(() => setComboQueryApplied(comboQuery.trim().toLowerCase()), 250)
+    return () => clearTimeout(id)
+  }, [comboQuery])
+  const comboBrowseMode = comboFilter === "all" && comboQueryApplied === ""
+  // Browse mode: current page evaluated synchronously (25 rows ≈ tens of ms).
+  const comboBrowseRows = useMemo<M2CombinationResult[]>(
+    () =>
+      comboBrowseMode
+        ? comboSession.getRange(comboPage * COMBO_PAGE_SIZE, comboPage * COMBO_PAGE_SIZE + COMBO_PAGE_SIZE)
+        : [],
+    [comboBrowseMode, comboSession, comboPage],
+  )
+  // Scan mode (status filter and/or search): chunked sequential scan collecting
+  // matches until the current page is filled or the whole space is exhausted.
+  // Evaluated rows are cached in the session, so re-scans after paging/config
+  // changes are decode-only for already-evaluated rows. Cancellable.
+  useEffect(() => {
+    if (comboBrowseMode) return
+    const token = ++scanTokenRef.current
+    setComboScanning(true)
+    const q = comboQueryApplied
+    const need = (comboPage + 1) * COMBO_PAGE_SIZE
+    const collected: number[] = []
+    let i = 0
+    const step = () => {
+      if (scanTokenRef.current !== token) return
+      const t0 = performance.now()
+      while (i < comboSession.totalValid && collected.length < need && performance.now() - t0 < 20) {
+        const idx = i
+        i++
+        if (q) {
+          const def = decodeModule2Combination(idx)
+          if (!def.configSearchText.includes(q)) continue
+        }
+        const r = comboSession.get(idx)
+        const ok =
+          comboFilter === "all"
+            ? true
+            : comboFilter === "BUY"
+              ? r.signal === "BUY"
+              : comboFilter === "SELL"
+                ? r.signal === "SELL"
+                : comboFilter === "waiting"
+                  ? r.status === "waiting"
+                  : comboFilter === "unavailable"
+                    ? r.status === "unavailable"
+                    : r.status === "no-signal"
+        if (ok) collected.push(idx)
+      }
+      setComboScanned(i)
+      setComboMatchedCount(collected.length)
+      setComboRows(
+        collected
+          .slice(comboPage * COMBO_PAGE_SIZE, comboPage * COMBO_PAGE_SIZE + COMBO_PAGE_SIZE)
+          .map((idx) => comboSession.get(idx)),
+      )
+      if (i < comboSession.totalValid && collected.length < need) {
+        setTimeout(step, 0)
+      } else {
+        setComboScanning(false)
+      }
+    }
+    step()
+    return () => {
+      scanTokenRef.current++
+    }
+  }, [comboBrowseMode, comboSession, comboFilter, comboQueryApplied, comboPage])
+  const comboVisibleRows = useMemo(() => {
+    const rows = [...(comboBrowseMode ? comboBrowseRows : comboRows)]
+    const statusRank = (r: M2CombinationResult) =>
+      r.status === "active" ? 0 : r.status === "waiting" ? 1 : r.status === "unavailable" ? 2 : 3
+    if (comboSort === "status") rows.sort((a, b) => statusRank(a) - statusRank(b) || a.index - b.index)
+    else if (comboSort === "branch") rows.sort((a, b) => (a.branch === "stophunt" ? 0 : 1) - (b.branch === "stophunt" ? 0 : 1) || a.index - b.index)
+    else rows.sort((a, b) => a.index - b.index)
+    return rows
+  }, [comboBrowseMode, comboBrowseRows, comboRows, comboSort])
+  // ONE counter snapshot for every surface (tiles, chips, helper text, scan
+  // progress, footer) — read after browse rows so same-render evaluations are
+  // included. Covers EVALUATED rows only, never extrapolated:
+  // buy+sell+waiting+noSignal+unavailable === evaluated, always.
+  const comboStats = comboSession.stats()
+  const comboMatchedTotal = comboBrowseMode ? comboSession.totalValid : comboMatchedCount
+  // Historical trade counts: computed on the session (cached per config) by an
+  // explicit button + chunked async effect, never during render. Only rows
+  // the user actually looks at (the visible page) get computed; counts are
+  // honest ("withheld while computing" — never shown before computed).
+  const [comboTcOn, setComboTcOn] = useState(false)
+  // "Why no signal?" diagnostic: per-configuration, computed on demand and
+  // cached against the currently loaded bars (key = bar count + last bar).
+  const [diagCache, setDiagCache] = useState<Record<number, { key: string; hist: M2HistoryDiagnostic }>>({})
+  const [diagOpenIdx, setDiagOpenIdx] = useState<number | null>(null)
+  const [diagRunningIdx, setDiagRunningIdx] = useState<number | null>(null)
+  const diagBarsKey = `${bars.length}:${bars.length ? bars[bars.length - 1].time : 0}`
+  const diagHistFor = (index: number): M2HistoryDiagnostic | null => {
+    const c = diagCache[index]
+    return c && c.key === diagBarsKey ? c.hist : null
+  }
+  const runComboDiag = (r: M2CombinationResult) => {
+    if (diagOpenIdx === r.index) { setDiagOpenIdx(null); return }
+    setDiagOpenIdx(r.index)
+    if (diagHistFor(r.index)) return
+    setDiagRunningIdx(r.index)
+    const key = diagBarsKey
+    setTimeout(() => {
+      try {
+        const hist = diagnoseModule2History(bars, resolvedOptionsForConfig(r.config, r.costPerOz))
+        setDiagCache((prev) => ({ ...prev, [r.index]: { key, hist } }))
+      } finally {
+        setDiagRunningIdx(null)
+      }
+    }, 20)
+  }
+  const [comboTcTick, setComboTcTick] = useState(0)
+  const comboTcNonceRef = useRef(0)
+  const comboTcMissing = comboVisibleRows.map((r) => r.index).filter((i) => comboSession.tradeCountCached(i) === null)
+  const comboTcPending = comboTcOn && comboTcMissing.length > 0
+  useEffect(() => {
+    if (!comboTcOn) return
+    const token = ++comboTcNonceRef.current
+    const step = () => {
+      if (comboTcNonceRef.current !== token) return
+      const t0 = performance.now()
+      let computed = 0
+      for (const idx of comboTcMissing) {
+        if (performance.now() - t0 >= 20) break
+        comboSession.tradeCount(idx)
+        computed++
+      }
+      setComboTcTick((t) => t + 1)
+      if (computed < comboTcMissing.length) setTimeout(step, 0)
+    }
+    step()
+    return () => {
+      comboTcNonceRef.current++
+    }
+    // comboTcMissing is derived from the visible page; re-run when it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comboTcOn, comboSession, comboVisibleRows, comboTcTick])
+  void comboTcTick
+  const comboPageCount = Math.max(
+    1,
+    Math.ceil((comboBrowseMode ? comboSession.totalValid : Math.max(comboMatchedCount, comboVisibleRows.length)) / COMBO_PAGE_SIZE),
+  )
+  const cancelComboScan = () => {
+    scanTokenRef.current++
+    setComboScanning(false)
+  }
+  // Trade-count toggle resets whenever the session changes (new bars/day/cost).
+  useEffect(() => {
+    setComboTcOn(false)
+  }, [comboSession])
+  const commitEngineCost = () => {
+    if (engineCostDraft !== null) {
+      const v = Number(engineCostDraft)
+      if (Number.isFinite(v)) setEngineCost(Math.max(0, Math.min(10, v)))
+    }
+    setEngineCostDraft(null)
+  }
+  const comboPoolTxt = (ps: M2PoolGroup[] | null) =>
+    ps == null
+      ? "— (n/a)"
+      : ps.length
+        ? ps.map((k) => (k === "pdhl" ? "PDH/PDL" : k === "lo" ? "Prev London H/L" : "Prev NY H/L")).join(", ")
+        : "none (rule off)"
+  const comboConfigRows = (r: M2CombinationResult): Array<[string, string]> => {
+    const c = r.config
+    const targetTxt =
+      c.targetMode === "ch11"
+        ? `Ch11 partials $${c.tp1Usd}/oz then $${c.tp2Usd}/oz`
+        : c.targetMode === "fixed-r"
+          ? `Fixed ${c.targetR}R`
+          : c.targetMode === "liquidity"
+            ? "Nearest liquidity pool ahead"
+            : "5 ADR band"
+    const yn = (v: boolean | null, yes: string, no: string) => (v == null ? "— (n/a)" : v ? yes : no)
+    return [
+      ["Daily bias", `${r.biasLabel} (${c.biasSource}${c.manualBias ? ` ${c.manualBias}` : ""})`],
+      ["Branch", `${r.branchLabel} (${c.branch === "stophunt" ? "Branch 1 · Quiet Asian" : "Branch 2 · Asian swept liquidity"})`],
+      ["Trigger / entry", c.branch === "stophunt" ? (c.stTrigger === "turtle-soup" ? "Turtle Soup (close back inside Asian range)" : "5m MSS") : `${c.fvgTimeframe} FVG · ${c.fvgEntry === "limit-ce" ? "Limit CE" : "MSS"}`],
+      ["Require O-cross (counter-bias cross of Daily Open)", c.fvgEntry === "limit-ce" ? "— (n/a: Limit CE arms on the first counter-bias cross)" : yn(c.requireOpenCross, "Required", "Off")],
+      ["Quiet pools — Asian must NOT take out (Stophunt)", comboPoolTxt(c.quietPools)],
+      ["Sweep pools — Asian must sweep (FVG)", comboPoolTxt(c.fvgPools)],
+      ["Either-side sweep allowed (FVG)", yn(c.fvgAnyPoolSide, "Yes — either side", "No — counter-bias side only")],
+      ["Skip FVGs wick-tapped pre-midnight (FVG)", yn(c.skipPreMidnightFvgTouch, "On (skip)", "Off (keep)")],
+      ["SL anchor", c.branch === "stophunt" ? "Judas extreme (always for Stophunt)" : c.slAnchor === "fvg-edge" ? "FVG far edge" : "Judas extreme"],
+      ["SL buffer", `${c.stopBufferAtr} × ATR(5m)`],
+      ["Targets", targetTxt],
+      ["Judas window", `00:00–${p2(c.judasEndHour)}:00 NY`],
+      ["Flat time", `${p2(c.exitHour)}:00 NY`],
+    ]
+  }
+
   // Borama minus NY offset hours at current clock (8h in EST, 7h in EDT)
   const boramaMinusNy = 3 - nyUtcOffsetHours(nowSec)
 
@@ -438,11 +755,11 @@ export default function Module2Panel({
             <span className="collapse-chevron" aria-hidden="true" />
             {expanded ? "Hide Module 2" : "Show Module 2"}
           </button>
-          <button type="button" className="m2-btn m2-btn-primary" onClick={refreshSpot} disabled={refreshing}>
+          <button type="button" className="m2-btn m2-btn-primary" onClick={() => void refreshSpot(false)} disabled={refreshing}>
             {refreshing ? "Refreshing 5m…" : "Refresh 5m spot"}
           </button>
           <small>
-            {bars.length} closed 5m bars loaded · manual refresh only (no auto-poll)
+            {bars.length} closed 5m bars loaded · auto-refresh every 60s + live forming candle
           </small>
           {fetchedAt ? <small>Fetched: {fetchedAt.replace("T", " ").replace(".000Z", "Z")}</small> : null}
         </div>
@@ -452,7 +769,7 @@ export default function Module2Panel({
       <>
       {feedError ? (
         <div className="m2-alert m2-alert-warn" role="alert">
-          5m feed note: {feedError} {bars.length > 0 ? "Showing the last loaded candles below (may be stale)." : "No 5m bars available — branch cards below show missing-data reasons."}
+          5m feed note: {feedError} {bars.length > 0 ? "Showing the last loaded candles below (may be stale)." : "No 5m bars available — the Combination Engine below shows unavailable rows with reasons."}
         </div>
       ) : null}
       {dataQuality ? (
@@ -461,6 +778,44 @@ export default function Module2Panel({
           {dataQuality.excluded_incomplete_candles ?? 0}, future {dataQuality.excluded_future_candles ?? 0}; non-5m-aligned {dataQuality.unaligned_candle_times ?? 0}, duplicates {dataQuality.duplicate_candle_times ?? 0}; {dataQuality.gap_count ?? 0} session/weekend gaps (gaps are normal at breaks/weekends and never bridge FVGs).
         </div>
       ) : null}
+
+      {/* Connection status — derived from real bar freshness, never faked */}
+      <div className={`m2-conn m2-conn-${connTier}`} role="status" aria-label={`Connection ${connTier}`}>
+        <span className="m2-conn-dot" aria-hidden="true" />
+        <strong>
+          {connTier === "green" ? "LIVE" : connTier === "amber" ? "DELAYED" : "OFFLINE"}
+        </strong>
+        <span>XAU/USD · 5m spot · Provider: {providerLabel}</span>
+        <span>
+          Latest source M1: {fmtIsoUtc(live5m?.sourceM1Time)} UTC
+        </span>
+        <span>
+          Latest completed 5m:{" "}
+          {lastClosedEnd != null
+            ? `${formatClockNy(lastClosedEnd - 300)}–${formatClockNy(lastClosedEnd)} NY · age ${dataAgeLabel}`
+            : "none loaded"}
+        </span>
+        <span>
+          Forming 5m:{" "}
+          {live5m?.candle
+            ? `${money(live5m.candle.close)} @ ${fmtIsoUtc(live5m.candle.time)} UTC (${live5m.provider})`
+            : "none right now"}
+        </span>
+        <span>Last successful fetch: {fmtIsoUtc(fetchedAt)} UTC</span>
+        <span>Data age: {dataAgeLabel}</span>
+        <span className="m2-conn-note">
+          Feed: cTrader database polling of stored M1/M5 bars (1-minute sync cadence) — the forming 5m candle is
+          built from M1 records, not a tick-by-tick socket feed. Thresholds: LIVE ≤10 min · DELAYED ≤30 min ·
+          OFFLINE &gt;30 min (signals suppressed).
+        </span>
+        {connTier === "red" ? (
+          <span className="m2-conn-note">Market closed or feed down — signals suppressed, nothing shown as live.</span>
+        ) : comboSession.stale ? (
+          <span className="m2-conn-note">Combination engine: STALE FEED — all signals suppressed until fresh bars arrive.</span>
+        ) : comboSession.delayed ? (
+          <span className="m2-conn-note">Combination engine: DELAYED DATA — green/red signals below are computed from delayed bars and labelled as such.</span>
+        ) : null}
+      </div>
 
       {/* Live clocks — NY, UTC, Borama */}
       <div className="m2-clocks" aria-live="off">
@@ -488,49 +843,268 @@ export default function Module2Panel({
         </div>
       </div>
 
-      {/* Controls — folded into a collapsible block so today's levels & trade come first */}
-      <details className="m2-fold m2-controls-fold">
-        <summary>
-          Model settings &amp; filters · {effectiveDayKey} · Bias: {opts.biasSource} · {opts.models === "both" ? "Both branches" : opts.models === "stophunt" ? "Stophunt only" : "FVG only"}
-        </summary>
-      <div className="m2-controls">
-        <div className="m2-control">
-          <label htmlFor="m2-day-select">Trading day (Mon–Fri NY date)</label>
-          <select id="m2-day-select" value={effectiveDayKey} onChange={(e) => setDayKey(e.target.value)}>
-            {dayChoices.map((d) => (
-              <option key={d.dayKey} value={d.dayKey}>{d.label}</option>
-            ))}
-            {!dayChoices.some((d) => d.dayKey === effectiveDayKey) ? <option value={effectiveDayKey}>{effectiveDayKey}</option> : null}
-          </select>
-        </div>
-        <div className="m2-control">
-          <div className="m2-label-with-tip"><label htmlFor="m2-bias-select">Daily Bias source (PDF gives no formula)</label><LabelInfoTriggerButton labelKey="m2-daily-bias" label="Explain bias" className="m2-tap-link-btn" /></div>
-          <select id="m2-bias-select" value={opts.biasSource} onChange={(e) => setOpt("biasSource", e.target.value as M2BiasSource)}>
-            <option value="prev-daily">D — prior Mon–Fri NY C vs O (default proxy)</option>
-            <option value="prev-4h">4H — last closed NY-aligned 4H C vs prior 4H C (proxy)</option>
-            <option value="d4h-agree">Agree — D and 4H both agree, else no trade</option>
-            <option value="manual">Manual — pick Bullish / Bearish</option>
-          </select>
-        </div>
-        {opts.biasSource === "manual" ? (
+      {/* Full Combination Engine — every valid configuration of every evaluative
+          setting, lazily evaluated. No shared base configuration, no manual
+          branch controls: each card shows its complete configuration. */}
+      <div className="m2-card m2-combo-card" id="m2-combinations">
+        <div className="m2-card-head-row">
+          <div>
+            <h3>Combination Signal Engine · {effectiveDayKey} · {comboSession.totalValid.toLocaleString("en-US")} valid combinations</h3>
+            <p className="m2-dim">
+              <strong>{totalModule2Combinations().toLocaleString("en-US")} curated combinations</strong> — behavior-distinct
+              settings only (chosen by trading logic, never backtest ranking): 3 bias variants × SL buffers{" "}
+              {"{0, 0.5}×ATR"} × targets (Ch11 $25/$45, liquidity, fixed 2R) × hour windows (05→12, 05→16, 10→12,
+              10→16) × Stophunt (MSS/Turtle Soup × open-cross × quiet pools) + FVG-MSS (5m/15m/30m × SL anchor ×
+              open-cross) + FVG-Limit CE (5m/15m/30m × SL anchor). Dependency-aware: FVG Limit CE never reads the
+              open-cross rule so that dimension is not duplicated there, Stophunt always anchors SL at the Judas
+              extreme, and FVG sweeps use PDH/PDL counter-bias side only. <strong>There is no shared base
+              configuration</strong> — every card lists its complete settings. Cost ($/oz) changes only net-R
+              labelling, so it remains one global assumption (below), never a dimension. Rows evaluate lazily from the
+              verified closed-bar feed as you page, filter or scan; tile counts cover evaluated rows only and are
+              never extrapolated. Green/red only for a genuinely open trade; amber = waiting or unavailable; grey =
+              no signal. Each card also shows its <strong>historical trade count</strong> over the loaded 5m history
+              (withheld while computing; flagged when under 30 trades). <strong>No out-of-sample test exists
+              for these configurations</strong> — historical trade counts are in-sample over the loaded history
+              only, never evidence of future performance.
+            </p>
+          </div>
           <div className="m2-control">
-            <label>Manual Daily Bias</label>
-            <div className="m2-seg">
-              <button type="button" className={opts.manualBias === "bullish" ? "active" : ""} onClick={() => setOpt("manualBias", "bullish")}>Bullish</button>
-              <button type="button" className={opts.manualBias === "bearish" ? "active" : ""} onClick={() => setOpt("manualBias", "bearish")}>Bearish</button>
-            </div>
+            <label htmlFor="m2-day-select">Trading day (Mon–Fri NY date)</label>
+            <select
+              id="m2-day-select"
+              value={effectiveDayKey}
+              onChange={(e) => {
+                setDayKey(e.target.value)
+                setComboPage(0)
+              }}
+            >
+              {dayChoices.map((d) => (
+                <option key={d.dayKey} value={d.dayKey}>{d.label}</option>
+              ))}
+              {!dayChoices.some((d) => d.dayKey === effectiveDayKey) ? <option value={effectiveDayKey}>{effectiveDayKey}</option> : null}
+            </select>
+          </div>
+        </div>
+
+        <div className="m2-combo-tiles" aria-label="Combination signal summary">
+          <div className="m2-tile m2-tile-total">
+            <strong>{fmtTileN(comboSession.totalValid)}</strong>
+            <span>VALID COMBINATIONS</span>
+            <small className="m2-tile-full">{fmtN(comboSession.totalValid)}</small>
+            <small className="m2-tile-full">Stophunt {countStophuntCombinations().toLocaleString("en-US")} · FVG-MSS{" "}
+              {countFvgMssCombinations().toLocaleString("en-US")} · Limit CE{" "}
+              {countFvgLimitCeCombinations().toLocaleString("en-US")}</small>
+          </div>
+          <div className="m2-tile m2-tile-evaluated">
+            <strong>{fmtTileN(comboStats.evaluated)}</strong>
+            <span>EVALUATED (THIS SESSION)</span>
+            {comboStats.evaluated >= 1_000_000 ? <small className="m2-tile-full">{fmtN(comboStats.evaluated)}</small> : null}
+          </div>
+          <div className="m2-tile m2-tile-buy">
+            <strong>{fmtN(comboStats.buy)}</strong>
+            <span>BUY{comboSession.delayed && !comboSession.stale ? " · delayed data" : ""}</span>
+          </div>
+          <div className="m2-tile m2-tile-sell">
+            <strong>{fmtN(comboStats.sell)}</strong>
+            <span>SELL{comboSession.delayed && !comboSession.stale ? " · delayed data" : ""}</span>
+          </div>
+          <div className="m2-tile m2-tile-wait">
+            <strong>{fmtN(comboStats.waiting)}</strong>
+            <span>WAITING</span>
+          </div>
+          <div className="m2-tile m2-tile-none">
+            <strong>{fmtN(comboStats.noSignal)}</strong>
+            <span>NO SIGNAL</span>
+          </div>
+          <div className="m2-tile m2-tile-unavail">
+            <strong>{fmtN(comboStats.unavailable)}</strong>
+            <span>UNAVAILABLE</span>
+          </div>
+        </div>
+        <p className="m2-dim m2-combo-counts-note">
+          BUY / SELL / WAITING / NO SIGNAL / UNAVAILABLE counts cover the {fmtN(comboStats.evaluated)} evaluated
+          rows only — use a filter below to scan the full space (chunked, with progress and cancel) for matches.
+        </p>
+
+        <div className="m2-combo-controls">
+          <div className="m2-seg" role="group" aria-label="Filter combinations">
+            <button type="button" className={comboFilter === "all" ? "active" : ""} onClick={() => { setComboFilter("all"); setComboPage(0) }}>All</button>
+            <button type="button" className={comboFilter === "BUY" ? "active" : ""} onClick={() => { setComboFilter("BUY"); setComboPage(0) }}>BUY ({fmtN(comboStats.buy)})</button>
+            <button type="button" className={comboFilter === "SELL" ? "active" : ""} onClick={() => { setComboFilter("SELL"); setComboPage(0) }}>SELL ({fmtN(comboStats.sell)})</button>
+            <button type="button" className={comboFilter === "waiting" ? "active" : ""} onClick={() => { setComboFilter("waiting"); setComboPage(0) }}>Waiting ({fmtN(comboStats.waiting)})</button>
+            <button type="button" className={comboFilter === "no-signal" ? "active" : ""} onClick={() => { setComboFilter("no-signal"); setComboPage(0) }}>No-signal ({fmtN(comboStats.noSignal)})</button>
+            <button type="button" className={comboFilter === "unavailable" ? "active" : ""} onClick={() => { setComboFilter("unavailable"); setComboPage(0) }}>Unavailable ({fmtN(comboStats.unavailable)})</button>
+          </div>
+          <input
+            type="search"
+            className="m2-combo-search"
+            placeholder="Search complete configuration (e.g. turtle soup, 30m limit, fixed 2r, judas-10)…"
+            value={comboQuery}
+            onChange={(e) => { setComboQuery(e.target.value); setComboPage(0) }}
+            aria-label="Search combinations by complete configuration"
+          />
+          <select
+            className="m2-combo-sort"
+            value={comboSort}
+            onChange={(e) => setComboSort(e.target.value as "index" | "status" | "branch")}
+            aria-label="Sort this page of combinations"
+          >
+            <option value="status">Sort page: status first</option>
+            <option value="index">Sort page: engine order</option>
+            <option value="branch">Sort page: branch</option>
+          </select>
+          <label className="m2-control-inline m2-combo-cost">
+            <span>Cost $/oz (all rows, labelling only)</span>
+            <input
+              type="number"
+              min={0}
+              max={10}
+              step={0.05}
+              value={engineCostDraft ?? String(engineCost)}
+              onChange={(e) => setEngineCostDraft(e.target.value)}
+              onBlur={commitEngineCost}
+              onKeyDown={(e) => { if (e.key === "Enter") commitEngineCost() }}
+              aria-label="Global cost assumption in dollars per ounce"
+            />
+          </label>
+        </div>
+
+        {comboScanning ? (
+          <p className="m2-scan-line" role="status">
+            Scanning combinations… scanned {comboScanned.toLocaleString("en-US")} of {comboSession.totalValid.toLocaleString("en-US")} ·
+            matches so far {fmtN(comboMatchedCount)} · evaluated {fmtN(comboStats.evaluated)}{" "}
+            <button type="button" className="m2-btn" onClick={cancelComboScan}>Cancel scan</button>
+          </p>
+        ) : null}
+
+        <div className="m2-combo-tc-controls">
+          <button
+            type="button"
+            className={comboTcOn ? "m2-btn active" : "m2-btn"}
+            onClick={() => setComboTcOn((v) => !v)}
+            aria-pressed={comboTcOn}
+          >
+            {comboTcOn ? "Hide historical trade counts" : "Show historical trade counts"}
+          </button>
+          {comboTcPending ? (
+            <span>
+              Computing historical trade counts… {comboTcMissing.length} remaining · withheld until computed
+            </span>
+          ) : null}
+          {comboTcOn && !comboTcPending && comboVisibleRows.length > 0 ? (
+            <span>Counts cover the loaded history; rows under 30 trades are flagged (thin sample). In-sample only — no out-of-sample test.</span>
+          ) : null}
+        </div>
+
+        {comboSession.stale ? (
+          <div className="m2-alert m2-alert-warn" role="alert">
+            Offline / stale feed — the last completed 5m candle ended {dataAgeLabel} ago (&gt;30 min), so every
+            combination is shown as unavailable instead of pretending to be live. Fresh bars will
+            auto-recover this automatically.
+          </div>
+        ) : comboSession.delayed ? (
+          <div className="m2-alert m2-alert-warn" role="alert">
+            Delayed market data — the latest completed 5m candle ended {dataAgeLabel} ago. Any green/red
+            signals below are computed from <strong>delayed</strong> bars and are labelled as delayed; they
+            refresh automatically as new bars arrive.
           </div>
         ) : null}
-        <div className="m2-control">
-          <label htmlFor="m2-models-select">Branches enabled</label>
-          <select id="m2-models-select" value={opts.models} onChange={(e) => setOpt("models", e.target.value as ResolvedModule2Options["models"])}>
-            <option value="both">Both (Day&apos;s trade = earliest entry, max 1/day)</option>
-            <option value="stophunt">Stophunt only</option>
-            <option value="fvg">FVG only</option>
-          </select>
+
+        <div className="m2-combo-list" aria-label="Combination results">
+          {comboVisibleRows.map((r) => {
+            const badge =
+              r.status === "active" ? r.signal
+              : r.status === "waiting" ? (r.pendingDirection ? `WAITING ${r.pendingDirection === "bullish" ? "BUY" : "SELL"}` : "WAITING")
+              : r.status === "unavailable" ? "UNAVAILABLE"
+              : "NO SIGNAL"
+            return (
+              <details key={r.id} className={`m2-combo-row m2-light-${r.light}`}>
+                <summary className="m2-combo-row-head">
+                  <span className="m2-light-dot" aria-hidden="true" />
+                  <span className={`m2-sig-badge m2-sig-${r.light}`}>{badge}</span>
+                  <span className="m2-combo-settings">{r.configLabel}</span>
+                  <span className="m2-combo-status">{r.statusLabel}</span>
+                  <span className="m2-combo-eval">#{r.index.toLocaleString("en-US")} · {formatDateTimeNy(r.evaluatedAt)} NY</span>
+                  {comboTcOn ? (() => {
+                    const tc = comboSession.tradeCountCached(r.index)
+                    return (
+                      <span className={tc !== null && tc < 30 ? "m2-combo-tc m2-combo-tc-thin" : "m2-combo-tc"}>
+                        {tc === null ? "Trades — computing…" : `Trades ${tc}${tc < 30 ? " · <30 thin sample" : ""}`}
+                      </span>
+                    )
+                  })() : null}
+                </summary>
+                <div className="m2-combo-detail">
+                  <div className="m2-combo-config-grid">
+                    {comboConfigRows(r).map(([k, v]) => (
+                      <span key={k}><small>{k}</small><strong>{v}</strong></span>
+                    ))}
+                  </div>
+                  <p>{r.reason}</p>
+                  <div className="m2-combo-meta">
+                    <span>Signal active since: {r.signalSince != null ? `${formatDateTimeNy(r.signalSince)} NY` : "—"}</span>
+                    <span>Signal inactive at: {r.signalUntil != null ? `${formatDateTimeNy(r.signalUntil)} NY` : "—"}</span>
+                    {r.trade ? (
+                      <>
+                        <span>Trade: {r.trade.direction} · entry {money(r.trade.entryPrice)} · SL {money(r.trade.stopPrice)} · risk ${money(r.trade.riskUsd)}/oz · target plan: {r.trade.targetLabel} · {r.trade.status}</span>
+                        {r.trade.status === "closed" ? (
+                          <span>Exit {r.trade.exitPrice != null ? money(r.trade.exitPrice) : "—"} ({r.trade.exitReason ?? "—"}) · net {tradeNetR(r.trade).toFixed(2)}R</span>
+                        ) : (
+                          <span>Mark {r.trade.markPrice != null ? money(r.trade.markPrice) : "—"} · {Math.round(r.trade.remainingFraction * 100)}% remaining · net {tradeNetR(r.trade).toFixed(2)}R</span>
+                        )}
+                      </>
+                    ) : null}
+                    {r.workingOrder ? (
+                      <span>Resting limit {money(r.workingOrder.limitPrice)} · planned SL {money(r.workingOrder.stopPrice)} · {r.workingOrder.direction} · cancels {formatDateTimeNy(r.workingOrder.cancelTime)} NY</span>
+                    ) : null}
+                    <span>Cost assumption (global, labelling only): ${money(r.costPerOz)}/oz · Last evaluation: {formatDateTimeNy(r.evaluatedAt)} NY{comboSession.delayed && !comboSession.stale ? " (delayed data)" : ""}</span>
+                    {comboTcOn ? (() => {
+                      const tc = comboSession.tradeCountCached(r.index)
+                      return (
+                        <span>Historical trades (loaded 5m history): {tc === null ? "computing…" : `${tc}${tc < 30 ? " — under 30 trades; treat ranking with caution" : ""}`}</span>
+                      )
+                    })() : null}
+                  </div>
+                  <div className="m2-diag">
+                    <button type="button" className="m2-btn" onClick={() => runComboDiag(r)} disabled={diagRunningIdx === r.index}>
+                      {diagRunningIdx === r.index ? "Diagnosing…" : diagOpenIdx === r.index ? "Hide why-no-signal diagnostic" : "Why no signal? (day-by-day)"}
+                    </button>
+                    {diagOpenIdx === r.index ? (
+                      diagRunningIdx === r.index && !diagHistFor(r.index) ? (
+                        <p className="m2-note-line">Running the first-blocking-rule diagnostic over the loaded history…</p>
+                      ) : diagHistFor(r.index) ? (
+                        <ComboDiag hist={diagHistFor(r.index)!} />
+                      ) : null
+                    ) : null}
+                  </div>
+                </div>
+              </details>
+            )
+          })}
+          {comboVisibleRows.length === 0 && !comboScanning ? (
+            <p className="m2-note-line">
+              No combinations match the current filter/search yet. The full space of {comboSession.totalValid.toLocaleString("en-US")} valid
+              combinations still exists — clear the filter or search to browse it.
+            </p>
+          ) : null}
         </div>
+
+        <div className="m2-combo-pager">
+          <button type="button" className="m2-btn" disabled={comboPage <= 0 || comboScanning} onClick={() => setComboPage((p) => Math.max(0, p - 1))}>← Prev page</button>
+          <span>
+            Page {Math.min(comboPage + 1, comboPageCount).toLocaleString("en-US")} of {comboPageCount.toLocaleString("en-US")} · showing {fmtN(comboVisibleRows.length)} rows ·{" "}
+            {comboBrowseMode
+              ? `${comboSession.totalValid.toLocaleString("en-US")} valid combinations`
+              : `${comboMatchedTotal.toLocaleString("en-US")} matches found${comboScanned >= comboSession.totalValid ? " (entire space scanned)" : " so far — scan in progress"}`}
+          </span>
+          <button type="button" className="m2-btn" disabled={comboScanning || comboPage + 1 >= comboPageCount} onClick={() => setComboPage((p) => p + 1)}>Next page →</button>
+        </div>
+        <p className="m2-dim m2-combo-foot">
+          Evaluated {fmtN(comboStats.evaluated)} of {fmtN(comboSession.totalValid)} valid combinations in this
+          session — rows evaluate lazily as you page, filter or scan; no combination is ever omitted. Evaluation re-runs automatically when
+          fresh closed bars arrive; identical inputs always produce identical results, so signals cannot duplicate.
+        </p>
       </div>
-      </details>
 
       {/* Clock map + bias + pools */}
       <div className="m2-overview-grid">
@@ -574,7 +1148,7 @@ export default function Module2Panel({
             <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="ARL" context={`Asian low (19:00–00:00 NY): ${money(ctx.asian.low)}`} className="label-tip-plain" /></span><strong>{money(ctx.asian.low)}</strong></div>
             <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="AR width" context={`AR width = ${ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"} (${ctx.asian.count}/60 Asian bars)`} className="label-tip-plain" /></span><strong>{ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"}</strong></div>
             <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="Asian 5m bars" context={`Closed Asian 5m bars counted: ${ctx.asian.count} (needs ≥60)`} className="label-tip-plain" /></span><strong className={ctx.asian.count < M2_MIN_ASIAN_BARS ? "m2-bad" : "m2-ok"}>{ctx.asian.count}/60</strong></div>
-            <div><span><LabelInfoTriggerButton labelKey="m2-mido" label="midO (00:00)" context={`00:00 NY open (midO): ${money(ctx.midO)}`} className="label-tip-plain" /></span><strong>{money(ctx.midO)}</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-mido" label="midO (00:00)" context={`00:00 NY midnight open (midO) — strategy day start, not the 08:00/09:30 ET market open: ${money(ctx.midO)}`} className="label-tip-plain" /></span><strong>{money(ctx.midO)}</strong></div>
           </div>
           <div className="m2-tap-links-row">
             <LabelInfoTriggerButton labelKey="m2-windows" label="Explain session windows" className="m2-tap-link-btn" />
@@ -597,6 +1171,7 @@ export default function Module2Panel({
             <p>{ctx.bias.detail}</p>
           </div>
           <div className="m2-subtext">
+            <div><strong>Prior trading day used (bias &amp; pools):</strong> {ctx.prevDay}</div>
             <div><strong>D check:</strong> {ctx.bias.dailyText}</div>
             <div><strong>4H check:</strong> {ctx.bias.fourHourText}</div>
           </div>
@@ -632,329 +1207,12 @@ export default function Module2Panel({
         </div>
       </div>
 
-      {/* Two branch cards */}
-      <div className="m2-branches">
-        <div className={`m2-card m2-branch-card ${ctx.stophunt.eligible ? "is-eligible" : ""}`}>
-          <div className="m2-branch-head">
-            <div>
-              <LabelInfoTriggerButton labelKey="m2-stophunt" label="Branch 1 · Quiet Asian" context="Stophunt / Turtle Soup branch — meant for when Asian stayed quiet (no pool swept in 19:00–00:00 NY)" className="m2-branch-kicker label-tip-plain" />
-              <h3><LabelInfoTriggerButton labelKey="m2-stophunt" label="Stophunt / Turtle Soup" className="label-tip-plain m2-h3-tip" /></h3>
-            </div>
-            <LabelInfoTriggerButton labelKey="m2-stophunt" label={ctx.stophunt.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"} context={ctx.stophunt.summary} className={`m2-status-pill label-tip-chip ${ctx.stophunt.eligible ? "ok" : "neutral"}`} />
-          </div>
-          <p className="m2-branch-summary">{ctx.stophunt.summary}</p>
-          {!ctx.stophunt.eligible ? (
-            <ul className="m2-reasons">
-              {ctx.stophunt.reasons.map((r, i) => <li key={i}>{r}</li>)}
-            </ul>
-          ) : null}
-
-          <details className="m2-fold m2-knobs-fold">
-            <summary>Trigger &amp; pool filters</summary>
-          <div className="m2-mini-controls">
-            <div className="m2-tap-links-row m2-knobs-tip-head">
-              <LabelInfoTriggerButton labelKey="m2-st-trigger" label="5m MSS vs Turtle Soup" context={`Selected trigger: ${opts.stTrigger === "mss" ? "5m MSS close" : "Turtle Soup close back inside AR"}`} className="m2-tap-link-btn" />
-              <LabelInfoTriggerButton labelKey="m2-quiet" label="Quiet Asian rule" context={`Quiet pools currently checked: ${opts.quietPools.length ? opts.quietPools.join(", ") : "NONE (fails)"}`} className="m2-tap-link-btn" />
-              <LabelInfoTriggerButton labelKey="m2-judas" label="Judas window & O cross" context={`Judas window 00:00–${p2(opts.judasEndHour)}:00 NY · O-cross required: ${opts.requireOpenCross ? "yes" : "no"}`} className="m2-tap-link-btn" />
-            </div>
-            <label className="m2-control-inline">
-              <span>Entry trigger (proxy — diagram JPG missing)</span>
-              <select value={opts.stTrigger} onChange={(e) => setOpt("stTrigger", e.target.value as M2StTrigger)}>
-                <option value="mss">5m MSS close (proxy default)</option>
-                <option value="turtle-soup">Turtle Soup close back inside AR (proxy)</option>
-              </select>
-            </label>
-            {opts.stTrigger === "turtle-soup" ? (
-              <p className="m2-mini-note m2-warn-text">
-                Ch 8 labels Turtle Soup &ldquo;For Confident and Expirienced traders&rdquo; [sic]. Here &ldquo;Turtle Soup&rdquo; is our simplified proxy: Judas broke Asian H/L and a closed 5m candle closes back inside the Asian range — exact PDF diagram mechanics were image-only.
-              </p>
-            ) : (
-              <p className="m2-mini-note">Proxy definition: closed 5m bar closes beyond the extreme of the prior 3 contiguous closed 5m bars in bias direction.</p>
-            )}
-            <PoolCheckboxes legend="Asian must stay quiet vs (not take out)" values={opts.quietPools} onChange={(v) => setOpt("quietPools", v)} />
-            <label className="m2-check m2-check-wide" title="Our backtest proxy — not an explicit Stophunt quote in the PDF">
-              <input type="checkbox" checked={opts.requireOpenCross} onChange={(e) => setOpt("requireOpenCross", e.target.checked)} />
-              <span>Require counter-bias cross of Daily Open O during Judas (proxy, default on)</span>
-            </label>
-            <small className="m2-help">
-              Quiet pool defaults to <code>PDH/PDL</code> only — Asian crosses LO 02–05 or NY 07–16 levels ~46–59% of days, making multi-pool quiet too rare. Stophunt always uses Judas extreme ∓ SL buffer for SL.
-            </small>
-          </div>
-          </details>
-          <BranchOutcome branch={stBranch} dayTrade={trade} accent="cyan" simAsOf={simAsOf} />
-        </div>
-
-        <div className={`m2-card m2-branch-card ${ctx.fvg.eligible ? "is-eligible" : ""}`}>
-          <div className="m2-branch-head">
-            <div>
-              <LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Branch 2 · Asian swept liquidity" context="FVG Displacement Model — meant for when Asian already swept liquidity" className="m2-branch-kicker label-tip-plain" />
-              <h3><LabelInfoTriggerButton labelKey="m2-fvg-zone" label="FVG Displacement Model" className="label-tip-plain m2-h3-tip" /></h3>
-            </div>
-            <LabelInfoTriggerButton labelKey="m2-fvg-zone" label={ctx.fvg.eligible ? "ELIGIBLE" : "NOT ELIGIBLE"} context={ctx.fvg.summary} className={`m2-status-pill label-tip-chip ${ctx.fvg.eligible ? "ok" : "neutral"}`} />
-          </div>
-          <p className="m2-branch-summary">{ctx.fvg.summary}</p>
-          {!ctx.fvg.eligible ? (
-            <ul className="m2-reasons">
-              {ctx.fvg.reasons.filter(Boolean).map((r, i) => <li key={i}>{r}</li>)}
-            </ul>
-          ) : null}
-
-          {fvg ? (
-            <div className="m2-fvg-info">
-              <div className="m2-tap-links-row">
-                <LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Selected FVG zone" className="m2-tap-link-btn" />
-                {fvg.preMidnightWickTapped ? <LabelInfoTriggerButton labelKey="m2-premidnight" label="Pre-midnight touch flag" context={`Pre-midnight extreme ${money(fvg.preMidnightExtreme)}${fvg.preMidnightPiercedFar ? " (pierced far edge)" : ""}`} className="m2-tap-link-btn is-warn" /> : null}
-              </div>
-              <div className="m2-kv-strip m2-kv-compact">
-                <div><span><LabelInfoTriggerButton labelKey="m2-fvg-zone" label={`Zone (${fvg.timeframe})`} context={`FVG zone lo–hi: ${money(fvg.lo)} – ${money(fvg.hi)} on ${fvg.timeframe}`} className="label-tip-plain" /></span><strong>{money(fvg.lo)} – {money(fvg.hi)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-ce" label="CE (mid)" context={`CE midpoint: ${money(fvg.mid)}`} className="label-tip-plain" /></span><strong>{money(fvg.mid)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Width" context={`Zone width (hi − lo): $${money(fvg.width)}`} className="label-tip-plain" /></span><strong>${money(fvg.width)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-fvg-zone" label="Confirmed at" context={`3rd candle closed (confirmed time): ${formatClockNy(fvg.confirmTime)} NY`} className="label-tip-plain" /></span><strong>{formatClockNy(fvg.confirmTime)} NY ({fmtUtc(fvg.confirmTime)})</strong></div>
-              </div>
-              {fvg.preMidnightWickTapped ? (
-                <div className="m2-alert m2-alert-warn m2-badge-prewarn">
-                  Pre-midnight FVG touch: price wicked into this FVG before 00:00 NY (extreme {money(fvg.preMidnightExtreme)}
-                  {fvg.preMidnightPiercedFar ? ` — also pierced far edge ${money(fvg.direction === "bullish" ? fvg.lo : fvg.hi)}` : ""}). PDF has no pre-midnight touch rule — shown here as a warning flag, not a silent pass/fail.
-                </div>
-              ) : (
-                <small className="m2-dim">No pre-midnight wick into this FVG since confirmation.</small>
-              )}
-            </div>
-          ) : null}
-
-          <details className="m2-fold m2-knobs-fold">
-            <summary>FVG timeframe, entry mode &amp; pool filters</summary>
-            <div className="m2-tap-links-row">
-              <LabelInfoTriggerButton labelKey="m2-fvg-entry" label="Entry mode: MSS vs Limit CE" context={`Selected FVG entry mode: ${opts.fvgEntry === "mss" ? "Judas touch + 5m MSS" : "Limit at CE (50%)"}`} className="m2-tap-link-btn" />
-              <LabelInfoTriggerButton labelKey="m2-fvg-pools" label="Sweep pool rules" context={`Selected pool groups: ${opts.fvgPools.join(", ") || "none"} · Either side allowed: ${opts.fvgAnyPoolSide ? "yes" : "no (counter-bias only)"}`} className="m2-tap-link-btn" />
-              <LabelInfoTriggerButton labelKey="m2-premidnight" label="Pre-midnight filter" context={`Skip wick-tapped FVGs pre-midnight: ${opts.skipPreMidnightFvgTouch ? "ON (filtered out)" : "OFF (warning flag only)"}`} className="m2-tap-link-btn" />
-            </div>
-          <div className="m2-mini-controls">
-            <div className="m2-row-2">
-              <label className="m2-control-inline">
-                <span>FVG timeframe</span>
-                <div className="m2-seg">
-                  {(["5m", "15m", "30m"] as M2FvgTimeframe[]).map((tf) => (
-                    <button key={tf} type="button" className={opts.fvgTimeframe === tf ? "active" : ""} onClick={() => setOpt("fvgTimeframe", tf)}>{tf}</button>
-                  ))}
-                </div>
-              </label>
-              <label className="m2-control-inline">
-                <span>FVG entry mode</span>
-                <select value={opts.fvgEntry} onChange={(e) => setOpt("fvgEntry", e.target.value as M2FvgEntry)}>
-                  <option value="mss">Judas touch into FVG + 5m MSS (proxy)</option>
-                  <option value="limit-ce">Limit at CE (50%) after open cross (proxy)</option>
-                </select>
-              </label>
-            </div>
-            <p className="m2-mini-note">
-              Verbatim structure: <code>5m/15m/30m FVG</code>. Bullish: <code>b3.low &gt; b1.high</code> &amp; <code>b2.c &gt; b2.o</code> → zone <code>[b1.h, b3.l]</code>, entry retrace down. Bearish: <code>b3.high &lt; b1.low</code> &amp; <code>b2.c &lt; b2.o</code> → zone <code>[b3.h, b1.l]</code>, entry retrace up. Bias side of O required.
-            </p>
-            <PoolCheckboxes legend="Asian must sweep liquidity pool(s)" values={opts.fvgPools} onChange={(v) => setOpt("fvgPools", v)} />
-            <label className="m2-check m2-check-wide" title="PDF lists pool names without saying which side">
-              <input type="checkbox" checked={opts.fvgAnyPoolSide} onChange={(e) => setOpt("fvgAnyPoolSide", e.target.checked)} />
-              <span>Allow EITHER side pool swept in Asia (off = only counter-bias pool, matching our backtest)</span>
-            </label>
-            <small className="m2-help">
-              Default off = counter-bias side: for bullish bias Asian swept lows (<code>ARL &lt; PDL</code> etc.), for bearish Asian swept highs (<code>ARH &gt; PDH</code> etc.). PDF lists <code>(PDH/PDL, Previous Session H/L, NY/LO H/L)</code> without specifying side — making it configurable here.
-            </small>
-            <label className="m2-check m2-check-wide">
-              <input type="checkbox" checked={opts.skipPreMidnightFvgTouch} onChange={(e) => setOpt("skipPreMidnightFvgTouch", e.target.checked)} />
-              <span>Skip FVGs already wick-tapped pre-midnight (our optional filter — PDF silent)</span>
-            </label>
-            {opts.fvgEntry === "limit-ce" ? (
-              <p className="m2-mini-note">
-                Limit CE mechanics (our backtest proxy): order is armed at the close of the first closed 5m bar in 00:00–{p2(opts.judasEndHour)} NY whose wick crosses Daily Open <code>midO</code> counter-bias (<code>low &lt; midO</code> for longs, <code>high &gt; midO</code> for shorts). Limit rests at <code>(lo+hi)/2</code> on later bars only, never fills on its arming bar, and cancels unfilled at {p2(opts.judasEndHour)}:00 NY. SL for FVG-edge mode uses FVG far edge (not moving Judas wick).
-              </p>
-            ) : (
-              <p className="m2-mini-note">
-                FVG MSS mechanics (proxy): Judas in 00:00–{p2(opts.judasEndHour)} NY trades into FVG zone{opts.requireOpenCross ? " and crosses O counter-bias (when toggle on)" : ""}, then closed 5m bar prints bullish/bearish MSS → market entry at next contiguous 5m open.
-              </p>
-            )}
-          </div>
-          </details>
-          <BranchOutcome branch={fvgBranch} dayTrade={trade} accent="pink" simAsOf={simAsOf} />
-        </div>
-      </div>
-
-      {/* SL + Ch 11 targets & position state */}
-      <div className="m2-card m2-risk-card">
-        <div className="m2-card-head-row">
-          <h3>Stop Loss (Ch 11 / proxy), Targets &amp; Partial Model</h3>
-          <span className="m2-tag-neutral">FVG SL clause cut off mid-sentence in PDF</span>
-        </div>
-        <div className="m2-tap-links-row">
-          <LabelInfoTriggerButton labelKey="m2-sl" label="How SL works" context={`FVG SL anchor: ${opts.slAnchor} · Buffer: ${opts.stopBufferAtr}× ATR5`} className="m2-tap-link-btn" />
-          <LabelInfoTriggerButton labelKey="m2-targets" label="Targets & XAU pip scale" context={`Target mode: ${opts.targetMode}`} className="m2-tap-link-btn" />
-          <LabelInfoTriggerButton labelKey="m2-lunch" label="Lunch flat rule" context={`Flat by ${p2(opts.exitHour)}:00 NY (${formatClockBorama(ctx.exitTime)} Borama)`} className="m2-tap-link-btn" />
-          <LabelInfoTriggerButton labelKey="m2-cost" label="Cost assumption" context={`Round-trip cost assumption: $${money(opts.costPerOz)}/oz`} className="m2-tap-link-btn" />
-        </div>
-        <div className="m2-risk-controls">
-          <label className="m2-control-inline">
-            <span>FVG SL anchor (Stophunt always Judas extreme)</span>
-            <select value={opts.slAnchor} onChange={(e) => setOpt("slAnchor", e.target.value as M2SlAnchor)}>
-              <option value="judas-extreme">Judas extreme ∓ buffer (backtest default)</option>
-              <option value="fvg-edge">FVG far edge (f.lo bull / f.hi bear) ∓ buffer</option>
-            </select>
-          </label>
-          <label className="m2-control-inline">
-            <span>SL buffer = multiple × 5m ATR(14)</span>
-            <div className="m2-inline-input">
-              <input
-                type="number"
-                min={0}
-                max={5}
-                step={0.1}
-                value={opts.stopBufferAtr}
-                onChange={(e) => setOpt("stopBufferAtr", Number(e.target.value))}
-              />
-              <small>× ATR5 {lastClosedAtr5 != null ? `(ATR14 ≈ $${money(lastClosedAtr5)})` : "(ATR14 ≈ $3–$5 typical → 0.5× ≈ $1.5–$2.5)"}</small>
-            </div>
-          </label>
-          <label className="m2-control-inline">
-            <span>Target mode</span>
-            <select value={opts.targetMode} onChange={(e) => setOpt("targetMode", e.target.value as M2TargetMode)}>
-              <option value="ch11">Ch 11 ladder — 25% at partial, 75% at main target</option>
-              <option value="liquidity">Ch 11 liquidity pool — nearest pool ahead (100% proxy)</option>
-              <option value="adr5">5 ADR reference — 70% off at midO ± ADR(5) (approximation)</option>
-              <option value="fixed-r">Fixed R multiple (backtest comparison)</option>
-            </select>
-          </label>
-          {opts.targetMode === "fixed-r" ? (
-            <label className="m2-control-inline">
-              <span>Target R multiple</span>
-              <input type="number" min={0.25} max={20} step={0.25} value={opts.targetR} onChange={(e) => setOpt("targetR", Number(e.target.value))} />
-            </label>
-          ) : null}
-        </div>
-
-        {opts.targetMode === "ch11" ? (
-          <div className="m2-ch11-box">
-            <div className="m2-pip-presets">
-              <span className="m2-presets-label">XAU &ldquo;pip&rdquo; is undefined in PDF — pick scale or type $/oz directly:</span>
-              <button
-                type="button"
-                className={`m2-chip ${opts.tp1Usd === 2.5 && opts.tp2Usd === 4.5 ? "active" : ""}`}
-                onClick={() => setOpts((p) => ({ ...p, tp1Usd: 2.5, tp2Usd: 4.5 }))}
-              >
-                1 pip = $0.10 → 25p/45p = +$2.5 / +$4.5 per oz
-              </button>
-              <button
-                type="button"
-                className={`m2-chip ${opts.tp1Usd === 25 && opts.tp2Usd === 45 ? "active" : ""}`}
-                onClick={() => setOpts((p) => ({ ...p, tp1Usd: 25, tp2Usd: 45 }))}
-              >
-                1 pip = $1.00 → 25p/45p = +$25 / +$45 per oz
-              </button>
-              <label className="m2-inline-field">
-                25% at +$
-                <input type="number" min={0.1} step={0.5} value={opts.tp1Usd} onChange={(e) => setOpt("tp1Usd", Math.max(0.1, Number(e.target.value) || 0.1))} />
-                /oz
-              </label>
-              <label className="m2-inline-field">
-                75% at +$
-                <input type="number" min={0.1} step={0.5} value={opts.tp2Usd} onChange={(e) => setOpt("tp2Usd", Math.max(opts.tp1Usd, Number(e.target.value) || opts.tp1Usd))} />
-                /oz
-              </label>
-            </div>
-            <p className="m2-note-line">
-              Ch 11 verbatim targets: &ldquo;20–30 pips close 25% of your position&rdquo; and &ldquo;40–50 pips close your main/final target … most of my position&rdquo; (midpoints 25 &amp; 45 pips used; remaining position modeled as the other 75%). In dollars per oz above: for 1 standard lot (100 oz), a price move of <code>$X/oz</code> = <code>$100X</code> on the position — so <code>+$2.5</code> on 25% of 1 lot = <code>$62.50</code> before costs, and <code>+$25</code> on 25% of 1 lot = <code>$625</code>. Our backtest found <code>$25/$45</code> per oz vs ~$8 SL gives ~21% win rate, whereas <code>$2.5/$4.5</code> partials can show high 70–91% hit rates that still lose after ~$8 stops. Ch 11 liquidity partials list is <code>Asia H/L, PDH, PDL, Weekly H/L</code> (Weekly H/L here = prior Mon–Sun NY week H/L).
-            </p>
-          </div>
-        ) : null}
-        {opts.targetMode === "liquidity" ? (
-          <p className="m2-note-line">
-            Ch 11 lists liquidity partials at <code>Asia H/L, PDH, PDL, Weekly H/L</code> (prior Mon–Sun NY H/L used for Weekly H/L). Simplification here: 100% of the position exits at the nearest selected pool ahead of entry (labeled &ldquo;liquidity target&rdquo;); if no pool is ahead, position exits at SL or lunch. PDF does not specify exact partial sizes per pool.
-          </p>
-        ) : null}
-        {opts.targetMode === "adr5" ? (
-          <p className="m2-note-line">
-            Ch 11 verbatim: &ldquo;Always take 60-80% off at 5 ADR&rdquo; — falling back to the TradingView indicator <code>5 day ADR ICT Intraday Tracker</code> (orange/red band → purple) if earlier targets have not been hit. The indicator&apos;s purple-band formula is <strong>not</strong> in the PDF, so we never claim it verbatim: here ADR(5) = {ctx.adr5 != null ? `$${money(ctx.adr5)}` : "—"} ({ctx.adr5Detail}), and the reference price is <code>midO ± ADR5</code> for 70% off (60–80% midpoint). Rest stays on SL or {p2(opts.exitHour)}:00 NY flat.
-          </p>
-        ) : null}
-        <p className="m2-note-line">
-          Lunch rule verbatim (Ch 11): <em>&ldquo;if your trade target is still not hit by 12 aim to close it&rdquo;</em>. Engine is flat by <code>{p2(opts.exitHour)}:00 NY</code> ({fmtUtc(ctx.exitTime)} = {formatClockBorama(ctx.exitTime)} Borama; 12:00 NY = 17:00 UTC in winter EST, 16:00 UTC in summer EDT = 20:00 / 19:00 Borama), closing remaining fraction at the last closed 5m close before {p2(opts.exitHour)}:00 (default 11:55 bar close at 12:00 NY). Round-trip cost assumption:
-          <label className="m2-inline-field m2-cost-inline">
-            $<input type="number" min={0} max={10} step={0.05} value={opts.costPerOz} onChange={(e) => setOpt("costPerOz", Math.max(0, Math.min(10, Number(e.target.value) || 0)))} />/oz
-          </label>
-          (used for today&apos;s card and default backtest cost when you run the backtest section below).
-        </p>
-
-        {/* Day's trade card */}
-        <div className="m2-day-trade">
-          <div className="m2-tap-links-row">
-            <LabelInfoTriggerButton labelKey="m2-day-trade" label="Day's trade & max 1/day rule" context={`Day ${effectiveDayKey} · branches: ${opts.models}`} className="m2-tap-link-btn" />
-            <LabelInfoTriggerButton labelKey="m2-targets" label="Current exit plan" context={`Exit plan: ${trade ? trade.targetLabel : "Set at entry using Target mode: " + opts.targetMode}`} className="m2-tap-link-btn" />
-          </div>
-          <div className="m2-day-trade-head">
-            <div>
-              <span className="m2-branch-kicker">Selected day {effectiveDayKey} · max 1 entered trade / day</span>
-              <h4>{analysis.statusLabel}</h4>
-            </div>
-            <span className="m2-status-pill ok-or-neutral">{ctx.phase.toUpperCase()}</span>
-          </div>
-          <p className="m2-branch-summary">{analysis.summaryReason}</p>
-
-          {trade ? (
-            <div className="m2-trade-body">
-              <div className="m2-trade-grid">
-                <div><span><LabelInfoTriggerButton labelKey="m2-day-trade" label="Branch / side" context={`Trade branch: ${trade.branchLabel} · direction ${trade.direction}`} className="label-tip-plain" /></span><strong>{trade.branchLabel} · {trade.direction === "bullish" ? "LONG" : "SHORT"}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-entry" label="Entry style" context={trade.entryStyle} className="label-tip-plain" /></span><strong>{trade.entryStyle}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-entry" label="Entry price" context={`Entry price: ${money(trade.entryPrice)}`} className="label-tip-plain" /></span><strong>{money(trade.entryPrice)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="Initial SL" context={`Initial SL: ${money(trade.stopPrice)}`} className="label-tip-plain" /></span><strong>{money(trade.stopPrice)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="Risk ($/oz)" context={`Initial risk per oz: $${money(trade.riskUsd)}`} className="label-tip-plain" /></span><strong>${money(trade.riskUsd)}</strong></div>
-                <div><span>Entry bar (NY)</span><strong>{formatClockNy(trade.entryTime)}–{formatClockNy(trade.entryTime + 300)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-sl" label="5m ATR at signal" context={`5m ATR(14) at signal bar: $${money(trade.atr5)}`} className="label-tip-plain" /></span><strong>${money(trade.atr5)}</strong></div>
-                <div><span><LabelInfoTriggerButton labelKey="m2-judas" label="Judas extreme" context={`Judas extreme price: ${money(trade.judasExtreme)}`} className="label-tip-plain" /></span><strong>{money(trade.judasExtreme)}</strong></div>
-              </div>
-              <p className="m2-plan-line"><strong>Exit plan:</strong> {trade.targetLabel}</p>
-              {trade.legs.length ? (
-                <div className="m2-table-wrap">
-                  <table className="m2-table">
-                    <thead>
-                      <tr><th>5m bar (NY open–close)</th><th>UTC bar open</th><th>Exit price</th><th>Share of pos.</th><th>Label</th></tr>
-                    </thead>
-                    <tbody>
-                      {trade.legs.map((l, i) => (
-                        <tr key={i}>
-                          <td>{formatClockNy(l.time)}–{formatClockNy(l.time + 300)} NY <small className="m2-dim">(Borama {formatClockBorama(l.time)})</small></td>
-                          <td>{fmtUtc(l.time)}</td>
-                          <td>{money(l.price)}</td>
-                          <td>{Math.round(l.fraction * 100)}%</td>
-                          <td>{l.label}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : <p className="m2-note-line">In position — no partials, SL or lunch exit triggered on closed 5m bars yet.</p>}
-              <div className="m2-trade-metrics">
-                <div>
-                  <span><LabelInfoTriggerButton labelKey="m2-net-r" label={trade.status === "open" ? "Mark (last closed 5m)" : "Avg exit price"} context={trade.status === "open" ? "Last closed 5m candle price used to mark open position" : "Weighted average of partial exit prices"} className="label-tip-plain" /></span>
-                  <strong>{money(trade.status === "open" ? trade.markPrice : trade.exitPrice)}</strong>
-                </div>
-                <div>
-                  <span><LabelInfoTriggerButton labelKey="m2-net-r" label="Status / Remaining" context={trade.status === "open" ? `OPEN (${Math.round(trade.remainingFraction * 100)}% left)` : `CLOSED (${trade.exitReason})`} className="label-tip-plain" /></span>
-                  <strong>{trade.status === "open" ? `OPEN (${Math.round(trade.remainingFraction * 100)}% left)` : `CLOSED (${trade.exitReason})`}</strong>
-                </div>
-                <div>
-                  <span><LabelInfoTriggerButton labelKey="m2-net-r" label={trade.status === "open" ? "Open mark net R (incl. booked)" : "Net R (after cost)"} context={`Current Net R: ${tradeNetR(trade).toFixed(2)}R after $${money(trade.costPerOz)}/oz cost`} className="label-tip-plain" /></span>
-                  <strong className={tradeNetR(trade) >= 0 ? "m2-ok" : "m2-bad"}>{tradeNetR(trade).toFixed(2)}R</strong>
-                </div>
-                <div>
-                  <span><LabelInfoTriggerButton labelKey="m2-cost" label="Cost model" context={`Cost subtracted once per round trip: $${money(trade.costPerOz)}/oz`} className="label-tip-plain" /></span>
-                  <strong>−${money(trade.costPerOz)}/oz once</strong>
-                </div>
-              </div>
-              <small className="m2-dim">Column &ldquo;5m bar&rdquo; shows the bar-open to bar-close window in which SL/TP/lunch was touched on closed candles; SL is always tested before targets within each bar (conservative SL-first).</small>
-            </div>
-          ) : analysis.workingOrder ? (
-            <div className="m2-working-box">
-              <p>Resting limit <strong>{money(analysis.workingOrder.limitPrice)}</strong> ({analysis.workingOrder.direction}), planned SL <strong>{money(analysis.workingOrder.stopPrice)}</strong>, active since {formatClockNy(analysis.workingOrder.placedTime)} NY — unfilled order cancels at <strong>{formatClockNy(analysis.workingOrder.cancelTime)} NY</strong> ({fmtUtc(analysis.workingOrder.cancelTime)} / {formatClockBorama(analysis.workingOrder.cancelTime)} Borama).</p>
-            </div>
-          ) : null}
-        </div>
-
+      {/* Session timeline + chart context. The chart overlay (FVG zone, entry/SL
+          markers) renders the REFERENCE configuration (workbook defaults: Judas
+          00-05 NY, flat 12:00 NY, Ch11 $25/$45) — the Combination Engine above
+          is the source of truth and evaluates every variant. */}
+      <div className="m2-card">
+        <div className="m2-eyebrow">Session context · chart overlay = reference defaults (Judas 00–05 NY · flat 12:00 NY · Ch11 $25/$45) — engine rows above evaluate every variant</div>
         {/* Timeline */}
         <div className="m2-timeline" aria-label="Module 2 session timeline">
           {timelineSteps.map((s, idx) => (
@@ -970,7 +1228,8 @@ export default function Module2Panel({
         <div className="m2-chart-wrap">
           {chartWindow.candles.length ? (
             <CandleChart
-              title={`XAU/USD 5m spot — NY trading day ${effectiveDayKey} (closed bars)`}
+              title={`XAU/USD 5m spot — NY trading day ${effectiveDayKey} (closed bars + live forming 5m)`}
+              liveCandleInterval="5m"
               data={chartWindow.candles}
               markers={chartWindow.markers}
               lines={chartWindow.lines}
@@ -987,7 +1246,11 @@ export default function Module2Panel({
             <div className="m2-empty-chart">No closed 5m bars in this trading day window yet.</div>
           )}
           <p className="m2-dim m2-chart-caption">
-            Shaded blue = Asian 19:00–00:00 NY box; shaded zone + CE dashed = selected FVG; orange solid = <code>O</code> at 00:00 NY; vertical lines = Asian start, 00:00 NY midnight open, {p2(opts.judasEndHour)}:00 Judas cutoff, {p2(opts.exitHour)}:00 lunch exit (all IANA New York, DST-correct). Markers are placed on the 5m bar where each event occurred on closed bars.
+            Shaded blue = Asian 19:00–00:00 NY box; orange solid = <code>O</code> at 00:00 NY; vertical lines = Asian start,
+            00:00 NY midnight open, Judas cutoff and lunch exit of the <strong>reference configuration</strong> overlay
+            (workbook defaults below — shaded FVG zone and entry/SL markers also follow that reference). The Combination
+            Engine above evaluates <em>every</em> variant of every setting; this chart is session context only. Markers
+            are placed on the 5m bar where each event occurred on closed bars.
           </p>
         </div>
       </div>
@@ -998,7 +1261,7 @@ export default function Module2Panel({
         <div className="m2-card-head-row">
           <div>
             <h3>Run this exact engine on loaded 5m history</h3>
-            <p className="m2-dim">Runs client-side only when you click the button — never on mount, never on tab visibility changes.</p>
+            <p className="m2-dim">Runs client-side only when you click the button — never on mount, never on tab visibility changes. Uses the workbook-default reference configuration (the live Combination Engine above evaluates every variant).</p>
           </div>
           <div className="m2-bt-controls">
             <div className="m2-seg">
@@ -1161,41 +1424,3 @@ function buildTimeline(
   ]
 }
 
-function BranchOutcome({
-  branch,
-  dayTrade,
-  accent,
-  simAsOf,
-}: {
-  branch: M2BranchResult | undefined
-  dayTrade: ReturnType<typeof analyzeModule2Day>["trade"]
-  accent: "cyan" | "pink"
-  simAsOf: number
-}) {
-  if (!branch || !branch.enabled) return null
-  const bt = branch.trade
-  const isDayTrade = bt != null && dayTrade != null && bt.entryTime === dayTrade.entryTime && bt.branch === dayTrade.branch
-  return (
-    <div className={`m2-branch-outcome ${accent}`}>
-      <div className="m2-outcome-head">
-        <strong>Simulation on closed 5m up to {formatClockNy(simAsOf)} NY</strong>
-        <span className="m2-tag-neutral">{branch.statusLabel}</span>
-      </div>
-      <p>{branch.detail}</p>
-      {bt ? (
-        <div className="m2-branch-mini-trade">
-          <span>
-            {isDayTrade ? "→ Counts as the day's trade" : "→ Branch-only signal (not counted as extra trade when another branch took today's slot; max 1/day)"}
-          </span>
-          <strong>
-            Entry {money(bt.entryPrice)} · SL {money(bt.stopPrice)} ({money(bt.riskUsd)} risk) · {bt.status === "open" ? `Open mark ${money(bt.markPrice)}` : `Closed (${bt.exitReason})`} · {tradeNetR(bt).toFixed(2)}R net
-          </strong>
-        </div>
-      ) : null}
-      {branch.workingOrder ? (
-        <small className="m2-dim">Limit resting at {money(branch.workingOrder.limitPrice)}, SL {money(branch.workingOrder.stopPrice)}, cancels {formatClockNy(branch.workingOrder.cancelTime)} NY.</small>
-      ) : null}
-      <small className="m2-dim">Branch setup eligible: {branch.setupEligible ? "yes" : "no"} (reasons listed above when not eligible). Signal timestamps are 5m bar-open times; evaluated up to the selected closed-bar cutoff.</small>
-    </div>
-  )
-}

@@ -242,7 +242,7 @@ test("Module 2 expanded panel renders tappable labels and keeps tested table-wra
     return { time: t, open: p, high: p + 1.6, low: p - 1.5, close: p + 0.3 }
   })
   const html = renderToStaticMarkup(<Module2Panel initialBars={bars} initialAsOf={bars[bars.length - 1].time + 300} initialFetchedAt={null} initialDataQuality={null} initialError={null} initialOptions={m2Defaults} initialDayKey={null} defaultExpanded />)
-  for (const k of ["m2-timezones", "m2-phase", "m2-ar", "m2-mido", "m2-daily-bias", "m2-pools", "m2-stophunt", "m2-fvg-zone", "m2-sl", "m2-targets", "m2-lunch", "m2-cost", "m2-day-trade"]) {
+  for (const k of ["m2-timezones", "m2-phase", "m2-ar", "m2-mido", "m2-daily-bias", "m2-pools"]) {
     assert.match(html, new RegExp(`data-label-key="${k}"`), `M2 expanded has ${k} trigger`)
   }
   const plain = html.replace(/<[^>]*>/g, "")

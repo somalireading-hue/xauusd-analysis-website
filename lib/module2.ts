@@ -43,6 +43,8 @@ export type M2BiasSource = "prev-daily" | "prev-4h" | "d4h-agree" | "manual"
 export type M2ModelFilter = "both" | "fvg" | "stophunt"
 export type M2FvgTimeframe = "5m" | "15m" | "30m"
 export type M2FvgEntry = "mss" | "limit-ce"
+/** Which sweep arms the FVG branch: Asian must sweep a prior-day pool (current rule), or London must sweep the Asian range. */
+export type M2FvgSweepMode = "asian-pool" | "london-range"
 export type M2StTrigger = "mss" | "turtle-soup"
 export type M2SlAnchor = "judas-extreme" | "fvg-edge"
 export type M2TargetMode = "ch11" | "fixed-r" | "liquidity" | "adr5"
@@ -53,6 +55,7 @@ export interface Module2Options {
   models?: M2ModelFilter
   fvgTimeframe?: M2FvgTimeframe
   fvgEntry?: M2FvgEntry
+  fvgSweepMode?: M2FvgSweepMode
   stTrigger?: M2StTrigger
   judasEndHour?: number
   exitHour?: number
@@ -78,6 +81,7 @@ export interface ResolvedModule2Options {
   models: M2ModelFilter
   fvgTimeframe: M2FvgTimeframe
   fvgEntry: M2FvgEntry
+  fvgSweepMode: M2FvgSweepMode
   stTrigger: M2StTrigger
   judasEndHour: number
   exitHour: number
@@ -101,6 +105,7 @@ export const DEFAULT_MODULE2_OPTIONS: ResolvedModule2Options = {
   models: "both",
   fvgTimeframe: "15m",
   fvgEntry: "mss",
+  fvgSweepMode: "asian-pool",
   stTrigger: "mss",
   judasEndHour: 5,
   exitHour: 12,
@@ -145,6 +150,7 @@ export function resolveModule2Options(input: Partial<Module2Options> = {}): Reso
     models: oneOf(input.models, ["both", "fvg", "stophunt"] as const, d.models),
     fvgTimeframe: oneOf(input.fvgTimeframe, ["5m", "15m", "30m"] as const, d.fvgTimeframe),
     fvgEntry: oneOf(input.fvgEntry, ["mss", "limit-ce"] as const, d.fvgEntry),
+    fvgSweepMode: oneOf(input.fvgSweepMode, ["asian-pool", "london-range"] as const, d.fvgSweepMode),
     stTrigger: oneOf(input.stTrigger, ["mss", "turtle-soup"] as const, d.stTrigger),
     judasEndHour,
     exitHour: safeExitHour,
@@ -251,7 +257,12 @@ export function nyEpoch(dateStr: string, hour: number, minute = 0): number {
   const wallAsUtcMs = Date.UTC(y, m - 1, d, hour, minute, 0)
   const first = wallAsUtcMs - offsetMsAt(wallAsUtcMs)
   const second = wallAsUtcMs - offsetMsAt(first)
-  return Math.round(second / 1000)
+  const result = Math.round(second / 1000)
+  // Nonexistent wall times (02:00-02:59 on US spring-forward days) resolve to
+  // the 01:xx EST instant above; map them forward to the first valid time
+  // (03:xx EDT) so window boundaries (e.g. London Open 02:00) stay airtight.
+  const w = nyWallParts(result)
+  return w.hour === hour && w.minute === minute ? result : result + 3600
 }
 
 export function formatClockNy(epochSec: number | null | undefined): string {
@@ -298,7 +309,7 @@ export function prepareModule2Bars(input: M2Bar[], asOf?: number): M2Bar[] {
   return [...byTime.values()].sort((a, b) => a.time - b.time)
 }
 
-interface WindowStat {
+export interface WindowStat {
   count: number
   high: number
   low: number
@@ -596,24 +607,60 @@ function directionFromDiff(a: number, b: number): M2Direction | null {
   return null
 }
 
-function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedModule2Options, asOf: number): InternalContextBundle {
+export interface Module2EngineBase {
+  allClosed: M2Bar[]
+  prevDay: string
+  asianStart: number
+  midnight: number
+  asian5m: M2Bar[]
+  asianStat: WindowStat | null
+  arH: number | null
+  arL: number | null
+  midO: number | null
+  pd: WindowStat | null
+  pdReady: boolean
+  pdh: number | null
+  pdl: number | null
+  loHigh: number | null
+  loLow: number | null
+  nyHigh: number | null
+  nyLow: number | null
+  weekHigh: number | null
+  weekLow: number | null
+  adr5: number | null
+  adr5Detail: string
+  dailyBias: M2Direction | null
+  dailyText: string
+  fourHourBias: M2Direction | null
+  fourHourText: string
+  poolStatus: M2PoolView[]
+  poolByGroup: Map<M2PoolGroup, M2PoolView>
+}
+
+/**
+ * Bias-independent day statistics (Asian range, prior-day/LO/NY/week pools,
+ * ADR(5), raw daily & 4H bias candidates). Computed once per (bars, day, asOf)
+ * and shared by every combination in the full-space engine; buildContextBundle
+ * composes identical results from this base.
+ */
+export function computeDayBase(prepared: M2Bar[], dayKey: string, asOf: number): Module2EngineBase {
+
   const allClosed = prepared.slice(0, upperBoundTime(prepared, Math.floor(asOf) - M2_INTERVAL_SECONDS))
-  const prevDay = priorWeekdayDate(dayKey)
+  // Prior trading day for daily bias + PDH/PDL + prev London/NY pools: walk
+  // back from the prior weekday to the last NY day carrying at least
+  // M2_MIN_DAILY_BARS closed 5m bars. A holiday/closure prior day (e.g. Fri
+  // 2026-12-25 Christmas, Thu 2026-01-01 New Year) would otherwise blank
+  // every bias/pool as "not ready". Cap: 10 weekday hops; if none qualifies,
+  // keep the last tried date with pdReady=false (existing semantics).
+  // ctx.prevDay / pool meta strings expose the date actually used.
+  let prevDay = priorWeekdayDate(dayKey)
+  let pd = statsBetween(allClosed, nyEpoch(prevDay, 0, 0), nyEpoch(addDaysDate(prevDay, 1), 0, 0))
+  for (let hop = 0; hop < 10 && !(pd && pd.count >= M2_MIN_DAILY_BARS); hop++) {
+    prevDay = priorWeekdayDate(prevDay)
+    pd = statsBetween(allClosed, nyEpoch(prevDay, 0, 0), nyEpoch(addDaysDate(prevDay, 1), 0, 0))
+  }
   const asianStart = nyEpoch(addDaysDate(dayKey, -1), M2_ASIAN_START_HOUR, 0)
   const midnight = nyEpoch(dayKey, 0, 0)
-  const judasEnd = nyEpoch(dayKey, opts.judasEndHour, 0)
-  const exitTime = nyEpoch(dayKey, opts.exitHour, 0)
-  const asianComplete = asOf >= midnight
-
-  const phase: M2Context["phase"] = asOf < asianStart
-    ? "pre-asian"
-    : asOf < midnight
-      ? "asian"
-      : asOf < judasEnd
-        ? "judas"
-        : asOf < exitTime
-          ? "distribution"
-          : "after-lunch"
 
   // Pre-midnight windows only inspect bars opening before midnightEpoch. Every
   // 5m bar with time < midnightEpoch also closed at <= midnightEpoch, so once
@@ -626,9 +673,6 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
   const midIdx = findTimeIndex(allClosed, midnight)
   const midO = midIdx >= 0 ? allClosed[midIdx].open : null
 
-  const prevStart = nyEpoch(prevDay, 0, 0)
-  const prevEnd = nyEpoch(addDaysDate(prevDay, 1), 0, 0)
-  const pd = statsBetween(allClosed, prevStart, prevEnd)
   const pdReady = pd !== null && pd.count >= M2_MIN_DAILY_BARS
   const pdh = pdReady && pd ? pd.high : null
   const pdl = pdReady && pd ? pd.low : null
@@ -691,31 +735,6 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
     ? `Last closed 4H ${formatClockNy(bLast.start)}–${formatClockNy(bLast.end)} NY C ${bLast.close.toFixed(2)} vs prior 4H C ${bPrev.close.toFixed(2)}`
     : "Need two NY-aligned 4H buckets (≥6 closed 5m bars each) before midnight"
 
-  let biasDirection: M2Direction | null = null
-  let biasDetail = ""
-  switch (opts.biasSource) {
-    case "prev-daily":
-      biasDirection = dailyBias
-      biasDetail = dailyBias
-        ? `${dailyText} → ${dailyBias}`
-        : pd && pdReady ? `Prior NY day ${prevDay} doji (O == C ${pd.open.toFixed(2)}) → no bias` : `Prior daily bias not ready: ${dailyText}`
-      break
-    case "prev-4h":
-      biasDirection = fourHourBias
-      biasDetail = fourHourBias ? `${fourHourText} → ${fourHourBias}` : fourHourText
-      break
-    case "d4h-agree":
-      biasDirection = dailyBias && dailyBias === fourHourBias ? dailyBias : null
-      biasDetail = biasDirection
-        ? `Daily (${dailyBias}) and last closed 4H (${fourHourBias}) agree → ${biasDirection}`
-        : `Daily (${dailyBias ?? "n/a"}) and 4H (${fourHourBias ?? "n/a"}) do not both agree → no bias`
-      break
-    case "manual":
-      biasDirection = opts.manualBias
-      biasDetail = `Manual bias selected: ${opts.manualBias} (PDF leaves Daily Bias to your HTF read)`
-      break
-  }
-
   const poolStatus: M2PoolView[] = [
     {
       group: "pdhl",
@@ -750,14 +769,59 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
   ]
   const poolByGroup = new Map(poolStatus.map((p) => [p.group, p]))
 
+  return { allClosed, prevDay, asianStart, midnight, asian5m, asianStat, arH, arL, midO, pd, pdReady, pdh, pdl, loHigh, loLow, nyHigh, nyLow, weekHigh, weekLow, adr5, adr5Detail, dailyBias, dailyText, fourHourBias, fourHourText, poolStatus, poolByGroup }
+}
+
+function resolveBias(
+  base: Module2EngineBase,
+  opts: ResolvedModule2Options,
+): { biasDirection: M2Direction | null; biasDetail: string } {
+  const { dailyBias, dailyText, pd, pdReady, prevDay, fourHourBias, fourHourText } = base
+
+  let biasDirection: M2Direction | null = null
+  let biasDetail = ""
+  switch (opts.biasSource) {
+    case "prev-daily":
+      biasDirection = dailyBias
+      biasDetail = dailyBias
+        ? `${dailyText} → ${dailyBias}`
+        : pd && pdReady ? `Prior NY day ${prevDay} doji (O == C ${pd.open.toFixed(2)}) → no bias` : `Prior daily bias not ready: ${dailyText}`
+      break
+    case "prev-4h":
+      biasDirection = fourHourBias
+      biasDetail = fourHourBias ? `${fourHourText} → ${fourHourBias}` : fourHourText
+      break
+    case "d4h-agree":
+      biasDirection = dailyBias && dailyBias === fourHourBias ? dailyBias : null
+      biasDetail = biasDirection
+        ? `Daily (${dailyBias}) and last closed 4H (${fourHourBias}) agree → ${biasDirection}`
+        : `Daily (${dailyBias ?? "n/a"}) and 4H (${fourHourBias ?? "n/a"}) do not both agree → no bias`
+      break
+    case "manual":
+      biasDirection = opts.manualBias
+      biasDetail = `Manual bias selected: ${opts.manualBias} (PDF leaves Daily Bias to your HTF read)`
+      break
+  }
+
+  return { biasDirection, biasDetail }
+}
+
+function fvgPoolSweep(
+  base: Module2EngineBase,
+  biasDirection: M2Direction | null,
+  pools: M2PoolGroup[],
+  anyPoolSide: boolean,
+): { labels: string[]; missing: string[]; swept: boolean } {
+  const { arH, arL, poolByGroup } = base
+
   const fvgSweptLabels: string[] = []
   let fvgPoolDataMissing: string[] = []
-  for (const g of opts.fvgPools) {
+  for (const g of pools) {
     const pv = poolByGroup.get(g)!
     const hasLevel = pv.high != null && pv.low != null
     if (!hasLevel) fvgPoolDataMissing.push(pv.label)
     if (arH != null && arL != null && pv.high != null && pv.low != null && biasDirection != null) {
-      const sweptHere = opts.fvgAnyPoolSide
+      const sweptHere = anyPoolSide
         ? arH > pv.high || arL < pv.low
         : biasDirection === "bullish"
           ? arL < pv.low
@@ -765,9 +829,37 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
       if (sweptHere) fvgSweptLabels.push(pv.group === "pdhl" ? (biasDirection === "bullish" ? "PDL side" : "PDH") : pv.label)
     }
   }
-  const fvgPoolSwept = opts.fvgPools.length > 0 && fvgPoolDataMissing.length === 0 && fvgSweptLabels.length > 0
+  const fvgPoolSwept = pools.length > 0 && fvgPoolDataMissing.length === 0 && fvgSweptLabels.length > 0
 
-  const fvgSec = fvgSecondsFor(opts.fvgTimeframe)
+  return { labels: fvgSweptLabels, missing: fvgPoolDataMissing, swept: fvgPoolSwept }
+}
+
+interface FvgCandidateSelection {
+  chosenFvg: M2SelectedFvg | null
+  rejectNote: string
+  candidatesCount: number
+}
+
+const fvgCandidateMemo = new WeakMap<object, Map<string, FvgCandidateSelection>>()
+
+/** Asian FVG candidate scan for one (bias direction, timeframe, skip-touch) — memoized per base. */
+function selectFvgCandidate(
+  base: Module2EngineBase,
+  biasDirection: M2Direction | null,
+  tf: M2FvgTimeframe,
+  skipTouch: boolean,
+): FvgCandidateSelection {
+  const memoKey = `${biasDirection ?? "none"}|${tf}|${skipTouch ? 1 : 0}`
+  let perBase = fvgCandidateMemo.get(base)
+  if (!perBase) {
+    perBase = new Map()
+    fvgCandidateMemo.set(base, perBase)
+  }
+  const hit = perBase.get(memoKey)
+  if (hit) return hit
+  const { asian5m, asianStart, midnight, allClosed, midO, asianStat } = base
+
+  const fvgSec = fvgSecondsFor(tf)
   const series = buildFvgSeries(asian5m, fvgSec)
   const candidates: M2SelectedFvg[] = []
   let skippedClosedThrough = 0
@@ -817,10 +909,10 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
         }
       }
       if (closedThrough) { skippedClosedThrough++; continue }
-      if (opts.skipPreMidnightFvgTouch && wickTapped) { skippedWick++; continue }
+      if (skipTouch && wickTapped) { skippedWick++; continue }
       const dist = midO == null ? 0 : midO > hi ? midO - hi : midO < lo ? lo - midO : 0
       candidates.push({
-        timeframe: opts.fvgTimeframe,
+        timeframe: tf,
         direction: biasDirection,
         lo,
         hi,
@@ -848,23 +940,315 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
       if (skippedOffSide) parts.push(`${skippedOffSide} on wrong side of O`)
       if (skippedWick) parts.push(`${skippedWick} already wick-tapped pre-midnight (skipped by setting)`)
       fvgRejectNote = parts.length
-        ? `No qualifying Asian ${opts.fvgTimeframe} FVG (${parts.join(", ")})`
-        : `No bias-aligned Asian ${opts.fvgTimeframe} FVG formed inside 19:00–00:00 NY`
+        ? `No qualifying Asian ${tf} FVG (${parts.join(", ")})`
+        : `No bias-aligned Asian ${tf} FVG formed inside 19:00–00:00 NY`
     }
   }
 
+  const result: FvgCandidateSelection = { chosenFvg, rejectNote: fvgRejectNote, candidatesCount: candidates.length }
+  perBase.set(memoKey, result)
+  return result
+}
+
+
+/** First 5m bar in [start,end) whose wick takes out `level` on the counter-bias side (London sweep). No close-back requirement — mirrors the Asian pool-sweep definition. */
+function findLondonSweepBar(allClosed: M2Bar[], start: number, end: number, level: number, bullish: boolean): M2Bar | null {
+  for (const b of allClosed) {
+    if (b.time < start) continue
+    if (b.time >= end) break
+    if (bullish ? b.low < level : b.high > level) return b
+  }
+  return null
+}
+
+function londonWindowStats(allClosed: M2Bar[], start: number, end: number): { high: number | null; low: number | null; count: number } {
+  let high: number | null = null
+  let low: number | null = null
+  let count = 0
+  for (const b of allClosed) {
+    if (b.time < start) continue
+    if (b.time >= end) break
+    count++
+    high = high == null ? b.high : Math.max(high, b.high)
+    low = low == null ? b.low : Math.min(low, b.low)
+  }
+  return { high, low, count }
+}
+
+const londonFvgMemo = new WeakMap<object, Map<string, FvgCandidateSelection>>()
+
+/**
+ * Post-sweep FVG candidate scan (London mode): same inequalities, Daily-Open
+ * side rule and closest-to-O choice as the Asian scan, but candidates must
+ * fully confirm after the London sweep bar closes and are invalidated by a
+ * close through the far edge any time before the exit cutoff.
+ */
+function selectLondonFvgCandidate(
+  base: Module2EngineBase,
+  biasDirection: M2Direction | null,
+  tf: M2FvgTimeframe,
+  skipTouch: boolean,
+  sweepBar: M2Bar,
+  londonStart: number,
+  exitTime: number,
+): FvgCandidateSelection {
+  const memoKey = `${biasDirection ?? "none"}|${tf}|${skipTouch ? 1 : 0}|${sweepBar.time}`
+  let perBase = londonFvgMemo.get(base)
+  if (!perBase) {
+    perBase = new Map()
+    londonFvgMemo.set(base, perBase)
+  }
+  const hit = perBase.get(memoKey)
+  if (hit) return hit
+  const { allClosed, midO } = base
+  const sweepClose = sweepBar.time + M2_INTERVAL_SECONDS
+  const series = buildFvgSeries(allClosed.filter((b) => b.time >= londonStart && b.time < exitTime), fvgSecondsFor(tf))
+  const candidates: M2SelectedFvg[] = []
+  let skippedClosedThrough = 0
+  let skippedOffSide = 0
+  let skippedWick = 0
+  if (biasDirection) {
+    for (let i = 2; i < series.length; i++) {
+      const b1 = series[i - 2]
+      const b2 = series[i - 1]
+      const b3 = series[i]
+      const fvgSec = fvgSecondsFor(tf)
+      if (b2.time !== b1.time + fvgSec || b3.time !== b2.time + fvgSec) continue
+      if (b1.time < londonStart || b3.time + fvgSec > exitTime) continue
+      if (b3.time + fvgSec <= sweepClose) continue // must confirm after the sweep bar closes (no look-ahead)
+      let lo = 0
+      let hi = 0
+      if (biasDirection === "bullish") {
+        if (!(b3.low > b1.high && b2.close > b2.open)) continue
+        lo = b1.high
+        hi = b3.low
+      } else {
+        if (!(b3.high < b1.low && b2.close < b2.open)) continue
+        lo = b3.high
+        hi = b1.low
+      }
+      if (midO != null) {
+        if (biasDirection === "bullish" && lo > midO) { skippedOffSide++; continue }
+        if (biasDirection === "bearish" && hi < midO) { skippedOffSide++; continue }
+      }
+      const b3Close = b3.time + fvgSec
+      let closedThrough = false
+      let wickTapped = false
+      let piercedFar = false
+      let extreme: number | null = null
+      const startScan = lowerBound(allClosed, b3Close)
+      for (let k = startScan; k < allClosed.length; k++) {
+        const cb = allClosed[k]
+        if (cb.time >= exitTime) break
+        if (biasDirection === "bullish" ? cb.close < lo : cb.close > hi) closedThrough = true
+        if (cb.low <= hi && cb.high >= lo) wickTapped = true
+        if (biasDirection === "bullish") {
+          extreme = extreme == null ? cb.low : Math.min(extreme, cb.low)
+          if (cb.low < lo) piercedFar = true
+        } else {
+          extreme = extreme == null ? cb.high : Math.max(extreme, cb.high)
+          if (cb.high > hi) piercedFar = true
+        }
+      }
+      if (closedThrough) { skippedClosedThrough++; continue }
+      if (skipTouch && wickTapped) { skippedWick++; continue }
+      const dist = midO == null ? 0 : midO > hi ? midO - hi : midO < lo ? lo - midO : 0
+      candidates.push({
+        timeframe: tf,
+        direction: biasDirection,
+        lo,
+        hi,
+        mid: (lo + hi) / 2,
+        width: hi - lo,
+        b1Time: b1.time,
+        confirmTime: b3Close,
+        preMidnightWickTapped: wickTapped,
+        preMidnightPiercedFar: piercedFar,
+        preMidnightExtreme: extreme,
+        distanceToOpen: dist,
+      })
+    }
+  }
+  candidates.sort((a, b) => a.distanceToOpen - b.distanceToOpen || b.confirmTime - a.confirmTime || a.hi - b.hi)
+  const chosenFvg = candidates[0] ?? null
+
+  let fvgRejectNote = ""
+  if (!chosenFvg) {
+    if (!biasDirection) fvgRejectNote = "No daily bias direction yet"
+    else {
+      const parts: string[] = []
+      if (skippedClosedThrough) parts.push(`${skippedClosedThrough} closed-through before entry`)
+      if (skippedOffSide) parts.push(`${skippedOffSide} on wrong side of O`)
+      if (skippedWick) parts.push(`${skippedWick} already wick-tapped (skipped by setting)`)
+      fvgRejectNote = parts.length
+        ? `No qualifying post-sweep London ${tf} FVG (${parts.join(", ")})`
+        : `No bias-aligned ${tf} FVG formed after the London sweep`
+    }
+  }
+
+  const result: FvgCandidateSelection = { chosenFvg, rejectNote: fvgRejectNote, candidatesCount: candidates.length }
+  perBase.set(memoKey, result)
+  return result
+}
+
+export type Module2BundleScope = "full" | "stophunt" | "fvg"
+
+/* ------------------------------------------------------------------ */
+/* "Why no signal?" diagnostic gates (additive tracing only — when no  */
+/* sink is supplied, evaluation is byte-for-byte the original logic).  */
+/* Gates are emitted at the exact decision points that already produce */
+/* the engine's reasons/details, carrying the same local prices/times. */
+/* ------------------------------------------------------------------ */
+
+export type M2DiagCategory = "data" | "setup" | "entry" | "config"
+
+export interface M2DiagGate {
+  code: string
+  label: string
+  category: M2DiagCategory
+  detail: string
+  /** Relevant price level from the deciding evaluation state (e.g. swept level, FVG CE), if any. */
+  price: number | null
+  /** Epoch sec of the relevant candle / window boundary, if any. */
+  time: number | null
+  /** Structured pool-sweep context; populated only on the `fvg-no-pool-sweep` gate. */
+  sweep?: M2DiagSweepInfo
+}
+
+/** Bias/pool/window facts behind an `fvg-no-pool-sweep` block, from evaluation locals. */
+export interface M2DiagSweepInfo {
+  biasDirection: M2Direction | null
+  anyPoolSide: boolean
+  requiredSide: "highs" | "lows" | "either"
+  poolLabel: string
+  poolHigh: number | null
+  poolLow: number | null
+  requiredLevel: number | null
+  /** Asian search window bounds (epoch sec): [windowStart, windowEnd). */
+  windowStart: number
+  windowEnd: number
+  windowHigh: number | null
+  windowLow: number | null
+  /** True if the required level was in fact crossed inside the window (should never happen on this gate). */
+  crossed: boolean
+}
+
+export type M2GateSink = (gate: M2DiagGate, branch: "stophunt" | "fvg") => void
+
+/** Why the bias is null: input data incomplete (data) vs market gave no direction (setup). */
+function biasBlockKind(base: Module2EngineBase, opts: ResolvedModule2Options): "data" | "setup" {
+  const fourHourDataMissing = base.fourHourText.startsWith("Need two")
+  switch (opts.biasSource) {
+    case "prev-daily":
+      // pdReady && no daily bias can only be a doji prior day (close == open).
+      return base.pdReady ? "setup" : "data"
+    case "prev-4h":
+      return fourHourDataMissing ? "data" : "setup"
+    case "d4h-agree":
+      return !base.pdReady || fourHourDataMissing ? "data" : "setup"
+    default:
+      return "setup"
+  }
+}
+
+/** First Asian 5m bar that took out `level` (diagnostic price/time enrichment only). */
+function firstAsianCrossTime(base: Module2EngineBase, level: number, above: boolean): number | null {
+  for (const b of base.asian5m) {
+    if (above ? b.high > level : b.low < level) return b.time
+  }
+  return null
+}
+
+function buildContextBundleFromBase(
+  base: Module2EngineBase,
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+  trace?: M2GateSink,
+): InternalContextBundle {
+  const { allClosed, prevDay, asianStart, midnight, asianStat, arH, arL, midO, pd, pdReady, pdh, pdl, loHigh, loLow, nyHigh, nyLow, weekHigh, weekLow, adr5, adr5Detail, dailyBias, fourHourBias, dailyText, fourHourText, poolStatus, poolByGroup } = base
+  const judasEnd = stamps?.judasEnd ?? nyEpoch(dayKey, opts.judasEndHour, 0)
+  const exitTime = stamps?.exitTime ?? nyEpoch(dayKey, opts.exitHour, 0)
+  const asianComplete = asOf >= midnight
+
+
+  const phase: M2Context["phase"] = asOf < asianStart
+    ? "pre-asian"
+    : asOf < midnight
+      ? "asian"
+      : asOf < judasEnd
+        ? "judas"
+        : asOf < exitTime
+          ? "distribution"
+          : "after-lunch"
+
+  const { biasDirection, biasDetail } = resolveBias(base, opts)
+
+  const wantFvgSelection = scope !== "stophunt"
+  const isLondonFvg = opts.fvgSweepMode === "london-range"
+  const londonStart = nyEpoch(dayKey, 2, 0)
+  const londonEnd = nyEpoch(dayKey, 5, 0)
+  const londonRequiredLevel = biasDirection === "bullish" ? arL : biasDirection === "bearish" ? arH : null
+  const londonSweepBar = isLondonFvg && wantFvgSelection && biasDirection && londonRequiredLevel != null
+    ? findLondonSweepBar(allClosed, londonStart, londonEnd, londonRequiredLevel, biasDirection === "bullish")
+    : null
+  const londonStats = isLondonFvg ? londonWindowStats(allClosed, londonStart, londonEnd) : { high: null, low: null, count: 0 }
+  const fvgSweep = wantFvgSelection && !isLondonFvg
+    ? fvgPoolSweep(base, biasDirection, opts.fvgPools, opts.fvgAnyPoolSide)
+    : { labels: [] as string[], missing: [] as string[], swept: false }
+  const fvgSweptLabels = isLondonFvg && londonSweepBar
+    ? [`London swept ${biasDirection === "bullish" ? "ARL" : "ARH"} (Asian range)`]
+    : fvgSweep.labels
+  const fvgPoolDataMissing = fvgSweep.missing
+  const fvgPoolSwept = isLondonFvg ? londonSweepBar != null : fvgSweep.swept
+  const fvgSel = !wantFvgSelection
+    ? null
+    : isLondonFvg
+      ? londonSweepBar
+        ? selectLondonFvgCandidate(base, biasDirection, opts.fvgTimeframe, opts.skipPreMidnightFvgTouch, londonSweepBar, londonStart, exitTime)
+        : { chosenFvg: null, rejectNote: "London 02:00–05:00 NY did not sweep the Asian range counter-bias side", candidatesCount: 0 }
+      : selectFvgCandidate(base, biasDirection, opts.fvgTimeframe, opts.skipPreMidnightFvgTouch)
+  const chosenFvg = fvgSel?.chosenFvg ?? null
+  const fvgRejectNote = fvgSel?.rejectNote ?? ""
+  const candidatesCount = fvgSel?.candidatesCount ?? 0
+
+
   const stReasons: string[] = []
-  if (!asianComplete) stReasons.push(`Asian 19:00–00:00 NY still forming (${asianStat?.count ?? 0}/60 5m bars closed so far)`)
-  else if (!asianStat || asianStat.count < M2_MIN_ASIAN_BARS) stReasons.push(`Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`)
-  if (!biasDirection) stReasons.push(`Daily bias: ${biasDetail}`)
-  if (asianComplete && midO == null) stReasons.push("00:00 NY 5m bar (O) not closed in dataset yet")
+  if (!asianComplete) {
+    stReasons.push(`Asian 19:00–00:00 NY still forming (${asianStat?.count ?? 0}/60 5m bars closed so far)`)
+    trace?.({ code: "asian-forming", label: "Asian session still forming", category: "data", detail: `${asianStat?.count ?? 0}/60 5m bars closed so far in 19:00–00:00 NY`, price: null, time: asianStart }, "stophunt")
+    trace?.({ code: "asian-forming", label: "Asian session still forming", category: "data", detail: `${asianStat?.count ?? 0}/60 5m bars closed so far in 19:00–00:00 NY`, price: null, time: asianStart }, "fvg")
+  } else if (!asianStat || asianStat.count < M2_MIN_ASIAN_BARS) {
+    stReasons.push(`Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`)
+    trace?.({ code: "asian-bars", label: "Too few Asian bars", category: "data", detail: `Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`, price: null, time: asianStart }, "stophunt")
+    trace?.({ code: "asian-bars", label: "Too few Asian bars", category: "data", detail: `Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`, price: null, time: asianStart }, "fvg")
+  }
+  if (!biasDirection) {
+    stReasons.push(`Daily bias: ${biasDetail}`)
+    const kind = biasBlockKind(base, opts)
+    const gate: M2DiagGate = kind === "data"
+      ? { code: "bias-data", label: "No bias — input data incomplete", category: "data", detail: biasDetail, price: null, time: midnight }
+      : { code: "bias-none", label: "No bias — market gave no direction", category: "setup", detail: biasDetail, price: null, time: midnight }
+    trace?.(gate, "stophunt")
+    trace?.(gate, "fvg")
+  }
+  if (asianComplete && midO == null) {
+    stReasons.push("00:00 NY 5m bar (O) not closed in dataset yet")
+    trace?.({ code: "open-bar-missing", label: "No 00:00 NY open bar", category: "data", detail: "00:00 NY 5m bar (Daily Open O) not closed in dataset yet", price: null, time: midnight }, "stophunt")
+    trace?.({ code: "open-bar-missing", label: "No 00:00 NY open bar", category: "data", detail: "00:00 NY 5m bar (Daily Open O) not closed in dataset yet", price: null, time: midnight }, "fvg")
+  }
   for (const g of opts.quietPools) {
     const pv = poolByGroup.get(g)!
     if (arH == null || arL == null || pv.high == null || pv.low == null) {
       stReasons.push(`${pv.label} unavailable for quiet check (${pv.meta})`)
+      trace?.({ code: "quiet-pool-data", label: "Quiet-check pool level missing", category: "data", detail: `${pv.label} unavailable for quiet check (${pv.meta})`, price: null, time: midnight }, "stophunt")
     } else if (!pv.quietOk) {
       const side = pv.highSweptInAsian ? `above ${pv.high.toFixed(2)} by $${(arH - pv.high).toFixed(2)}` : `below ${pv.low.toFixed(2)} by $${(pv.low - arL).toFixed(2)}`
       stReasons.push(`Asian was not quiet: AR swept ${pv.label} (${side})`)
+      const level = pv.highSweptInAsian ? pv.high : pv.low
+      trace?.({ code: "quiet-swept", label: "Asian not quiet — pool swept pre-midnight", category: "setup", detail: `Asian range took out ${pv.label} (${side}) before midnight`, price: level, time: firstAsianCrossTime(base, level, pv.highSweptInAsian) ?? midnight }, "stophunt")
     }
   }
 
@@ -873,14 +1257,48 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
   else if (!asianStat || asianStat.count < M2_MIN_ASIAN_BARS) fvgReasons.push(`Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`)
   if (!biasDirection) fvgReasons.push(`Daily bias: ${biasDetail}`)
   if (asianComplete && midO == null) fvgReasons.push("00:00 NY 5m bar (O) not closed in dataset yet")
-  if (opts.fvgPools.length === 0) fvgReasons.push("Select at least one FVG liquidity pool group")
-  else if (fvgPoolDataMissing.length > 0) fvgReasons.push(`Selected FVG pool level missing: ${fvgPoolDataMissing.join(", ")}`)
-  else if (!fvgPoolSwept) {
+  if (isLondonFvg) {
+    if (biasDirection && !londonSweepBar) {
+      const bullSideL = biasDirection === "bullish"
+      fvgReasons.push(`London 02:00–05:00 NY did not sweep ${bullSideL ? "Asian low" : "Asian high"} (counter-bias side of the Asian range)`)
+      const fmtLvlL = (v: number | null) => (v != null ? v.toFixed(2) : "—")
+      const crossedL = bullSideL
+        ? londonStats.low != null && londonRequiredLevel != null && londonStats.low < londonRequiredLevel
+        : londonStats.high != null && londonRequiredLevel != null && londonStats.high > londonRequiredLevel
+      trace?.({ code: "london-no-sweep", label: "No London sweep of Asian range", category: "setup",
+        detail: `London 02:00–05:00 NY did not sweep ${bullSideL ? "lows below" : "highs above"} the Asian range${londonRequiredLevel != null ? ` (${londonRequiredLevel.toFixed(2)})` : ""}` +
+          ` · bias ${biasDirection} · Asian high ${fmtLvlL(arH)} / low ${fmtLvlL(arL)} · required ${bullSideL ? `low < ${fmtLvlL(londonRequiredLevel)}` : `high > ${fmtLvlL(londonRequiredLevel)}`} · window ${formatDateTimeNy(londonStart)} → ${formatClockNy(londonEnd)} NY · London high ${fmtLvlL(londonStats.high)} / low ${fmtLvlL(londonStats.low)} · crossed: ${crossedL ? "YES" : "no"}`,
+        price: londonRequiredLevel, time: londonEnd,
+        sweep: { biasDirection, anyPoolSide: false, requiredSide: bullSideL ? "lows" : "highs", poolLabel: "Asian range", poolHigh: arH, poolLow: arL, requiredLevel: londonRequiredLevel, windowStart: londonStart, windowEnd: londonEnd, windowHigh: londonStats.high, windowLow: londonStats.low, crossed: crossedL } }, "fvg")
+    }
+  } else if (opts.fvgPools.length === 0) {
+    fvgReasons.push("Select at least one FVG liquidity pool group")
+    trace?.({ code: "fvg-no-pools", label: "No FVG pool group selected", category: "config", detail: "Select at least one FVG liquidity pool group", price: null, time: midnight }, "fvg")
+  } else if (fvgPoolDataMissing.length > 0) {
+    fvgReasons.push(`Selected FVG pool level missing: ${fvgPoolDataMissing.join(", ")}`)
+    trace?.({ code: "fvg-pool-data", label: "FVG pool level missing", category: "data", detail: `Selected FVG pool level missing: ${fvgPoolDataMissing.join(", ")}`, price: null, time: midnight }, "fvg")
+  } else if (!fvgPoolSwept) {
     fvgReasons.push(opts.fvgAnyPoolSide
       ? "Asian 19:00–00:00 did not take out any selected liquidity pool (FVG branch needs a pool sweep)"
       : `Asian 19:00–00:00 did not sweep counter-bias liquidity (${biasDirection === "bullish" ? "lows below" : "highs above"} of selected pools)`)
+    const pv0 = poolByGroup.get(opts.fvgPools[0])!
+    const bullSide = biasDirection === "bullish"
+    const level = bullSide ? pv0.low : pv0.high
+    const crossedRequired = opts.fvgAnyPoolSide
+      ? (arH != null && pv0.high != null && arH > pv0.high) || (arL != null && pv0.low != null && arL < pv0.low)
+      : bullSide
+        ? arL != null && level != null && arL < level
+        : arH != null && level != null && arH > level
+    const fmtLvl = (v: number | null) => (v != null ? v.toFixed(2) : "—")
+    const sweepDetail = `Asian 19:00–00:00 NY did not sweep ${bullSide ? "lows below" : "highs above"} ${pv0.label}${level != null ? ` (${level.toFixed(2)})` : ""}` +
+      ` · bias ${biasDirection ?? "none"} · ${pv0.label} high ${fmtLvl(pv0.high)} / low ${fmtLvl(pv0.low)} · required ${opts.fvgAnyPoolSide ? "sweep either side" : bullSide ? `low < ${fmtLvl(level)}` : `high > ${fmtLvl(level)}`} · window ${formatDateTimeNy(asianStart)} → ${formatClockNy(midnight)} NY · Asian high ${fmtLvl(arH)} / low ${fmtLvl(arL)} · crossed: ${crossedRequired ? "YES" : "no"}`
+    trace?.({ code: "fvg-no-pool-sweep", label: "No counter-bias pool sweep in Asian", category: "setup", detail: sweepDetail, price: level, time: level != null ? firstAsianCrossTime(base, level, !bullSide) ?? midnight : midnight,
+      sweep: { biasDirection, anyPoolSide: opts.fvgAnyPoolSide, requiredSide: opts.fvgAnyPoolSide ? "either" : bullSide ? "lows" : "highs", poolLabel: pv0.label, poolHigh: pv0.high, poolLow: pv0.low, requiredLevel: level, windowStart: asianStart, windowEnd: midnight, windowHigh: arH, windowLow: arL, crossed: crossedRequired } }, "fvg")
   }
-  if (!chosenFvg) fvgReasons.push(fvgRejectNote || "No FVG candidate")
+  if (!chosenFvg) {
+    fvgReasons.push(fvgRejectNote || "No FVG candidate")
+    trace?.({ code: "fvg-no-candidate", label: "No qualifying Asian FVG", category: "setup", detail: fvgRejectNote || "No FVG candidate", price: null, time: midnight }, "fvg")
+  }
 
   const stOk = stReasons.length === 0
   const fvgOk = fvgReasons.length === 0
@@ -916,7 +1334,7 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
     },
     adr5,
     adr5Detail,
-    fvgCandidates: candidates.length,
+    fvgCandidates: candidatesCount,
     selectedFvg: chosenFvg,
     fvgRejectNote,
     poolStatus,
@@ -932,7 +1350,9 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
       eligible: fvgOk,
       reasons: fvgReasons,
       summary: fvgOk && chosenFvg
-        ? `Asian swept ${fvgSweptLabels.join(" + ")} → ${chosenFvg.timeframe} ${chosenFvg.direction} FVG ${chosenFvg.lo.toFixed(2)}–${chosenFvg.hi.toFixed(2)} (CE ${chosenFvg.mid.toFixed(2)})` +
+        ? (isLondonFvg
+          ? `London swept the Asian range counter-bias side → post-sweep ${chosenFvg.timeframe} ${chosenFvg.direction} FVG ${chosenFvg.lo.toFixed(2)}–${chosenFvg.hi.toFixed(2)} (CE ${chosenFvg.mid.toFixed(2)})`
+          : `Asian swept ${fvgSweptLabels.join(" + ")} → ${chosenFvg.timeframe} ${chosenFvg.direction} FVG ${chosenFvg.lo.toFixed(2)}–${chosenFvg.hi.toFixed(2)} (CE ${chosenFvg.mid.toFixed(2)})`) +
           `${chosenFvg.preMidnightWickTapped ? " · wick tapped pre-midnight" : ""}`
         : fvgReasons[0] ?? "FVG branch conditions not met",
     },
@@ -940,6 +1360,18 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
 
   const simBars = allClosed.filter((b) => b.time >= midnight && b.time < exitTime)
   return { context, allClosed, simBars }
+}
+
+function buildContextBundle(
+  prepared: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+  trace?: M2GateSink,
+): InternalContextBundle {
+  return buildContextBundleFromBase(computeDayBase(prepared, dayKey, asOf), dayKey, opts, asOf, stamps, scope, trace)
 }
 
 /* ------------------------------------------------------------------ */
@@ -1152,6 +1584,7 @@ function simulateStophunt(
   bundle: InternalContextBundle,
   opts: ResolvedModule2Options,
   asOf: number,
+  trace?: M2GateSink,
 ): M2BranchResult {
   const { context: ctx, allClosed, simBars } = bundle
   const label = `Stophunt / Turtle Soup (5m ${opts.stTrigger === "mss" ? "MSS" : "close inside AR"})`
@@ -1201,6 +1634,7 @@ function simulateStophunt(
     const stopApprox = bull ? judasExtreme - buffer : judasExtreme + buffer
 
     if (!next || next.time !== b.time + M2_INTERVAL_SECONDS || next.time + M2_INTERVAL_SECONDS > simCutoff || simBars[i + 1]?.time !== next.time) {
+      trace?.({ code: "sh-entry-bar-missing", label: "Signal confirmed — entry bar missing", category: "entry", detail: `${opts.stTrigger === "mss" ? "MSS" : "Turtle Soup"} confirmed on the ${formatDateTimeNy(b.time)} NY bar but the next 5m entry bar is absent/gapped before the cutoff`, price: stopApprox, time: b.time + M2_INTERVAL_SECONDS }, "stophunt")
       return {
         ...base,
         statusLabel: "SIGNAL — NEXT 5M OPEN",
@@ -1213,6 +1647,7 @@ function simulateStophunt(
     const entryPrice = next.open
     const risk = bull ? entryPrice - stopApprox : stopApprox - entryPrice
     if (!(risk > 0.0001)) {
+      trace?.({ code: "sh-gap-past-stop", label: "Next open gapped past stop anchor", category: "entry", detail: "Next 5m open gapped past stop anchor; no trade taken", price: entryPrice, time: next.time }, "stophunt")
       return { ...base, statusLabel: "SKIPPED", detail: "Next 5m open gapped past stop anchor; no trade taken.", trade: null }
     }
     const trade = managePosition({
@@ -1255,6 +1690,11 @@ function simulateStophunt(
       ? `Judas window (00:00–${formatClockNy(ctx.judasEnd)} NY) ended without sweeping Asian ${bull ? "low ARL " + arL.toFixed(2) : "high ARH " + arH.toFixed(2)}.`
       : `Watching Judas: ${bull ? "low ARL" : "high ARH"} ${bull ? arL.toFixed(2) : arH.toFixed(2)} not swept yet in 00:00–${formatClockNy(ctx.judasEnd)} NY.`
   }
+  if (trace) {
+    if (!sweptAsian) trace({ code: "sh-no-sweep", label: "No Judas sweep of Asian range", category: "setup", detail, price: bull ? arL : arH, time: ctx.judasEnd }, "stophunt")
+    else if (opts.requireOpenCross && !crossedOpen) trace({ code: "sh-no-cross", label: "No counter-bias cross of Daily Open", category: "setup", detail, price: midO, time: ctx.judasEnd }, "stophunt")
+    else trace({ code: "sh-no-trigger", label: opts.stTrigger === "mss" ? "No 5m MSS confirmation" : "No Turtle Soup re-entry close", category: "setup", detail, price: Number.isFinite(judasExtreme) ? judasExtreme : null, time: ctx.judasEnd }, "stophunt")
+  }
   return { ...base, statusLabel: windowOver ? "NO ENTRY (WINDOW OVER)" : "WATCHING JUDAS", detail, trade: null }
 }
 
@@ -1262,9 +1702,10 @@ function simulateFvg(
   bundle: InternalContextBundle,
   opts: ResolvedModule2Options,
   asOf: number,
+  trace?: M2GateSink,
 ): M2BranchResult {
   const { context: ctx, allClosed, simBars } = bundle
-  const label = `FVG ${opts.fvgTimeframe} (${opts.fvgEntry === "mss" ? "5m MSS after touch" : "Limit at CE"})`
+  const label = `FVG ${opts.fvgTimeframe} (${opts.fvgEntry === "mss" ? "5m MSS after touch" : "Limit at CE"})${opts.fvgSweepMode === "london-range" ? " · London sweep" : ""}`
   const enabled = opts.models !== "stophunt"
   const base = { branch: "fvg" as const, label, enabled, setupEligible: ctx.fvg.eligible }
   if (!enabled) return { ...base, statusLabel: "OFF", detail: "Models filter is Stophunt only.", trade: null }
@@ -1279,7 +1720,18 @@ function simulateFvg(
   const fvgMeta = { timeframe: f.timeframe, lo: f.lo, hi: f.hi, mid: f.mid }
   const simCutoff = Math.min(asOf, ctx.exitTime)
   const atrArr = wilderAtrSeries(allClosed, 14)
-  const wickNote = f.preMidnightWickTapped ? " (note: FVG wick was tapped before midnight)" : ""
+  const wickNote = f.preMidnightWickTapped
+    ? opts.fvgSweepMode === "london-range"
+      ? " (note: FVG wick was tapped after confirmation)"
+      : " (note: FVG wick was tapped before midnight)"
+    : ""
+  const isLondonFvg = opts.fvgSweepMode === "london-range"
+  const londonStart = nyEpoch(ctx.dayKey, 2, 0)
+  const londonEnd = nyEpoch(ctx.dayKey, 5, 0)
+  const londonSweepBar = isLondonFvg && ctx.asian.low != null && ctx.asian.high != null
+    ? findLondonSweepBar(allClosed, londonStart, londonEnd, bull ? ctx.asian.low! : ctx.asian.high!, bull)
+    : null
+  const windowEnd = isLondonFvg ? ctx.exitTime : ctx.judasEnd
 
   if (opts.fvgEntry === "mss") {
     let crossedOpen = false
@@ -1289,16 +1741,25 @@ function simulateFvg(
     for (let i = 0; i < simBars.length; i++) {
       const b = simBars[i]
       if (b.time + M2_INTERVAL_SECONDS > simCutoff) break
-      if (b.time >= ctx.judasEnd) break
-
-      if (bull) judasExtreme = Math.min(judasExtreme, b.low)
-      else judasExtreme = Math.max(judasExtreme, b.high)
-      if (bull ? b.low < midO : b.high > midO) crossedOpen = true
-      if (b.low <= f.hi && b.high >= f.lo) fvgTouched = true
+      if (isLondonFvg) {
+        if (b.time >= londonStart) {
+          if (bull) judasExtreme = Math.min(judasExtreme, b.low)
+          else judasExtreme = Math.max(judasExtreme, b.high)
+        }
+        if (!londonSweepBar || b.time < londonSweepBar.time) continue
+        if (bull ? b.low < midO : b.high > midO) crossedOpen = true
+        if (b.time + M2_INTERVAL_SECONDS >= f.confirmTime && b.low <= f.hi && b.high >= f.lo) fvgTouched = true
+      } else {
+        if (b.time >= ctx.judasEnd) break
+        if (bull) judasExtreme = Math.min(judasExtreme, b.low)
+        else judasExtreme = Math.max(judasExtreme, b.high)
+        if (bull ? b.low < midO : b.high > midO) crossedOpen = true
+        if (b.low <= f.hi && b.high >= f.lo) fvgTouched = true
+      }
 
       const gi = findTimeIndex(allClosed, b.time)
       const signalReady =
-        b.time + M2_INTERVAL_SECONDS <= ctx.judasEnd &&
+        (isLondonFvg ? b.time + M2_INTERVAL_SECONDS >= f.confirmTime : b.time + M2_INTERVAL_SECONDS <= ctx.judasEnd) &&
         fvgTouched &&
         (!opts.requireOpenCross || crossedOpen) &&
         mssClose(allClosed, gi, direction)
@@ -1312,6 +1773,7 @@ function simulateFvg(
       const stopApprox = bull ? anchor - buffer : anchor + buffer
 
       if (!next || next.time !== b.time + M2_INTERVAL_SECONDS || next.time + M2_INTERVAL_SECONDS > simCutoff || simBars[i + 1]?.time !== next.time) {
+        trace?.({ code: "fvg-entry-bar-missing", label: "Signal confirmed — entry bar missing", category: "entry", detail: `FVG touch + MSS confirmed on the ${formatDateTimeNy(b.time)} NY bar but the next 5m entry bar is absent/gapped before the cutoff`, price: stopApprox, time: b.time + M2_INTERVAL_SECONDS }, "fvg")
         return {
           ...base,
           statusLabel: "SIGNAL — NEXT 5M OPEN",
@@ -1323,6 +1785,7 @@ function simulateFvg(
       const entryPrice = next.open
       const risk = bull ? entryPrice - stopApprox : stopApprox - entryPrice
       if (!(risk > 0.0001)) {
+        trace?.({ code: "fvg-gap-past-stop", label: "Next open gapped past stop anchor", category: "entry", detail: "Next 5m open gapped past FVG stop anchor; no trade taken", price: entryPrice, time: next.time }, "fvg")
         return { ...base, statusLabel: "SKIPPED", detail: "Next 5m open gapped past FVG stop anchor; no trade taken.", trade: null }
       }
       const trade = managePosition({
@@ -1352,15 +1815,20 @@ function simulateFvg(
       }
     }
 
-    const windowOver = asOf >= ctx.judasEnd
+    const windowOver = isLondonFvg ? asOf >= ctx.exitTime : asOf >= ctx.judasEnd
     const missingSteps: string[] = []
     if (opts.requireOpenCross && !crossedOpen) missingSteps.push(`counter-bias cross of O (${midO.toFixed(2)})`)
     if (!fvgTouched) missingSteps.push(`touch of FVG ${f.lo.toFixed(2)}–${f.hi.toFixed(2)}`)
     missingSteps.push(`5m MSS close`)
     const detail = windowOver
-      ? `Window ended without FVG+MSS entry (${missingSteps.join(" / ")} not completed by ${formatClockNy(ctx.judasEnd)} NY).${wickNote}`
-      : `Judas needs ${missingSteps.join(" → ")}.${wickNote}`
-    return { ...base, statusLabel: windowOver ? "NO ENTRY (WINDOW OVER)" : "WATCHING JUDAS", detail, trade: null }
+      ? `Window ended without FVG+MSS entry (${missingSteps.join(" / ")} not completed by ${formatClockNy(windowEnd)} NY).${wickNote}`
+      : `${isLondonFvg ? "London setup" : "Judas"} needs ${missingSteps.join(" → ")}.${wickNote}`
+    if (trace) {
+      if (opts.requireOpenCross && !crossedOpen) trace({ code: "fvg-no-cross", label: "No counter-bias cross of Daily Open", category: "setup", detail, price: midO, time: windowEnd }, "fvg")
+      else if (!fvgTouched) trace({ code: "fvg-no-touch", label: "FVG never touched in Judas window", category: "setup", detail: isLondonFvg ? `FVG ${f.lo.toFixed(2)}–${f.hi.toFixed(2)} never touched after its ${formatClockNy(f.confirmTime)} NY confirmation` : `FVG ${f.lo.toFixed(2)}–${f.hi.toFixed(2)} never touched in 00:00–${formatClockNy(ctx.judasEnd)} NY`, price: f.mid, time: windowEnd }, "fvg")
+      else trace({ code: "fvg-no-mss", label: "No 5m MSS confirmation after FVG touch", category: "setup", detail, price: Number.isFinite(judasExtreme) ? judasExtreme : null, time: windowEnd }, "fvg")
+    }
+    return { ...base, statusLabel: windowOver ? "NO ENTRY (WINDOW OVER)" : isLondonFvg ? "WATCHING LONDON" : "WATCHING JUDAS", detail, trade: null }
   }
 
   // fvgEntry === "limit-ce": arm at close of first Judas bar crossing midO counter-bias.
@@ -1370,7 +1838,8 @@ function simulateFvg(
     if (b.time + M2_INTERVAL_SECONDS > simCutoff) break
 
     if (!order) {
-      if (b.time >= ctx.judasEnd || b.time + M2_INTERVAL_SECONDS > ctx.judasEnd) break
+      if (!isLondonFvg && (b.time >= ctx.judasEnd || b.time + M2_INTERVAL_SECONDS > ctx.judasEnd)) break
+      if (isLondonFvg && (!londonSweepBar || b.time < londonSweepBar.time || b.time + M2_INTERVAL_SECONDS < f.confirmTime)) continue
       const crossOpen = bull ? b.low < midO : b.high > midO
       if (!crossOpen) continue
       const gi = findTimeIndex(allClosed, b.time)
@@ -1380,6 +1849,7 @@ function simulateFvg(
       let extreme = bull ? b.low : b.high
       for (const pb of simBars) {
         if (pb.time >= b.time) break
+        if (isLondonFvg && pb.time < londonStart) continue
         if (bull) extreme = Math.min(extreme, pb.low)
         else extreme = Math.max(extreme, pb.high)
       }
@@ -1387,6 +1857,7 @@ function simulateFvg(
       const stopPrice = bull ? anchor - buffer : anchor + buffer
       const risk = bull ? f.mid - stopPrice : stopPrice - f.mid
       if (!(risk > 0.01)) {
+        trace?.({ code: "limit-anchor-invalid", label: "Limit SL anchor invalid", category: "entry", detail: "Limit SL anchor sat on wrong side of FVG CE; order skipped", price: f.mid, time: b.time + M2_INTERVAL_SECONDS }, "fvg")
         return { ...base, statusLabel: "NO LIMIT PLACED", detail: "Limit SL anchor sat on wrong side of FVG CE; order skipped.", trade: null }
       }
       order = { placedTime: b.time + M2_INTERVAL_SECONDS, placedBarTime: b.time, stopPrice, atr5 }
@@ -1395,7 +1866,7 @@ function simulateFvg(
 
     // Order active on bars opening after placement close and before cutoff.
     if (b.time < order.placedTime) continue
-    if (b.time >= ctx.judasEnd) break
+    if (!isLondonFvg && b.time >= ctx.judasEnd) break
     const limitHit = bull ? b.low <= f.mid : b.high >= f.mid
     if (!limitHit) continue
 
@@ -1426,11 +1897,12 @@ function simulateFvg(
     }
   }
 
-  if (order && simCutoff < ctx.judasEnd) {
+  if (order && simCutoff < windowEnd) {
+    trace?.({ code: "limit-resting", label: "Limit resting — not yet filled", category: "entry", detail: `Limit at FVG CE ${f.mid.toFixed(2)} armed and resting unfilled at the evaluation cutoff`, price: f.mid, time: order.placedTime }, "fvg")
     return {
       ...base,
       statusLabel: "LIMIT RESTING",
-      detail: `Limit at FVG CE ${f.mid.toFixed(2)} active after ${formatClockNy(order.placedTime)} NY close; unfilled order cancels at ${formatClockNy(ctx.judasEnd)} NY (${formatClockBorama(ctx.judasEnd)} Borama).`,
+      detail: `Limit at FVG CE ${f.mid.toFixed(2)} active after ${formatClockNy(order.placedTime)} NY close; unfilled order cancels at ${formatClockNy(windowEnd)} NY (${formatClockBorama(windowEnd)} Borama).`,
       trade: null,
       workingOrder: {
         branch: "fvg",
@@ -1438,18 +1910,22 @@ function simulateFvg(
         limitPrice: f.mid,
         stopPrice: order.stopPrice,
         placedTime: order.placedTime,
-        cancelTime: ctx.judasEnd,
+        cancelTime: windowEnd,
         label: `FVG CE limit`,
       },
     }
   }
 
+  if (trace) {
+    if (order) trace({ code: "limit-unfilled", label: "Limit at CE never filled", category: "entry", detail: `Limit at FVG CE ${f.mid.toFixed(2)} armed at ${formatClockNy(order.placedTime)} NY but price never traded there before the ${formatClockNy(windowEnd)} NY cancel`, price: f.mid, time: windowEnd }, "fvg")
+    else trace({ code: "limit-no-arm", label: "Limit never armed — no cross of Daily Open", category: "setup", detail: `Waiting for Judas to cross Daily Open O (${midO.toFixed(2)}) counter-bias by ${formatClockNy(windowEnd)} NY to arm limit at CE ${f.mid.toFixed(2)}`, price: midO, time: windowEnd }, "fvg")
+  }
   return {
     ...base,
     statusLabel: order ? "LIMIT EXPIRED" : "WATCHING JUDAS",
     detail: order
-      ? `FVG limit at CE ${f.mid.toFixed(2)} did not fill before ${formatClockNy(ctx.judasEnd)} NY and was cancelled.`
-      : `Waiting for Judas to cross Daily Open O (${midO.toFixed(2)}) counter-bias (${bull ? "below" : "above"} O) by ${formatClockNy(ctx.judasEnd)} NY to arm limit at CE ${f.mid.toFixed(2)}.`,
+      ? `FVG limit at CE ${f.mid.toFixed(2)} did not fill before ${formatClockNy(windowEnd)} NY and was cancelled.`
+      : `Waiting for Judas to cross Daily Open O (${midO.toFixed(2)}) counter-bias (${bull ? "below" : "above"} O) by ${formatClockNy(windowEnd)} NY to arm limit at CE ${f.mid.toFixed(2)}.`,
     trade: null,
   }
 }
@@ -1458,11 +1934,22 @@ function simulateFvg(
 /* Single-day analysis & small backtest on loaded closed 5m history   */
 /* ------------------------------------------------------------------ */
 
-function analyzePreparedDay(prepared: M2Bar[], dayKey: string, opts: ResolvedModule2Options, asOf: number): M2DayAnalysis {
-  const bundle = buildContextBundle(prepared, dayKey, opts, asOf)
+export function analyzePreparedDay(
+  prepared: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+  base?: Module2EngineBase,
+  trace?: M2GateSink,
+): M2DayAnalysis {
+  const bundle = base
+    ? buildContextBundleFromBase(base, dayKey, opts, asOf, stamps, scope, trace)
+    : buildContextBundle(prepared, dayKey, opts, asOf, stamps, scope, trace)
   const branches: M2BranchResult[] = []
-  if (opts.models !== "stophunt") branches.push(simulateFvg(bundle, opts, asOf))
-  if (opts.models !== "fvg") branches.push(simulateStophunt(bundle, opts, asOf))
+  if (opts.models !== "stophunt") branches.push(simulateFvg(bundle, opts, asOf, trace))
+  if (opts.models !== "fvg") branches.push(simulateStophunt(bundle, opts, asOf, trace))
 
   const trades = branches.map((b) => b.trade).filter((t): t is M2Trade => t != null)
   trades.sort((a, b) => a.entryTime - b.entryTime || (a.branch === "fvg" ? -1 : 1))
@@ -1494,6 +1981,19 @@ function analyzePreparedDay(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
   }
 
   return { dayKey, asOf, context: ctx, branches, trade, workingOrder, statusLabel, summaryReason }
+}
+
+/** Internal (validated options): full day analysis sharing a precomputed base. */
+export function analyzeModule2DayWithBase(
+  bars: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  base: Module2EngineBase,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+): M2DayAnalysis {
+  return analyzePreparedDay(prepareModule2Bars(bars), dayKey, opts, asOf, stamps, scope, base)
 }
 
 export function analyzeModule2Day(
@@ -1534,6 +2034,42 @@ export interface M2BacktestSummary {
   trades: M2Trade[]
 }
 
+/**
+ * First data gate that keeps a weekday out of the backtest, or null when the
+ * day is testable. Shared verbatim by backtestModule2 and the diagnostic so
+ * both always agree on which days count (predicates unchanged).
+ */
+function classifyTestableDay(
+  prepared: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  dataAsOf: number,
+  minBarTime: number,
+): M2DiagGate | null {
+  const midnight = nyEpoch(dayKey, 0, 0)
+  const asianStart = nyEpoch(addDaysDate(dayKey, -1), M2_ASIAN_START_HOUR, 0)
+  const exitTime = nyEpoch(dayKey, opts.exitHour, 0)
+  if (exitTime > dataAsOf) {
+    return { code: "day-after-data", label: "Session not fully in loaded data", category: "data", detail: `Session needs bars through the ${formatClockNy(exitTime)} NY exit; loaded data ends ${formatDateTimeNy(dataAsOf)} NY`, price: null, time: exitTime }
+  }
+  if (exitTime <= minBarTime) {
+    return { code: "day-before-data", label: "Session before loaded data", category: "data", detail: `Session ends ${formatDateTimeNy(exitTime)} NY, at or before the first loaded bar ${formatDateTimeNy(minBarTime)} NY`, price: null, time: exitTime }
+  }
+  const asianCount = statsBetween(prepared, asianStart, midnight)?.count ?? 0
+  if (asianCount < M2_MIN_ASIAN_BARS) {
+    return { code: "day-asian-bars", label: "Too few Asian-session bars", category: "data", detail: `${asianCount} of 60 5m slots present in 19:00–00:00 NY (need ≥${M2_MIN_ASIAN_BARS})`, price: null, time: asianStart }
+  }
+  const dayCount = statsBetween(prepared, midnight, exitTime)?.count ?? 0
+  const minDayBars = opts.exitHour * 10 // 120 of 144 five-minute slots at 12h
+  if (dayCount < minDayBars) {
+    return { code: "day-bars", label: "Too few day-session bars", category: "data", detail: `${dayCount} 5m bars in 00:00–${formatClockNy(exitTime)} NY (need ≥${minDayBars})`, price: null, time: midnight }
+  }
+  if (findTimeIndex(prepared, midnight) < 0) {
+    return { code: "day-open-bar", label: "No 00:00 NY bar", category: "data", detail: "No 5m bar opens at 00:00 NY (Daily Open missing)", price: null, time: midnight }
+  }
+  return null
+}
+
 export function backtestModule2(bars: M2Bar[], options: Partial<Module2Options> = {}): M2BacktestSummary {
   const opts = resolveModule2Options(options)
   const prepared = prepareModule2Bars(bars)
@@ -1551,16 +2087,9 @@ export function backtestModule2(bars: M2Bar[], options: Partial<Module2Options> 
     const minBarTime = prepared[0].time
     for (let d = minDate; d <= maxDate; d = addDaysDate(d, 1)) {
       if (!isWeekdayDate(d)) continue
-      const midnight = nyEpoch(d, 0, 0)
-      const asianStart = nyEpoch(addDaysDate(d, -1), M2_ASIAN_START_HOUR, 0)
       const exitTime = nyEpoch(d, opts.exitHour, 0)
       // Only sessions whose full 00:00 -> exit window has closed in data.
-      if (exitTime > dataAsOf || exitTime <= minBarTime) continue
-      const asianCount = statsBetween(prepared, asianStart, midnight)?.count ?? 0
-      const dayCount = statsBetween(prepared, midnight, exitTime)?.count ?? 0
-      const hasMidBar = findTimeIndex(prepared, midnight) >= 0
-      const minDayBars = opts.exitHour * 10 // 120 of 144 five-minute slots at 12h
-      if (asianCount < M2_MIN_ASIAN_BARS || dayCount < minDayBars || !hasMidBar) continue
+      if (classifyTestableDay(prepared, d, opts, dataAsOf, minBarTime)) continue
 
       const res = analyzePreparedDay(prepared, d, opts, exitTime)
       daysTested++
@@ -1633,6 +2162,150 @@ export function backtestModule2(bars: M2Bar[], options: Partial<Module2Options> 
     universeNote: `Completed Mon–Fri NY sessions with ≥${M2_MIN_ASIAN_BARS}/60 Asian (19:00–00:00 NY) 5m bars and ≥${opts.exitHour * 10} closed 5m bars in 00:00–${String(opts.exitHour).padStart(2, "0")}:00 NY. Signals on closed 5m; market entries next contiguous 5m open; SL-first on each bar; original SL kept; flat before ${String(opts.exitHour).padStart(2, "0")}:00 NY; $${opts.costPerOz}/oz round-trip cost subtracted once per trade. Max 1 trade/day.`,
     noTradeReasons,
     trades,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* "Why no signal?" history diagnostic                                 */
+/* ------------------------------------------------------------------ */
+
+export type M2DiagFamily = "stophunt" | "fvg-mss" | "fvg-limitce"
+
+export interface M2FamilyDiagnostic {
+  family: M2DiagFamily
+  outcome: "signal" | "blocked"
+  /** First blocking gate when blocked (from the actual evaluation); null on signal. */
+  gate: M2DiagGate | null
+  /** Engine branch detail narration for the day. */
+  detail: string
+  trade: {
+    direction: M2Direction
+    entryTime: number
+    entryPrice: number
+    stopPrice: number
+    status: "open" | "closed"
+    exitTime: number | null
+    exitPrice: number | null
+    exitReason: string | null
+  } | null
+}
+
+export interface M2DayDiagnostic {
+  dayKey: string
+  testable: boolean
+  /** Data gate when the day is not testable (same classification the backtest applies). */
+  dayGate: M2DiagGate | null
+  /** Per-family outcomes; empty on non-testable days. */
+  families: M2FamilyDiagnostic[]
+}
+
+export interface M2HistoryDiagnostic {
+  days: M2DayDiagnostic[]
+  totals: {
+    weekdaysInRange: number
+    testableDays: number
+    dataBlockedDays: number
+    perFamily: Record<M2DiagFamily, {
+      signalDays: number
+      blockedDays: number
+      reasons: Array<{ code: string; label: string; category: M2DiagCategory; count: number }>
+    }>
+  }
+}
+
+/**
+ * For every NY weekday in the loaded bars and each family (Stophunt, FVG-MSS,
+ * FVG-LimitCE) under the given settings: either the signal (entered trade) or
+ * the FIRST rule that blocked it, taken from the actual evaluation gates.
+ * Days the backtest would skip surface once with their data gate. Purely
+ * additive: evaluation itself is unchanged (the trace sink only observes).
+ */
+export function diagnoseModule2History(bars: M2Bar[], options: Partial<Module2Options> = {}): M2HistoryDiagnostic {
+  const opts = resolveModule2Options(options)
+  const prepared = prepareModule2Bars(bars)
+  const days: M2DayDiagnostic[] = []
+  const perFamily: M2HistoryDiagnostic["totals"]["perFamily"] = {
+    stophunt: { signalDays: 0, blockedDays: 0, reasons: [] },
+    "fvg-mss": { signalDays: 0, blockedDays: 0, reasons: [] },
+    "fvg-limitce": { signalDays: 0, blockedDays: 0, reasons: [] },
+  }
+  const reasonMaps = new Map<M2DiagFamily, Map<string, { code: string; label: string; category: M2DiagCategory; count: number }>>()
+  for (const f of ["stophunt", "fvg-mss", "fvg-limitce"] as const) reasonMaps.set(f, new Map())
+
+  if (prepared.length) {
+    const dataAsOf = prepared[prepared.length - 1].time + M2_INTERVAL_SECONDS
+    const minBarTime = prepared[0].time
+    const minDate = nyWallParts(prepared[0].time).date
+    const maxDate = nyWallParts(prepared[prepared.length - 1].time).date
+    const variants: Array<{ family: M2DiagFamily; opts: ResolvedModule2Options; scope: Module2BundleScope }> = [
+      { family: "stophunt", opts: { ...opts, models: "stophunt" }, scope: "stophunt" },
+      { family: "fvg-mss", opts: { ...opts, models: "fvg", fvgEntry: "mss" }, scope: "fvg" },
+      { family: "fvg-limitce", opts: { ...opts, models: "fvg", fvgEntry: "limit-ce" }, scope: "fvg" },
+    ]
+    for (let d = minDate; d <= maxDate; d = addDaysDate(d, 1)) {
+      if (!isWeekdayDate(d)) continue
+      const dayGate = classifyTestableDay(prepared, d, opts, dataAsOf, minBarTime)
+      if (dayGate) {
+        days.push({ dayKey: d, testable: false, dayGate, families: [] })
+        continue
+      }
+      const exitTime = nyEpoch(d, opts.exitHour, 0)
+      const judasEnd = nyEpoch(d, opts.judasEndHour, 0)
+      const base = computeDayBase(prepared, d, exitTime)
+      const families: M2FamilyDiagnostic[] = []
+      for (const v of variants) {
+        const events: Array<{ gate: M2DiagGate; branch: "stophunt" | "fvg" }> = []
+        const sink: M2GateSink = (gate, branch) => { events.push({ gate, branch }) }
+        const res = analyzePreparedDay(prepared, d, v.opts, exitTime, { judasEnd, exitTime }, v.scope, base, sink)
+        const br = res.branches[0] ?? null
+        const famBranch: "stophunt" | "fvg" = v.family === "stophunt" ? "stophunt" : "fvg"
+        if (br?.trade) {
+          families.push({
+            family: v.family,
+            outcome: "signal",
+            gate: null,
+            detail: br.detail,
+            trade: {
+              direction: br.trade.direction,
+              entryTime: br.trade.entryTime,
+              entryPrice: br.trade.entryPrice,
+              stopPrice: br.trade.stopPrice,
+              status: br.trade.status,
+              exitTime: br.trade.exitTime,
+              exitPrice: br.trade.exitPrice,
+              exitReason: br.trade.exitReason,
+            },
+          })
+          perFamily[v.family].signalDays++
+        } else {
+          const gate: M2DiagGate = events.find((e) => e.branch === famBranch)?.gate
+            ?? (br?.workingOrder
+              ? { code: "limit-resting", label: "Limit resting — not yet filled", category: "entry", detail: br.detail, price: br.workingOrder.limitPrice, time: br.workingOrder.placedTime }
+              : { code: "no-entry-recorded", label: "No entry", category: "setup", detail: br?.detail ?? "No branch result", price: null, time: null })
+          families.push({ family: v.family, outcome: "blocked", gate, detail: br?.detail ?? "", trade: null })
+          perFamily[v.family].blockedDays++
+          const m = reasonMaps.get(v.family)!
+          const cur = m.get(gate.code)
+          if (cur) cur.count++
+          else m.set(gate.code, { code: gate.code, label: gate.label, category: gate.category, count: 1 })
+        }
+      }
+      days.push({ dayKey: d, testable: true, dayGate: null, families })
+    }
+  }
+
+  for (const f of ["stophunt", "fvg-mss", "fvg-limitce"] as const) {
+    perFamily[f].reasons = [...reasonMaps.get(f)!.values()].sort((a, b) => b.count - a.count || a.code.localeCompare(b.code))
+  }
+  const testableDays = days.filter((d) => d.testable).length
+  return {
+    days,
+    totals: {
+      weekdaysInRange: days.length,
+      testableDays,
+      dataBlockedDays: days.length - testableDays,
+      perFamily,
+    },
   }
 }
 

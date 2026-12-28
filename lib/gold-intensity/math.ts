@@ -297,18 +297,19 @@ export function detectLbmaWindow(ts: Date | string | number): LbmaWindow {
 }
 
 /**
- * Highlight the London/New York overlap window: 15:30–17:30 EAT (UTC+3),
- * equivalent to 12:30–14:30 UTC.
+ * Highlight the London/New York overlap window: 07:30–09:30 America/New_York
+ * (12:30–14:30 UTC / 15:30–17:30 EAT in winter; shifts with US DST to
+ * 11:30–13:30 UTC / 14:30–16:30 EAT in summer).
  */
 export function isLondonNyOverlap(ts: Date | string | number): boolean {
   const d = toDate(ts)
   if (!Number.isFinite(d.getTime())) return false
-  const eatMs = d.getTime() + 3 * 3_600_000
-  const eat = new Date(eatMs)
-  const dow = eat.getUTCDay()
-  if (dow === 0 || dow === 6) return false
-  const mins = eat.getUTCHours() * 60 + eat.getUTCMinutes()
-  return mins >= 15 * 60 + 30 && mins < 17 * 60 + 30
+  const parts = getParts(NY_FORMATTER, d)
+  if (parts.weekday === "Sat" || parts.weekday === "Sun") return false
+  const hour = Number(parts.hour) % 24
+  const minute = Number(parts.minute)
+  const mins = hour * 60 + minute
+  return mins >= 7 * 60 + 30 && mins < 9 * 60 + 30
 }
 
 export function formatUtcTime(ts: Date | string | number): string {

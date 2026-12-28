@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams
   const interval = params.get("interval") ?? "1h"
   if (!isLiveCandleInterval(interval)) {
-    return invalidRequest("interval must be 1h or 4h")
+    return invalidRequest("interval must be 5m, 1h or 4h")
   }
   if (["symbol", "source", "interval", "analysis", "history"].some((key) => params.getAll(key).length > 1)) {
     return invalidRequest("identity, interval, analysis, and history must each be provided once")

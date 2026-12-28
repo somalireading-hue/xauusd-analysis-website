@@ -40,6 +40,8 @@ export interface M2ServerResult {
   asOf: number | null
   dataQuality: M2DataQuality | null
   error: string | null
+  /** Actual source of `bars` when ok: cTrader database (primary) or the Twelve Data emergency fallback. */
+  provider?: "ctrader-db" | "twelvedata" | null
 }
 
 const TTL_MS = 45_000
@@ -85,7 +87,7 @@ async function fetchModule2FromDatabase(): Promise<M2ServerResult> {
     if (bars.length < 50) {
       return { ok: false, bars: [], fetchedAt, asOf: bars.length ? bars[bars.length - 1].time + 300 : null, dataQuality, error: `Only ${bars.length} validated closed cTrader 5m bars in database` }
     }
-    return { ok: true, bars, fetchedAt, asOf: bars[bars.length - 1].time + 300, dataQuality, error: null }
+    return { ok: true, bars, fetchedAt, asOf: bars[bars.length - 1].time + 300, dataQuality, error: null, provider: "ctrader-db" }
   } catch {
     return { ok: false, bars: [], fetchedAt: null, asOf: null, dataQuality: null, error: "Could not read cTrader 5m database history" }
   }
@@ -152,7 +154,7 @@ async function fetchModule2FromService(): Promise<M2ServerResult> {
         error: `Only ${bars.length} validated closed 5m spot bars after filtering`,
       }
     }
-    return { ok: true, bars, fetchedAt, asOf, dataQuality, error: null }
+    return { ok: true, bars, fetchedAt, asOf, dataQuality, error: null, provider: "twelvedata" }
   } catch (err) {
     const timedOut = err instanceof Error && err.name === "AbortError"
     return {

@@ -605,6 +605,9 @@ test("spot venue bars come from cTrader M5 table when Twelve Data is unconfigure
     limit() {
       return builder
     },
+    range() {
+      return builder
+    },
     then(onFulfilled: (v: { data: unknown[]; error: null }) => unknown) {
       return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
     },

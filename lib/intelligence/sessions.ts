@@ -12,7 +12,18 @@ export function marketSessions(ms: number): string[] {
   if (!labels.length) labels.push("Other open hours")
   return labels
 }
+const EAT_FORMATTER = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Africa/Mogadishu",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+})
+
 export function timesUtcEat(seconds:number): string {
   const d = new Date(seconds*1000)
-  return `${d.toISOString()} UTC · ${new Date(d.getTime()+3*3600_000).toISOString().replace("Z", "") } EAT (UTC+3)`
+  return `${d.toISOString()} UTC · ${EAT_FORMATTER.format(d).replace(" ", "T")} EAT (UTC+3)`
 }

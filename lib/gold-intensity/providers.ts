@@ -248,23 +248,41 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
   // 2) cTrader spot M5 from the analysis candles table (the site's primary spot source).
   //    The M5 volume there is tick activity, so tickCount is carried through and the
   //    spot intensity is labeled a quote-activity proxy (tick_count convention).
+  //    Paginate past PostgREST's default 1000-row cap, ordering descending first so
+  //    the newest bars are never silently truncated.
   if (options.supabase) {
     try {
       const sinceIso = new Date(nowMs - 10 * 86_400_000).toISOString()
-      const { data, error } = await options.supabase
-        .from("xauusd_analysis_candles")
-        .select("ts,o,h,l,c,activity")
-        .eq("source", "ctrader")
-        .in("environment", ["demo", "live", "independent"])
-        .eq("symbol", "XAUUSD")
-        .eq("period", "M5")
-        .gte("ts", sinceIso)
-        .order("ts", { ascending: true })
-        .limit(5000)
-      if (!error && Array.isArray(data) && data.length > 0) {
+      const pageSize = 1000
+      const maxPages = 5
+      const rawRows: Record<string, unknown>[] = []
+      let queryError: string | null = null
+
+      for (let page = 0; page < maxPages; page++) {
+        const from = page * pageSize
+        const to = from + pageSize - 1
+        const { data, error } = await options.supabase
+          .from("xauusd_analysis_candles")
+          .select("ts,o,h,l,c,activity")
+          .eq("source", "ctrader")
+          .in("environment", ["demo", "live", "independent"])
+          .eq("symbol", "XAUUSD")
+          .eq("period", "M5")
+          .gte("ts", sinceIso)
+          .order("ts", { ascending: false })
+          .range(from, to)
+        if (error) {
+          queryError = String((error as { message?: unknown }).message ?? "query failed").slice(0, 120)
+          break
+        }
+        const batch = Array.isArray(data) ? (data as Record<string, unknown>[]) : []
+        rawRows.push(...batch)
+        if (batch.length < pageSize) break
+      }
+
+      if (!queryError && rawRows.length > 0) {
         const dedupe = new Map<string, SpotVenueBar>()
-        for (const row of data) {
-          const r = row as Record<string, unknown>
+        for (const r of rawRows) {
           const ms = Date.parse(String(r.ts ?? ""))
           if (!Number.isFinite(ms) || ms + INTERVAL_MS > nowMs) continue
           const open = Number(r.o)
@@ -287,8 +305,8 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
           return { venue: "spot", ok: true, provider: "ctrader-db", bars, error: null, durationMs: Date.now() - started }
         }
         errors.push("ctrader-db: empty bars")
-      } else if (error) {
-        errors.push(`ctrader-db: ${String((error as { message?: unknown }).message ?? "query failed").slice(0, 120)}`)
+      } else if (queryError) {
+        errors.push(`ctrader-db: ${queryError}`)
       } else {
         errors.push("ctrader-db: no rows")
       }

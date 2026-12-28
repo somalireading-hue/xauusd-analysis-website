@@ -40,19 +40,20 @@ function HeaderSpotTicker() {
 
   const data = shared?.data
   const refreshFailed = shared?.refreshFailed ?? false
-  const spot = data?.quotes.find(
-    (quote) => quote.kind === "spot" && quote.symbol === "XAU/USD" && quote.provider === "Twelve Data",
-  )
+  // Server preference order wins (cTrader database tail first when fresh,
+  // Twelve Data fallback). Never filter by one provider name: doing so made
+  // this ticker permanently unavailable after the cTrader-primary switch.
+  const spot = data?.quotes.find((quote) => quote.kind === "spot" && quote.symbol === "XAU/USD")
   const latest = spot?.price ?? null
 
   useEffect(() => {
     previousSpot.current = latest
   }, [latest])
 
-  const time = refreshFailed
-    ? "REFRESH FAILED"
-    : spot
-      ? `CHECKED ${utcClock(spot.checkedAt)}`
+  const time = spot
+    ? `CHECKED ${utcClock(spot.checkedAt)} UTC · ${spot.provider}`
+    : refreshFailed
+      ? "REFRESH FAILED"
       : null
   const unavailableReason = latest == null
     ? spot?.error ?? (refreshFailed ? "Quote refresh failed" : "Current price unavailable")

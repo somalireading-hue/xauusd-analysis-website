@@ -95,7 +95,7 @@ test("Module 2 engine panel is collapsed by default and keeps clocks, controls a
   assert.match(collapsed, /aria-expanded="false"/)
   assert.match(collapsed, /Show Module 2/)
   assert.doesNotMatch(collapsed, /m2-clocks/)
-  assert.doesNotMatch(collapsed, /m2-controls/)
+  assert.doesNotMatch(collapsed, /m2-combo-controls/)
   assert.doesNotMatch(collapsed, /m2-overview-grid/)
 
   assert.equal(collapsed, renderToStaticMarkup(<Module2Panel {...m2BaseProps} />))
@@ -104,7 +104,7 @@ test("Module 2 engine panel is collapsed by default and keeps clocks, controls a
   assert.match(expanded, /aria-expanded="true"/)
   assert.match(expanded, /Hide Module 2/)
   assert.match(expanded, /m2-clocks/)
-  assert.match(expanded, /m2-controls/)
+  assert.match(expanded, /m2-combo-controls/)
   assert.match(expanded, /m2-overview-grid/)
   assert.match(expanded, /Closed 5m candles only/)
 })

@@ -26,11 +26,29 @@ function toUtcTimestamp(iso: string): UTCTimestamp {
   return Math.floor(Date.parse(iso) / 1000) as UTCTimestamp
 }
 
-/** Short axis ticks (HH:MM UTC) so labels stay readable on phone widths;
- * the crosshair tooltip carries the full dual UTC | EAT readout. */
+/** Axis ticks labeled in UTC (HH:MM UTC); crosshair tooltip carries dual UTC | EAT. */
 function fmtAxisTime(time: Time): string {
   if (typeof time !== "number") return ""
-  return formatUtcClock(time).replace(" UTC", "")
+  return formatUtcClock(time)
+}
+
+/** Insert a whitespace point between non-contiguous 5m buckets so line series
+ * break cleanly across market closures and missing data instead of bridging them. */
+function withGapBreaks<T extends { time: UTCTimestamp }>(
+  points: T[],
+  intervalSec = 300,
+): Array<T | { time: UTCTimestamp }> {
+  if (points.length <= 1) return points
+  const out: Array<T | { time: UTCTimestamp }> = [points[0]]
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1].time
+    const curr = points[i].time
+    if (curr - prev > intervalSec) {
+      out.push({ time: (prev + intervalSec) as UTCTimestamp })
+    }
+    out.push(points[i])
+  }
+  return out
 }
 
 function baseChartOptions(width: number, height: number, showTimeAxis: boolean) {
@@ -135,12 +153,14 @@ export default function GoldIntensityCharts({
       }),
     )
 
-    // Leave whitespace gaps when GLD is inactive so zeros never appear on the chart.
+    // Leave whitespace gaps when GLD is inactive and across missing 5m buckets so lines break cleanly.
     gldVolSeries.setData(
-      bars.map((b) =>
-        b.gld_active && b.gld_vol_oz != null
-          ? { time: toUtcTimestamp(b.bucket_ts), value: b.gld_vol_oz }
-          : { time: toUtcTimestamp(b.bucket_ts) },
+      withGapBreaks(
+        bars.map((b) =>
+          b.gld_active && b.gld_vol_oz != null
+            ? { time: toUtcTimestamp(b.bucket_ts), value: b.gld_vol_oz }
+            : { time: toUtcTimestamp(b.bucket_ts) },
+        ),
       ),
     )
 
@@ -180,10 +200,12 @@ export default function GoldIntensityCharts({
     )
 
     relRatioSeries.setData(
-      bars.map((b) =>
-        b.futures_rel_intensity != null
-          ? { time: toUtcTimestamp(b.bucket_ts), value: b.futures_rel_intensity }
-          : { time: toUtcTimestamp(b.bucket_ts) },
+      withGapBreaks(
+        bars.map((b) =>
+          b.futures_rel_intensity != null
+            ? { time: toUtcTimestamp(b.bucket_ts), value: b.futures_rel_intensity }
+            : { time: toUtcTimestamp(b.bucket_ts) },
+        ),
       ),
     )
 
@@ -341,7 +363,7 @@ export default function GoldIntensityCharts({
           <small>
             <i className="gi-dot gi-dot-blue" /> EXACT_PRINT
             <i className="gi-dot gi-dot-amber" /> BAR_PROXY
-            <span className="gi-overlap-key">15:30–17:30 EAT overlap highlighted gold</span>
+            <span className="gi-overlap-key">07:30–09:30 NY (DST-aware) overlap highlighted gold</span>
           </small>
         </div>
         <div className="gi-chart-canvas" ref={sizeRef} />

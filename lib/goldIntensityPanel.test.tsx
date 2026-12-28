@@ -92,7 +92,7 @@ test("GoldIntensityPanel renders top strip, dual UTC/EAT clocks, overlap window,
   assert.match(html, /PM FIX/) // LBMA window
   assert.match(html, /DISTRIBUTION/) // Regime pill
   assert.match(html, /EXACT_PRINT/) // Size mode
-  assert.match(html, /15:30–17:30 EAT/) // Overlap label
+  assert.match(html, /07:30–09:30 NY \(DST-aware\)/) // Overlap label
   assert.match(html, /2026-12-22 15:00 UTC/)
   assert.match(html, /2026-12-22 18:00 EAT/)
   assert.match(html, /NORMALIZED VOLUME/)

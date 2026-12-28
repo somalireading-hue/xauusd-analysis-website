@@ -236,14 +236,18 @@ export default function GoldIntensityPanel({
       </div>
 
       <div className="gi-clock-bar">
-        <span>
-          <strong>UTC:</strong> {latest ? formatUtcTime(latest.bucket_ts) : "—"}
-        </span>
-        <span>
-          <strong>EAT (UTC+3):</strong> {latest ? formatEatTime(latest.bucket_ts) : "—"}
-        </span>
+        {latest ? (
+          <span>
+            <strong>Data through:</strong> {formatUtcTime(latest.bucket_ts)} · {formatEatTime(latest.bucket_ts)}
+            <small> (current UTC day held back)</small>
+          </span>
+        ) : (
+          <span>
+            <strong>Data through:</strong> —
+          </span>
+        )}
         <span className={`gi-overlap-pill ${latestOverlap ? "is-active" : ""}`}>
-          {latestOverlap ? "● LONDON/NY OVERLAP ACTIVE" : "○ LONDON/NY OVERLAP"} · 15:30–17:30 EAT (12:30–14:30 UTC)
+          {latestOverlap ? "● LONDON/NY OVERLAP ACTIVE" : "○ LONDON/NY OVERLAP"} · 07:30–09:30 NY (DST-aware)
         </span>
       </div>
 
@@ -288,7 +292,7 @@ export default function GoldIntensityPanel({
               {activeBar ? (
                 <>
                   SELECTED BAR · <strong>{formatUtcTime(activeBar.bucket_ts)}</strong> · <strong>{formatEatTime(activeBar.bucket_ts)}</strong>
-                  {activeOverlap ? <em className="gi-mini-overlap">15:30–17:30 EAT OVERLAP</em> : null}
+                  {activeOverlap ? <em className="gi-mini-overlap">07:30–09:30 NY OVERLAP</em> : null}
                   {activeBar.lbma_window ? <em className="gi-mini-lbma">{lbmaLabel(activeBar.lbma_window)}</em> : null}
                 </>
               ) : (
