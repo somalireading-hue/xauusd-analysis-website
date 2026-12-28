@@ -1,7 +1,6 @@
 import type { Metadata } from "next"
 import StrategyBlueprint from "@/app/components/StrategyBlueprint"
 import { getAnonClient } from "@/lib/supabase"
-import { readCtraderSpotCandles } from "@/lib/ctraderSpot"
 
 export const dynamic = "force-dynamic"
 
@@ -24,20 +23,31 @@ export default async function StrategyBlueprintPage() {
   let liveCandles: LiveH1Candle[] = []
 
   if (client) {
-    // 1. Reuse the exact same cTrader spot reader (completed H1 history) used by the other pages.
-    const read = await readCtraderSpotCandles(client, "1h", 260)
-    if (Array.isArray(read.candles) && read.candles.length > 0) {
-      liveCandles = read.candles.map((r) => ({
-        ts: String(r.time),
-        o: Number(r.open),
-        h: Number(r.high),
-        l: Number(r.low),
-        c: Number(r.close),
-      }))
+    // 1. Fetch completed H1 history straight from xauusd_analysis_candles
+    const { data } = await client
+      .from("xauusd_analysis_candles")
+      .select("ts, o, h, l, c")
+      .eq("source", "ctrader")
+      .eq("environment", "demo")
+      .eq("symbol", "XAUUSD")
+      .eq("period", "H1")
+      .order("ts", { ascending: false })
+      .limit(260)
+
+    if (Array.isArray(data) && data.length > 0) {
+      liveCandles = data
+        .map((r) => ({
+          ts: String(r.ts),
+          o: Number(r.o),
+          h: Number(r.h),
+          l: Number(r.l),
+          c: Number(r.c),
+        }))
+        .reverse()
     }
 
     // 2. Append the live forming 1H candle aggregated from public.xauusd_candles (M1)
-    // so the price matches the main desk's live $3,587.90 forming bar.
+    // so the latest candle matches the main desk's live price.
     const { data: m1Rows } = await client
       .from("xauusd_candles")
       .select("ts, o, h, l, c")
