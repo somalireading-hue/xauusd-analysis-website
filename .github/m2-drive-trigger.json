@@ -1,7 +1,10 @@
 {
   "mode": "backfill",
-  "note": "Overlap diff probe: re-backfill 2026-12-14..21 (already stored, 1380 bars). ignoreDuplicates means stored bars must be byte-identical afterwards; compare per-day md5 hashes before/after.",
+  "note": "Full approved 2-year M5 backfill in 4 windows of <=181 days (cap 190). ignoreDuplicates protects existing bars. Split already pinned in scripts/m2-split.json before any results.",
   "windows": [
-    { "period": "M5", "from": "2026-12-14T00:00:00Z", "to": "2026-12-21T00:00:00Z" }
+    { "period": "M5", "from": "2024-12-28T00:00:00Z", "to": "2025-06-26T00:00:00Z" },
+    { "period": "M5", "from": "2025-06-26T00:00:00Z", "to": "2025-12-24T00:00:00Z" },
+    { "period": "M5", "from": "2025-12-24T00:00:00Z", "to": "2026-06-23T00:00:00Z" },
+    { "period": "M5", "from": "2026-06-23T00:00:00Z", "to": "2026-12-28T00:00:00Z" }
   ]
 }
