@@ -2,6 +2,7 @@
 
 import Link from "next/link"
 import { useMemo, useState } from "react"
+import StrategyBlueprintChart from "@/app/components/StrategyBlueprintChart"
 
 type LayerId = "htf" | "po3" | "m2" | "venue" | "cost"
 
@@ -431,6 +432,9 @@ export default function StrategyBlueprint() {
             ))}
           </div>
         </section>
+
+        {/* Mobile-friendly Entry vs Skip Chart */}
+        <StrategyBlueprintChart />
 
         {/* Interactive Confluence Checklist + Risk Calculator */}
         <section className="mb-10 grid gap-6 lg:grid-cols-12">
