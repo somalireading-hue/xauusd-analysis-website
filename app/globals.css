@@ -1592,6 +1592,15 @@ body {
   color: #fda4af;
   font: 10px/1.5 var(--font-mono);
 }
+/* Routine live-state notices (history break / forming bar) — informational,
+   not errors. Real unavailability keeps the red po3-settings-error style. */
+.po3-live-notice {
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(14, 42, 63, 0.35);
+  color: #7dd3fc;
+  font: 10px/1.5 var(--font-mono);
+}
 .po3-historical-warning {
   display: flex;
   flex-direction: column;

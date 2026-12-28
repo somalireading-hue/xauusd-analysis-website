@@ -518,12 +518,12 @@ export default function PowerOf3Panel({
         </div>
       ) : null}
       {liveHistory?.truncated ? (
-        <div className="po3-settings-error" role="status">
-          Provider history contains a gap; PO3 uses only the latest contiguous segment. Missing or insufficient history is shown as unavailable rather than filled from the old cache.
+        <div className="po3-live-notice" role="status">
+          Provider history has a break (market closure such as a weekend, or missing bars); PO3 uses only the latest contiguous segment after the break. Missing or insufficient history is shown as unavailable rather than filled from the old cache.
         </div>
       ) : null}
       {liveHistory?.hasForming ? (
-        <div className="po3-settings-error" role="status">
+        <div className="po3-live-notice" role="status">
           FORMING BAR · PENDING/DISPLAY ONLY · no forming candle can confirm a PO3 entry or official result.
         </div>
       ) : null}
