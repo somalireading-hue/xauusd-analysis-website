@@ -7,8 +7,9 @@
  * - Trade-count distribution for ALL FVG configs (backtest pass, London mode).
  * - 6 logic-frozen representatives (first FVG-MSS + first FVG-LimitCE config
  *   per bias type, by grid index — never performance-picked): trades, win
- *   rate, avg net R after costs, max drawdown, old vs new. Only these 6 get
- *   an old-rule backtest (seconds); the full old grid is not rerun.
+ *   rate, avg net R after costs, max drawdown, old vs new, restricted to the
+ *   last 6 months of the selection period (user instruction). Only these 6
+ *   get an old-rule backtest (seconds); the full old grid is not rerun.
  * - Resume: progress + aggregates checkpointed to ctrader_meta
  *   (key=m2_london_compare) every 156 configs; a rerun restores and continues.
  * - No ranking, no tuning, testing period untouched (split enforced).
@@ -104,15 +105,31 @@ function tradeListHash(trades: E.M2Trade[]): string {
     .digest("hex")
 }
 
-function btSummaryOf(bt: E.M2BacktestSummary) {
+function repStatsOf(trades: E.M2Trade[]) {
+  let wins = 0
+  let losses = 0
+  let sumNetR = 0
+  let equity = 0
+  let peak = 0
+  let maxDrawdownR = 0
+  for (const t of trades) {
+    const r = E.tradeNetR(t)
+    sumNetR += r
+    if (r > 0) wins++
+    else if (r < 0) losses++
+    equity += r
+    if (equity > peak) peak = equity
+    maxDrawdownR = Math.max(maxDrawdownR, peak - equity)
+  }
+  const n = trades.length
   return {
-    trades: bt.tradesTaken,
-    wins: bt.wins,
-    losses: bt.losses,
-    winRate: bt.winRate,
-    avgNetR: bt.avgNetR,
-    sumNetR: bt.sumNetR,
-    maxDrawdownR: bt.maxDrawdownR,
+    trades: n,
+    wins,
+    losses,
+    winRate: n ? (wins / n) * 100 : 0,
+    avgNetR: n ? sumNetR / n : 0,
+    sumNetR,
+    maxDrawdownR,
   }
 }
 
@@ -215,14 +232,24 @@ async function main(): Promise<void> {
       const k = `${def.biasId}|${fam}`
       if (!wanted.has(k)) wanted.set(k, i)
     }
+    // Representative backtests restricted to the last 6 months of the
+    // selection period (user instruction). Bars from 14 days before the
+    // window are included only as history warm-up (bias/pools/ADR); trades
+    // are counted only when their entry falls inside the 6-month window.
+    const repFromDate = new Date(split.selection.to)
+    repFromDate.setUTCMonth(repFromDate.getUTCMonth() - 6)
+    const repFromSec = repFromDate.getTime() / 1000
+    const repBars = bars.filter((b) => b.time >= repFromSec - 14 * 86400 && b.time < selTo)
+    const preparedRep = E.prepareModule2Bars(repBars)
+    console.log(`REP_WINDOW from=${repFromDate.toISOString()} to=${split.selection.to} warmupBars=${repBars.length}`)
     reps = []
     for (const [k, idx] of [...wanted.entries()].sort()) {
       const def = C.decodeModule2Combination(idx)
       const baseOpts = C.resolvedOptionsForConfig(def.config, COST_PER_OZ)
-      const oldBtRep = E.backtestModule2(prepared, baseOpts)
-      const newBtRep = E.backtestModule2(prepared, { ...baseOpts, fvgSweepMode: "london-range" })
-      const o = btSummaryOf(oldBtRep)
-      const n = btSummaryOf(newBtRep)
+      const oldBtRep = E.backtestModule2(preparedRep, baseOpts)
+      const newBtRep = E.backtestModule2(preparedRep, { ...baseOpts, fvgSweepMode: "london-range" })
+      const o = repStatsOf(oldBtRep.trades.filter((t) => t.entryTime >= repFromSec))
+      const n = repStatsOf(newBtRep.trades.filter((t) => t.entryTime >= repFromSec))
       reps.push({
         key: k,
         index: idx,
@@ -319,6 +346,7 @@ async function main(): Promise<void> {
     failures: failures.slice(0, 50),
     failureCount: failures.length,
     elapsedSecTotal: Math.round((Date.now() - t0) / 1000),
+    repWindow: "Representative backtests: last 6 months of selection only (entries counted inside window; 14d warm-up bars before window for history). Gate counts and trade distributions: full 15-month selection, comparable to saved old-rule results.",
     note: "Selection period only. No ranking, no tuning. Testing period untouched.",
   })
   console.log(`DONE stage=complete elapsedSec=${Math.round((Date.now() - t0) / 1000)}`)

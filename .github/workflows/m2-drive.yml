@@ -40,3 +40,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx tsx scripts/m2_selection_stats.ts
+      - name: London comparison (server-side, Node/tsx)
+        if: steps.trig.outputs.mode == 'compare'
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsx scripts/m2_london_compare.ts
