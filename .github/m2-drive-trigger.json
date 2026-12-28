@@ -1,4 +1,4 @@
 {
   "mode": "stats",
-  "note": "Selection-period statistics server-side (scripts/m2_selection_stats.ts). Split pinned in scripts/m2-split.json; testing period untouched, no ranking."
+  "note": "Selection stats v2 (hardened script 3b52e2b): checkpoints + per-config error capture. Selection only, no ranking."
 }
