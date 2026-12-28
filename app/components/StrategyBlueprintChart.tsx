@@ -26,11 +26,11 @@ interface ComputedCandle {
 }
 
 const W = 760
-const H = 310
-const PAD_L = 16
-const PAD_R = 54
-const PAD_T = 22
-const PAD_B = 28
+const H = 600
+const PAD_L = 8
+const PAD_R = 52
+const PAD_T = 26
+const PAD_B = 34
 
 function fmtUtcLabel(iso: string) {
   const d = new Date(iso)
@@ -215,8 +215,8 @@ export default function StrategyBlueprintChart({
   const isSignalLive = isEntrySignal && secondsLeft > 0
 
   return (
-    <section className="mb-8 rounded-2xl border border-[#1e293b] bg-gradient-to-b from-[#0f1623] to-[#0b0e14] p-4 shadow-2xl sm:p-5">
-      <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <section className="-mx-4 mb-8 rounded-none border-y border-[#1e293b] bg-gradient-to-b from-[#0f1623] to-[#0b0e14] py-4 shadow-2xl sm:mx-0 sm:rounded-2xl sm:border sm:p-5">
+      <div className="mb-3 flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-0">
         <div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-[#2dd4bf]">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#2dd4bf] shadow-[0_0_8px_#2dd4bf]" />
@@ -273,10 +273,10 @@ export default function StrategyBlueprintChart({
           />
           <span className="font-bold tracking-wide">
             {isSignalLive
-              ? `SIGNAL AVAILABLE · ${selected?.marker?.label} @ $${selected?.c.toFixed(2)}`
-              : secondsLeft === 0
-                ? "SIGNAL EXPIRED · WAIT FOR NEXT BAR"
-                : "NO ACTIVE ENTRY · WAIT / SKIPPED"}
+              ? `SIGNAL NOW AVAILABLE · ${latest?.marker?.label} @ $${latest?.c.toFixed(2)}`
+              : isEntrySignal
+                ? `LAST SIGNAL · ${selected?.marker?.label} @ $${selected?.c.toFixed(2)} (${selected?.t} UTC)`
+                : "NO ACTIVE ENTRY · WAIT FOR NEXT BAR"}
           </span>
         </div>
 
@@ -296,8 +296,8 @@ export default function StrategyBlueprintChart({
         </div>
       </div>
 
-      {/* Candlestick Chart */}
-      <div className="overflow-x-auto rounded-xl border border-[#1e293b] bg-[#080b10]">
+      {/* Full-width double-height Candlestick Chart */}
+      <div className="overflow-x-auto border-y border-[#1e293b] bg-[#080b10] sm:rounded-xl sm:border">
         <svg
           viewBox={`0 0 ${W} ${H}`}
           className="h-auto w-full min-w-[340px] select-none"
