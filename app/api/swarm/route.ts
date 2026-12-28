@@ -92,6 +92,22 @@ export async function GET() {
     }))
 
     const result = runSwarm(bars)
+
+    // Persist results to Supabase so they can be retrieved even when the
+    // deployment is behind SSO (via cron trigger or direct read).
+    try {
+      await supabase.from("swarm_runs").insert({
+        bars: result.meta.bars,
+        first_date: result.meta.firstDate,
+        last_date: result.meta.lastDate,
+        passing_all: result.meta.passingAll,
+        robust: result.meta.robust,
+        result_json: result as unknown as Record<string, unknown>,
+      })
+    } catch {
+      // Persistence is best-effort; the HTTP response is the primary channel.
+    }
+
     return NextResponse.json(result)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
