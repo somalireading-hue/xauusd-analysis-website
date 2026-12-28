@@ -104,7 +104,7 @@ async function main(): Promise<void> {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
-  const nowSec = Math.floor(Date.now() / 300) * 300
+  const nowSec = Math.floor(Date.now() / 1000 / 300) * 300
   const fromSec = nowSec - Math.floor(monthsBack * 30.44 * 86400)
 
   report.stage = "environment-pick"
