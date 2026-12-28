@@ -1,7 +1,7 @@
 {
   "mode": "backfill",
-  "note": "Depth probe: 2 weeks at the 2-year boundary (2024-12-28). Expect ~1900 M5 bars if cTrader depth reaches back that far.",
+  "note": "Overlap diff probe: re-backfill 2026-12-14..21 (already stored, 1380 bars). ignoreDuplicates means stored bars must be byte-identical afterwards; compare per-day md5 hashes before/after.",
   "windows": [
-    { "period": "M5", "from": "2024-12-28T00:00:00Z", "to": "2025-01-11T00:00:00Z" }
+    { "period": "M5", "from": "2026-12-14T00:00:00Z", "to": "2026-12-21T00:00:00Z" }
   ]
 }

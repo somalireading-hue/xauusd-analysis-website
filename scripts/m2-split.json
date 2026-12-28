@@ -1,0 +1,36 @@
+{
+  "pinnedAt": "2026-12-28",
+  "pinnedBefore": "any strategy results from the 2-year backfill (depth probe counts only)",
+  "dataset": {
+    "table": "xauusd_analysis_candles",
+    "source": "ctrader",
+    "environment": "demo",
+    "symbol": "XAUUSD",
+    "period": "M5",
+    "backfillFrom": "2024-12-28T00:00:00Z",
+    "backfillTo": "2026-12-28T00:00:00Z",
+    "totalMonths": 24
+  },
+  "selection": {
+    "from": "2024-12-28T00:00:00Z",
+    "to": "2026-03-28T00:00:00Z",
+    "months": 15,
+    "purpose": "the only period statistics may be computed on in this cycle"
+  },
+  "testing": {
+    "from": "2026-03-28T00:00:00Z",
+    "to": "2026-12-28T00:00:00Z",
+    "months": 9,
+    "status": "CLOSED - do not open, do not rank, do not compute strategy statistics on this period in this cycle"
+  },
+  "testingExcludedInspected": {
+    "from": "2026-11-10T00:00:00Z",
+    "to": "2026-12-28T00:00:00Z",
+    "reason": "These M5 bars were already stored and inspected before the backfill (stored range 2026-11-10..2026-12-24; Part A diagnostic window 2026-11-30..2026-12-28). They are excluded from the test set permanently, so the effective uninspected test window is 2026-03-28..2026-11-10."
+  },
+  "rules": [
+    "Statistics run server-side only; the 2-year dataset is never loaded into the browser.",
+    "Backfill upserts use ignoreDuplicates, so existing stored bars are never overwritten.",
+    "No config ranking in this cycle; configs stay frozen by logic, never performance-ranked."
+  ]
+}
