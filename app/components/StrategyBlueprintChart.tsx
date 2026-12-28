@@ -128,6 +128,21 @@ function linePath(fn: (d: Candle) => number) {
 export default function StrategyBlueprintChart() {
   const [filter, setFilter] = useState<FilterMode>("all")
   const [selected, setSelected] = useState<Candle>(CANDLES[10])
+  const [secondsLeft, setSecondsLeft] = useState(300) // 5:00 signal timeout window
+
+  useEffect(() => {
+    if (secondsLeft <= 0) return
+    const id = setInterval(() => {
+      setSecondsLeft((s) => (s > 0 ? s - 1 : 0))
+    }, 1000)
+    return () => clearInterval(id)
+  }, [secondsLeft])
+
+  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, "0")
+  const secs = String(secondsLeft % 60).padStart(2, "0")
+  const isEntrySignal =
+    selected?.marker?.type === "long" || selected?.marker?.type === "short"
+  const isSignalLive = isEntrySignal && secondsLeft > 0
 
   const markers = CANDLES.filter((d) => {
     if (!d.marker) return false
@@ -183,6 +198,51 @@ export default function StrategyBlueprintChart() {
               {b.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Live Signal Availability Banner + Countdown Timeout */}
+      <div
+        className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 font-mono text-xs transition ${
+          isSignalLive
+            ? selected.marker?.type === "long"
+              ? "border-[#2dd4bf]/60 bg-[#2dd4bf]/10 text-[#2dd4bf]"
+              : "border-[#ff2a6d]/60 bg-[#ff2a6d]/10 text-[#ff2a6d]"
+            : "border-[#263449] bg-[#121826] text-[#94a3b8]"
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isSignalLive
+                ? selected.marker?.type === "long"
+                  ? "animate-pulse bg-[#2dd4bf] shadow-[0_0_8px_#2dd4bf]"
+                  : "animate-pulse bg-[#ff2a6d] shadow-[0_0_8px_#ff2a6d]"
+                : "bg-[#64748b]"
+            }`}
+          />
+          <span className="font-bold tracking-wide">
+            {isSignalLive
+              ? `SIGNAL NOW AVAILABLE · ${selected.marker?.label} @ $${selected.c}`
+              : secondsLeft === 0
+                ? "SIGNAL EXPIRED · WAIT FOR NEXT BAR"
+                : "NO ACTIVE SIGNAL · FILTERED (SKIP)"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="rounded-md border border-current/30 bg-[#0b0e14]/70 px-2 py-0.5 text-[11px] font-bold">
+            {mins}:{secs}
+          </span>
+          {secondsLeft === 0 && (
+            <button
+              type="button"
+              onClick={() => setSecondsLeft(300)}
+              className="rounded-md border border-[#00f0ff]/50 bg-[#00f0ff]/10 px-2 py-0.5 text-[10px] font-semibold text-[#00f0ff] hover:bg-[#00f0ff]/20"
+            >
+              Reset
+            </button>
+          )}
         </div>
       </div>
 
