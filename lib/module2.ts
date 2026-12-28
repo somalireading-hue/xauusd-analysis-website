@@ -257,7 +257,12 @@ export function nyEpoch(dateStr: string, hour: number, minute = 0): number {
   const wallAsUtcMs = Date.UTC(y, m - 1, d, hour, minute, 0)
   const first = wallAsUtcMs - offsetMsAt(wallAsUtcMs)
   const second = wallAsUtcMs - offsetMsAt(first)
-  return Math.round(second / 1000)
+  const result = Math.round(second / 1000)
+  // Nonexistent wall times (02:00-02:59 on US spring-forward days) resolve to
+  // the 01:xx EST instant above; map them forward to the first valid time
+  // (03:xx EDT) so window boundaries (e.g. London Open 02:00) stay airtight.
+  const w = nyWallParts(result)
+  return w.hour === hour && w.minute === minute ? result : result + 3600
 }
 
 export function formatClockNy(epochSec: number | null | undefined): string {

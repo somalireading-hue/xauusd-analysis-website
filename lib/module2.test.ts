@@ -146,6 +146,14 @@ test("NY midnight is DST-aware America/New_York (EST UTC-5 winter, EDT UTC-4 sum
   }
   assert.equal(new Date(nyEpoch("2025-03-10", 0) * 1000).toISOString(), "2025-03-10T04:00:00.000Z")
   assert.equal(new Date(nyEpoch("2025-11-03", 0) * 1000).toISOString(), "2025-11-03T05:00:00.000Z")
+  // Spring-forward nonexistent hour (2026-03-08 02:00 does not exist in NY):
+  // maps forward to 03:00 EDT, never back to 01:00 EST.
+  assert.equal(nyEpoch("2026-03-08", 2, 0), nyEpoch("2026-03-08", 3, 0))
+  assert.equal(formatClockNy(nyEpoch("2026-03-08", 2, 30)), "03:30")
+  // Fall-back ambiguous hour (2026-11-01 01:30 occurs twice): resolves to the
+  // first (EDT) occurrence and round-trips unchanged.
+  assert.equal(formatClockNy(nyEpoch("2026-11-01", 1, 30)), "01:30")
+  assert.equal(new Date(nyEpoch("2026-11-01", 1, 30) * 1000).toISOString(), "2026-11-01T05:30:00.000Z")
   assert.equal(priorWeekdayDate("2026-12-21"), "2026-12-18")
   assert.equal(isValidDateKey("2026-12-21"), true)
   assert.equal(isValidDateKey("2026-02-30"), false)
