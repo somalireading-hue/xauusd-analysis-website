@@ -188,15 +188,39 @@ export default function StrategyBlueprint() {
   const [direction, setDirection] = useState<"long" | "short">("long")
   const [spreadPerOz, setSpreadPerOz] = useState(0.4)
   const [slippagePerOz, setSlippagePerOz] = useState(0.1)
+  const [simWinRate, setSimWinRate] = useState(46)
+  const [simAvgWinR, setSimAvgWinR] = useState(1.9)
+  const [simAvgLossR, setSimAvgLossR] = useState(1.0)
+  const [copiedTicket, setCopiedTicket] = useState(false)
 
   const confluenceScore = useMemo(() => {
     return CONFLUENCE_LAYERS.reduce((sum, l) => sum + (checked[l.id] ? l.weight : 0), 0)
   }, [checked])
 
+  const sizeMultiplier = confluenceScore >= 80 ? 1.0 : confluenceScore >= 60 ? 0.5 : 0
+
+  const edgeSim = useMemo(() => {
+    const p = Math.min(Math.max(simWinRate / 100, 0), 1)
+    const q = 1 - p
+    const expectancyR = p * simAvgWinR - q * simAvgLossR
+    const grossWin = p * simAvgWinR
+    const grossLoss = q * simAvgLossR
+    const pf = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : 0
+    // Full Kelly = (p*b - q) / b where b = avgWin/avgLoss; use Half-Kelly for institutional safety
+    const b = simAvgLossR > 0 ? simAvgWinR / simAvgLossR : 0
+    const fullKelly = b > 0 ? Math.max(0, (p * b - q) / b) : 0
+    const halfKellyPct = (fullKelly * 0.5) * 100
+    const proj100R = expectancyR * 100
+    // 95% confidence estimate of longest losing streak over 100 trades
+    const maxStreak95 = q > 0 && q < 1 ? Math.ceil(Math.log(100 * 0.05) / Math.log(q)) : 0
+    return { expectancyR, pf, halfKellyPct, proj100R, maxStreak95: Math.max(1, maxStreak95) }
+  }, [simWinRate, simAvgWinR, simAvgLossR])
+
   const calc = useMemo(() => {
     const stopDist = Math.abs(entryPrice - stopPrice)
     const sign = direction === "long" ? 1 : -1
-    const riskDollars = (accountSize * riskPct) / 100
+    const baseRiskDollars = (accountSize * riskPct) / 100
+    const riskDollars = baseRiskDollars * sizeMultiplier
     const costPerOz = spreadPerOz + slippagePerOz
     const effStopDist = stopDist > 0 ? stopDist : 0
     const ounces = effStopDist > 0 ? riskDollars / effStopDist : 0
@@ -211,6 +235,7 @@ export default function StrategyBlueprint() {
     const netPartialOnlyR = 0.5 * 1.5 + 0.5 * 0 - costR // BE on runner
     return {
       stopDist: effStopDist,
+      baseRiskDollars,
       riskDollars,
       costPerOz,
       costPctOfR,
@@ -221,7 +246,26 @@ export default function StrategyBlueprint() {
       netFullR,
       netPartialOnlyR,
     }
-  }, [accountSize, riskPct, entryPrice, stopPrice, direction, spreadPerOz, slippagePerOz])
+  }, [accountSize, riskPct, sizeMultiplier, entryPrice, stopPrice, direction, spreadPerOz, slippagePerOz])
+
+  const copyTradeTicket = () => {
+    const ticket = [
+      `XAU/USD CONFLUENCE V1 TICKET`,
+      `Action: ${sizeMultiplier === 0 ? "PASS (score < 60)" : direction.toUpperCase()}`,
+      `Confluence Score: ${confluenceScore}/100 (${sizeMultiplier}x size)`,
+      `Entry (next open): ${entryPrice.toFixed(2)}`,
+      `Stop Loss: ${stopPrice.toFixed(2)} ($${calc.stopDist.toFixed(2)}/oz)`,
+      `TP1 (50% @ 1.5R): ${calc.tp1.toFixed(2)}`,
+      `TP2 (50% @ 3.0R): ${calc.tp2.toFixed(2)}`,
+      `Size: ${calc.ounces.toFixed(2)} oz (${calc.standardLots.toFixed(3)} lots)`,
+      `Risk (1R): ${fmtMoney(calc.riskDollars)} | Cost Drag: ${calc.costPctOfR.toFixed(1)}% of 1R`,
+    ].join("\n")
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(ticket).catch(() => {})
+    }
+    setCopiedTicket(true)
+    setTimeout(() => setCopiedTicket(false), 1800)
+  }
 
   const toggleLayer = (id: LayerId) => {
     setChecked((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -489,7 +533,13 @@ export default function StrategyBlueprint() {
 
             <div className="mt-4 space-y-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3 font-mono text-xs">
               <div className="flex justify-between">
-                <span className="text-[#8fa0b8]">Max Risk (1R)</span>
+                <span className="text-[#8fa0b8]">Confluence Multiplier</span>
+                <span className={sizeMultiplier === 1 ? "text-[#2dd4bf]" : sizeMultiplier === 0.5 ? "text-[#f5c542]" : "text-[#ff2a6d]"}>
+                  {sizeMultiplier}× ({sizeMultiplier === 1 ? "FULL SIZE" : sizeMultiplier === 0.5 ? "HALF SIZE" : "PASS"})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#8fa0b8]">Adjusted Risk (1R)</span>
                 <span className="text-white">{fmtMoney(calc.riskDollars)}</span>
               </div>
               <div className="flex justify-between">
@@ -527,6 +577,128 @@ export default function StrategyBlueprint() {
                 </div>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={copyTradeTicket}
+              className="mt-3 w-full rounded-lg border border-[#00f0ff]/50 bg-[#00f0ff]/10 py-2 font-mono text-xs font-bold uppercase tracking-wider text-[#00f0ff] transition hover:bg-[#00f0ff]/20"
+            >
+              {copiedTicket ? "✓ Ticket Copied to Clipboard" : "Copy Execution Ticket"}
+            </button>
+          </div>
+        </section>
+
+        {/* Expectancy & Half-Kelly Edge Simulator + Hard Kill-Switches */}
+        <section className="mb-10 grid gap-6 lg:grid-cols-12">
+          <div className="rounded-xl border border-[#1e293b] bg-[#0f1420] p-5 lg:col-span-7">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-white">Expectancy &amp; Half-Kelly Edge Simulator</h2>
+                <p className="text-xs text-[#8fa0b8]">
+                  Stress-test the math before risking a dollar. Default matches the 1H outer-OOS win rate (46%).
+                </p>
+              </div>
+              <span
+                className={`rounded-full border px-3 py-1 font-mono text-[11px] font-bold ${
+                  edgeSim.expectancyR > 0
+                    ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/10 text-[#2dd4bf]"
+                    : "border-[#ff2a6d]/50 bg-[#ff2a6d]/10 text-[#ff2a6d]"
+                }`}
+              >
+                {edgeSim.expectancyR > 0 ? "POSITIVE EDGE" : "NO EDGE"}
+              </span>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3 font-mono text-xs">
+              <label className="block">
+                <span className="text-[#8fa0b8]">Win Rate: <strong className="text-white">{simWinRate}%</strong></span>
+                <input
+                  type="range"
+                  min={20}
+                  max={80}
+                  value={simWinRate}
+                  onChange={(e) => setSimWinRate(Number(e.target.value))}
+                  className="mt-2 w-full accent-[#00f0ff]"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[#8fa0b8]">Avg Win: <strong className="text-[#2dd4bf]">{simAvgWinR.toFixed(1)} R</strong></span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={4}
+                  step={0.1}
+                  value={simAvgWinR}
+                  onChange={(e) => setSimAvgWinR(Number(e.target.value))}
+                  className="mt-2 w-full accent-[#2dd4bf]"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[#8fa0b8]">Avg Loss: <strong className="text-[#ff2a6d]">{simAvgLossR.toFixed(1)} R</strong></span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.1}
+                  value={simAvgLossR}
+                  onChange={(e) => setSimAvgLossR(Number(e.target.value))}
+                  className="mt-2 w-full accent-[#ff2a6d]"
+                />
+              </label>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
+              <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <div className="text-[10px] uppercase text-[#8fa0b8]">Expectancy</div>
+                <div className={`mt-1 text-base font-bold ${edgeSim.expectancyR > 0 ? "text-[#2dd4bf]" : "text-[#ff2a6d]"}`}>
+                  {edgeSim.expectancyR >= 0 ? "+" : ""}{edgeSim.expectancyR.toFixed(2)} R
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <div className="text-[10px] uppercase text-[#8fa0b8]">Profit Factor</div>
+                <div className="mt-1 text-base font-bold text-white">
+                  {Number.isFinite(edgeSim.pf) ? edgeSim.pf.toFixed(2) : "∞"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <div className="text-[10px] uppercase text-[#8fa0b8]">Half-Kelly Risk</div>
+                <div className="mt-1 text-base font-bold text-[#f5c542]">
+                  {edgeSim.halfKellyPct.toFixed(1)}%
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <div className="text-[10px] uppercase text-[#8fa0b8]">100-Trade Proj.</div>
+                <div className={`mt-1 text-base font-bold ${edgeSim.proj100R >= 0 ? "text-[#00f0ff]" : "text-[#ff2a6d]"}`}>
+                  {edgeSim.proj100R >= 0 ? "+" : ""}{edgeSim.proj100R.toFixed(1)} R
+                </div>
+              </div>
+            </div>
+            <p className="mt-2 font-mono text-[11px] text-[#5b6b82]">
+              Est. 95% worst losing streak in 100 trades: {edgeSim.maxStreak95} consecutive losses. Never exceed Half-Kelly.
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#ff2a6d]/30 bg-[#0f1420] p-5 lg:col-span-5">
+            <h2 className="text-lg font-semibold text-white">Hard Desk Kill-Switches</h2>
+            <p className="mb-3 text-xs text-[#8fa0b8]">Non-negotiable institutional survival rules.</p>
+            <ul className="space-y-2.5 text-xs">
+              <li className="flex items-start justify-between gap-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <span className="font-semibold text-white">Daily Loss Cap</span>
+                <span className="font-mono font-bold text-[#ff2a6d]">-2.0 R → STOP</span>
+              </li>
+              <li className="flex items-start justify-between gap-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <span className="font-semibold text-white">Weekly Drawdown Cap</span>
+                <span className="font-mono font-bold text-[#ff2a6d]">-5.0 R → PAUSE</span>
+              </li>
+              <li className="flex items-start justify-between gap-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <span className="font-semibold text-white">Cost-Drag Gate</span>
+                <span className="font-mono font-bold text-[#f5c542]">&gt; 15% of 1R → PASS</span>
+              </li>
+              <li className="flex items-start justify-between gap-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
+                <span className="font-semibold text-white">Tier-1 News Blackout</span>
+                <span className="font-mono font-bold text-[#00f0ff]">±15 min CPI/NFP/FOMC</span>
+              </li>
+            </ul>
           </div>
         </section>
 
