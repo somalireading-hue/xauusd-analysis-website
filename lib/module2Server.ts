@@ -15,7 +15,13 @@
 
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
 import { getAnonClient } from "./supabase"
-import { readCtraderM5Bars } from "./ctraderSpot"
+import { CTRADER_SPOT_SOURCE, CTRADER_STORED_SYMBOL, pickCtraderEnvironment, readCtraderM5Bars } from "./ctraderSpot"
+import {
+  fetchPagedSpotBars,
+  mergeSpotBarLists,
+  summarizeSpotCoverage,
+  type SpotCoverage,
+} from "./spotHistory"
 import { prepareModule2Bars, type M2Bar } from "./module2"
 
 export interface M2DataQuality {
@@ -167,6 +173,150 @@ async function fetchModule2FromService(): Promise<M2ServerResult> {
     }
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Configurable-range history (FPT long-history workflow)               */
+/*                                                                     */
+/* Additive: getModule2SpotHistory above is unchanged (Module 2 keeps  */
+/* its latest-5,000 behaviour). This fetcher serves explicit date      */
+/* ranges via safe PostgREST pagination on the SAME cTrader database   */
+/* source (single picked environment, like the Module 2 path), merged  */
+/* with the M1-derived tail when the range reaches the present, and    */
+/* falling back to the Twelve Data service only when the database has  */
+/* no bars at all. Sources are never mixed within one payload beyond   */
+/* the two cTrader representations (stored M5 + M1 tail), which the    */
+/* existing readCtraderM5Bars already unions the same way. Partial     */
+/* retrieval is reported via coverage.complete=false + error notes.    */
+/* ------------------------------------------------------------------ */
+
+export interface SpotHistoryRangeResult {
+  ok: boolean
+  bars: M2Bar[]
+  provider: "ctrader-db" | "twelvedata" | null
+  fetchedAt: string | null
+  coverage: SpotCoverage | null
+  error: string | null
+}
+
+const rangeInflight = new Map<string, Promise<SpotHistoryRangeResult>>()
+
+export async function getSpotHistoryRange(opts: {
+  fromSec: number
+  toSec: number
+  maxBars?: number
+}): Promise<SpotHistoryRangeResult> {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const effectiveTo = Math.min(Math.floor(opts.toSec), Math.floor(nowSec / 300) * 300)
+  const fromSec = Math.min(Math.floor(opts.fromSec), effectiveTo - 300)
+  const maxBars = Math.min(150000, Math.max(100, Math.floor(opts.maxBars ?? 100000)))
+  const key = `${fromSec}:${effectiveTo}:${maxBars}`
+  const existing = rangeInflight.get(key)
+  if (existing) return existing
+
+  const promise = (async (): Promise<SpotHistoryRangeResult> => {
+    let bars: M2Bar[] = []
+    let provider: SpotHistoryRangeResult["provider"] = null
+    let fetchedAt: string | null = null
+    let truncated = false
+    let partialError: string | null = null
+
+    try {
+      const supabase = getAnonClient()
+      if (supabase) {
+        const environment = await pickCtraderEnvironment(supabase, "M5").catch(() => null)
+        if (environment) {
+          const fromIso = new Date(fromSec * 1000).toISOString()
+          const toIso = new Date(effectiveTo * 1000).toISOString()
+          let maxFetchedAt: string | null = null
+          const fetchPage = async (offset: number, limit: number): Promise<M2Bar[]> => {
+            const { data, error } = await supabase
+              .from("xauusd_analysis_candles")
+              .select("ts,o,h,l,c,fetched_at")
+              .eq("source", CTRADER_SPOT_SOURCE)
+              .eq("environment", environment)
+              .eq("symbol", CTRADER_STORED_SYMBOL)
+              .eq("period", "M5")
+              .gte("ts", fromIso)
+              .lt("ts", toIso)
+              .order("ts", { ascending: true })
+              .range(offset, offset + limit - 1)
+            if (error) throw new Error(safeErrorMessage(error.message ?? "cTrader range query failed"))
+            const rows = Array.isArray(data) ? data : []
+            const mapped: M2Bar[] = []
+            for (const row of rows as Array<Record<string, unknown>>) {
+              if (typeof row.fetched_at === "string" && (!maxFetchedAt || row.fetched_at > maxFetchedAt)) {
+                maxFetchedAt = row.fetched_at
+              }
+              const time = Math.floor(Date.parse(String(row.ts ?? "")) / 1000)
+              if (!Number.isFinite(time) || time <= 0) continue
+              mapped.push({ time, open: Number(row.o), high: Number(row.h), low: Number(row.l), close: Number(row.c) })
+            }
+            return mapped
+          }
+          const paged = await fetchPagedSpotBars(fetchPage, {
+            pageSize: 1000,
+            maxBars,
+            fromSec,
+            toSec: effectiveTo,
+          })
+          bars = paged.bars
+          truncated = paged.truncated
+          partialError = paged.error
+          fetchedAt = maxFetchedAt
+          if (bars.length > 0) provider = "ctrader-db"
+        }
+      }
+
+      // M1-derived tail (same union readCtraderM5Bars performs), only from the
+      // cTrader path — never merged with a Twelve Data fallback payload.
+      const tail = await getModule2SpotHistory().catch(() => null)
+      if (tail?.ok && tail.provider === "ctrader-db") {
+        const tailBars = tail.bars.filter((b) => b.time >= fromSec && b.time < effectiveTo)
+        if (tailBars.length > 0) {
+          bars = mergeSpotBarLists(bars, tailBars)
+          provider = "ctrader-db"
+          fetchedAt = fetchedAt ?? tail.fetchedAt
+        }
+      }
+
+      // Emergency fallback only when the cTrader database contributed nothing.
+      if (bars.length === 0) {
+        const svc = await fetchModule2FromService().catch(() => null)
+        if (svc?.ok) {
+          bars = svc.bars.filter((b) => b.time >= fromSec && b.time < effectiveTo)
+          if (bars.length > 0) {
+            provider = "twelvedata"
+            fetchedAt = svc.fetchedAt
+            partialError = "cTrader database empty for this range; showing the latest Twelve Data service window only (coverage is partial)"
+          }
+        }
+      }
+    } catch {
+      partialError = partialError ?? "Spot history range fetch failed"
+    }
+
+    const validated = prepareModule2Bars(bars, effectiveTo)
+    const coverage = summarizeSpotCoverage(validated, fromSec, effectiveTo, { intervalSec: 300, truncated })
+    const ok = validated.length > 0
+    return {
+      ok,
+      bars: validated,
+      provider: ok ? provider : null,
+      fetchedAt,
+      coverage,
+      error: ok
+        ? partialError
+        : partialError ?? "No XAU/USD spot bars available in the requested range",
+    }
+  })()
+
+  rangeInflight.set(key, promise)
+  try {
+    return await promise
+  } finally {
+    rangeInflight.delete(key)
   }
 }
 
