@@ -415,7 +415,7 @@ export default function Module2Panel({
     const zones: ZoneSpec[] = []
     const markers: ChartMarker[] = []
     const verticalLines: ChartVerticalLine[] = [
-      { time: ctx.midnight, color: "#f59e0b", title: "00:00 NY Open", dashed: true, labelPriority: 20 },
+      { time: ctx.midnight, color: "#f59e0b", title: "00:00 NY Midnight (midO)", dashed: true, labelPriority: 20 },
       { time: ctx.judasEnd, color: "#a78bfa", title: `${p2(opts.judasEndHour)}:00 NY Judas end`, dashed: true, labelPriority: 12 },
       { time: ctx.exitTime, color: "#f43f5e", title: `${p2(opts.exitHour)}:00 NY Lunch exit`, dashed: true, labelPriority: 18 },
       { time: ctx.asianStart, color: "#38bdf8", title: `${p2(M2_ASIAN_START_HOUR)}:00 NY Asian start`, dashed: false, labelPriority: 8 },
@@ -434,7 +434,7 @@ export default function Module2Panel({
       lines.push({ price: ctx.asian.low, color: "#38bdf8", title: "ARL", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
     }
     if (ctx.midO != null) {
-      lines.push({ price: ctx.midO, color: "#f59e0b", title: "O (00:00 NY)", lineStyle: LineStyle.Solid, axisLabelVisible: false })
+      lines.push({ price: ctx.midO, color: "#f59e0b", title: "midO (00:00 NY)", lineStyle: LineStyle.Solid, axisLabelVisible: false })
     }
     // Module 2 PDH/PDL are NY weekday 00:00-24:00 levels (not the spot UTC-day PDH) — open the M2 pool explainer.
     if (ctx.pools.pdh != null) lines.push({ price: ctx.pools.pdh, color: "#fb923c", title: "PDH", guideKey: "m2-pools", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
@@ -1148,7 +1148,7 @@ export default function Module2Panel({
             <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="ARL" context={`Asian low (19:00–00:00 NY): ${money(ctx.asian.low)}`} className="label-tip-plain" /></span><strong>{money(ctx.asian.low)}</strong></div>
             <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="AR width" context={`AR width = ${ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"} (${ctx.asian.count}/60 Asian bars)`} className="label-tip-plain" /></span><strong>{ctx.asian.width != null ? `$${money(ctx.asian.width)}` : "—"}</strong></div>
             <div><span><LabelInfoTriggerButton labelKey="m2-ar" label="Asian 5m bars" context={`Closed Asian 5m bars counted: ${ctx.asian.count} (needs ≥60)`} className="label-tip-plain" /></span><strong className={ctx.asian.count < M2_MIN_ASIAN_BARS ? "m2-bad" : "m2-ok"}>{ctx.asian.count}/60</strong></div>
-            <div><span><LabelInfoTriggerButton labelKey="m2-mido" label="midO (00:00)" context={`00:00 NY open (midO): ${money(ctx.midO)}`} className="label-tip-plain" /></span><strong>{money(ctx.midO)}</strong></div>
+            <div><span><LabelInfoTriggerButton labelKey="m2-mido" label="midO (00:00)" context={`00:00 NY midnight open (midO) — strategy day start, not the 08:00/09:30 ET market open: ${money(ctx.midO)}`} className="label-tip-plain" /></span><strong>{money(ctx.midO)}</strong></div>
           </div>
           <div className="m2-tap-links-row">
             <LabelInfoTriggerButton labelKey="m2-windows" label="Explain session windows" className="m2-tap-link-btn" />
