@@ -1,4 +1,4 @@
 {
   "mode": "compare",
-  "note": "London-range vs asian-pool comparison, selection period only. Old grid results reused from saved stats run 52209361155. Resume-capable checkpoints in ctrader_meta m2_london_compare."
+  "note": "London comparison v2: compare step fixed in workflow; reps backtest = last 6 months of selection only; gate counts/trade distributions full selection vs saved old results."
 }
