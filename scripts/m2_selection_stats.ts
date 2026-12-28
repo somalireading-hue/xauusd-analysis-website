@@ -72,6 +72,15 @@ async function storeSummary(ref: string, key: string, value: unknown): Promise<v
   if (!res.ok) throw new Error(`meta store failed http=${res.status}`)
 }
 
+interface RunFailure { pass: string; index: number; branch: string; message: string }
+const failures: RunFailure[] = []
+const progress = { stage: "init", diagDone: 0, btDone: 0, total: 0 }
+
+function famKeyOf(def: C.M2CombinationDef): "stophunt" | "fvg-mss" | "fvg-limitce" {
+  if (def.branch === "stophunt") return "stophunt"
+  return def.config.fvgEntry === "limit-ce" ? "fvg-limitce" : "fvg-mss"
+}
+
 function median(sortedAsc: number[]): number {
   if (!sortedAsc.length) return 0
   const m = Math.floor(sortedAsc.length / 2)
@@ -124,7 +133,28 @@ async function main(): Promise<void> {
 
   const prepared = E.prepareModule2Bars(bars)
   const total = C.totalModule2Combinations()
+  progress.total = total
   console.log(`CONFIGS total=${total}`)
+
+  const checkpoint = async (stage: string, extra: Record<string, unknown> = {}) => {
+    progress.stage = stage
+    try {
+      await storeSummary(ref, key, {
+        stage, pinnedAt: split.pinnedAt, selection: split.selection,
+        bars: bars.length, duplicates, diagDone: progress.diagDone, btDone: progress.btDone,
+        total: progress.total, failures: failures.slice(0, 50), failureCount: failures.length,
+        ...extra,
+      })
+      console.log(`CHECKPOINT ${stage} diag=${progress.diagDone} bt=${progress.btDone} failures=${failures.length}`)
+    } catch (e) {
+      console.log(`CHECKPOINT_STORE_FAILED ${stage}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  await checkpoint("bars-loaded", {
+    firstBarUtc: new Date(bars[0].time * 1000).toISOString(),
+    lastBarUtc: new Date(bars[bars.length - 1].time * 1000).toISOString(),
+    gaps: { gt5m_le30m: gap5to30, gt30m_le26h: gap30to26h, gt26h: gapOver26h, top: topGaps },
+  })
 
   // ---- diagnostic pass (gate distribution, all configs) ----
   type Fam = "stophunt" | "fvg-mss" | "fvg-limitce"
@@ -143,19 +173,28 @@ async function main(): Promise<void> {
   for (let i = 0; i < total; i++) {
     const def = C.decodeModule2Combination(i)
     const opts = C.resolvedOptionsForConfig(def.config, COST_PER_OZ)
-    const hist = E.diagnoseModule2History(prepared, opts)
+    let hist: ReturnType<typeof E.diagnoseModule2History>
+    try {
+      hist = E.diagnoseModule2History(prepared, opts)
+    } catch (e) {
+      failures.push({ pass: "diagnose", index: i, branch: famKeyOf(def), message: (e instanceof Error ? e.message : String(e)).slice(0, 200) })
+      progress.diagDone = i + 1
+      continue
+    }
+    progress.diagDone = i + 1
     if (i === 0) diagNonTestableDays = hist.days.filter((d) => !d.testable && d.dayGate && DATA_CODES.has(d.dayGate.code)).length
     for (const fam of ["stophunt", "fvg-mss", "fvg-limitce"] as Fam[]) {
       const pf = hist.totals.perFamily[fam]
       diagAgg[fam].signalDays += pf.signalDays
       diagAgg[fam].blockedDays += pf.blockedDays
       for (const r of pf.reasons) diagAgg[fam].reasons.set(r.code, (diagAgg[fam].reasons.get(r.code) ?? 0) + r.count)
-      if (def.branch === fam) {
+      if (famKeyOf(def) === fam) {
         for (const r of pf.reasons) ownFamFirstGate[fam].set(r.code, (ownFamFirstGate[fam].get(r.code) ?? 0) + r.count)
         if (pf.signalDays > 0) ownFamFirstGate[fam].set("__signal__", (ownFamFirstGate[fam].get("__signal__") ?? 0) + pf.signalDays)
       }
     }
     if ((i + 1) % 468 === 0) console.log(`DIAG ${i + 1}/${total} elapsedSec=${((Date.now() - t0) / 1000).toFixed(0)}`)
+    if ((i + 1) % 156 === 0) await checkpoint("diagnostic-partial")
   }
   console.log(`DIAG_DONE nonTestableDays_firstConfig=${diagNonTestableDays} elapsedSec=${((Date.now() - t0) / 1000).toFixed(0)}`)
 
@@ -187,6 +226,8 @@ async function main(): Promise<void> {
       },
     },
     elapsedSecAtDiagDone: Math.round((Date.now() - t0) / 1000),
+    failures: failures.slice(0, 50),
+    failureCount: failures.length,
   }
   await storeSummary(ref, key, summaryDiag)
   console.log("STORED stage=diagnostic-done")
@@ -195,11 +236,19 @@ async function main(): Promise<void> {
   const btAgg: Record<string, { configs: number; zeroTrade: number; tradesPerConfig: number[]; distinctLists: Set<string> }> = {}
   for (let i = 0; i < total; i++) {
     const def = C.decodeModule2Combination(i)
-    const fam = def.branch
+    const fam = famKeyOf(def)
     btAgg[fam] ??= { configs: 0, zeroTrade: 0, tradesPerConfig: [], distinctLists: new Set() }
     const a = btAgg[fam]
     a.configs++
-    const bt = E.backtestModule2(prepared, C.resolvedOptionsForConfig(def.config, COST_PER_OZ))
+    let bt: ReturnType<typeof E.backtestModule2>
+    try {
+      bt = E.backtestModule2(prepared, C.resolvedOptionsForConfig(def.config, COST_PER_OZ))
+    } catch (e) {
+      failures.push({ pass: "backtest", index: i, branch: fam, message: (e instanceof Error ? e.message : String(e)).slice(0, 200) })
+      progress.btDone = i + 1
+      continue
+    }
+    progress.btDone = i + 1
     const n = bt.trades.length
     a.tradesPerConfig.push(n)
     if (n === 0) a.zeroTrade++
@@ -208,6 +257,7 @@ async function main(): Promise<void> {
       .digest("hex")
     a.distinctLists.add(h)
     if ((i + 1) % 468 === 0) console.log(`BT ${i + 1}/${total} elapsedSec=${((Date.now() - t0) / 1000).toFixed(0)}`)
+    if ((i + 1) % 312 === 0) await checkpoint("backtest-partial")
   }
   const backtest: Record<string, unknown> = {}
   let totalDistinct = 0
@@ -236,7 +286,13 @@ async function main(): Promise<void> {
   console.log(`DONE stage=complete elapsedSec=${finalSummary.elapsedSecTotal}`)
 }
 
-main().catch((e) => {
-  console.error(`STATS_FAILED ${e instanceof Error ? e.message : String(e)}`)
+main().catch(async (e) => {
+  const msg = e instanceof Error ? e.message : String(e)
+  console.error(`STATS_FAILED ${msg}`)
+  try {
+    await storeSummary(env("SUPABASE_PROJECT_REF"), env("SUPABASE_SERVICE_ROLE_KEY"), {
+      stage: "failed", progress, failures: failures.slice(0, 50), failureCount: failures.length, error: msg.slice(0, 500),
+    })
+  } catch { /* best effort */ }
   process.exit(1)
 })
