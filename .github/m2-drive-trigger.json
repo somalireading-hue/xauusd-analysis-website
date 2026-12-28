@@ -1,4 +1,4 @@
 {
-  "mode": "stats",
-  "note": "Selection stats v2 (hardened script 3b52e2b): checkpoints + per-config error capture. Selection only, no ranking."
+  "mode": "compare",
+  "note": "London-range vs asian-pool comparison, selection period only. Old grid results reused from saved stats run 52209361155. Resume-capable checkpoints in ctrader_meta m2_london_compare."
 }
