@@ -6,11 +6,12 @@
       "path": "/api/cron/scan-xauusd",
       "schedule": "*/15 * * * *",
       "requestMethod": "GET"
-    },
-    "swarm-run": {
-      "path": "/api/swarm",
-      "schedule": "*/15 * * * *",
-      "requestMethod": "GET"
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/swarm",
+      "schedule": "0 20 * * *"
+    }
+  ]
 }
