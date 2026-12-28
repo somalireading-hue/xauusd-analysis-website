@@ -183,16 +183,29 @@ export function stage1(bars: M2Bar[]): SweepResult[] {
 /* Stage 2 — exit/risk sweep on top structural combos                 */
 /* ------------------------------------------------------------------ */
 
-export function stage2(bars: M2Bar[], topStructural: SweepResult[], topN = 3): SweepResult[] {
+export interface Stage2Grid {
+  buffers?: readonly number[]
+  costs?: readonly number[]
+  tp1s?: readonly number[]
+  tp2s?: readonly number[]
+  targetRs?: readonly number[]
+}
+
+export function stage2(
+  bars: M2Bar[],
+  topStructural: SweepResult[],
+  topN = 3,
+  grid?: Stage2Grid,
+): SweepResult[] {
   const base = topStructural.slice(0, topN)
   const results: SweepResult[] = []
   const targetModes = ["ch11", "fixed-r", "liquidity", "adr5"] as const
   const slAnchors = ["judas-extreme", "fvg-edge"] as const
-  const buffers = [0, 0.5] as const
-  const costs = [0.30, 0.45, 0.60] as const
-  const tp1s = [15, 25, 35] as const
-  const tp2s = [35, 45] as const
-  const targetRs = [1.5, 2, 3] as const
+  const buffers = grid?.buffers ?? [0, 0.5]
+  const costs = grid?.costs ?? [0.30, 0.45, 0.60]
+  const tp1s = grid?.tp1s ?? [15, 25, 35]
+  const tp2s = grid?.tp2s ?? [35, 45]
+  const targetRs = grid?.targetRs ?? [1.5, 2, 3]
 
   for (const baseCombo of base) {
     const baseCfg = baseCombo.config as Partial<Module2Options>
@@ -277,7 +290,13 @@ export function walkForward(
 /* Main orchestrator                                                  */
 /* ------------------------------------------------------------------ */
 
-export function runSwarm(rawBars: M2Bar[]): SwarmOutput {
+export interface SwarmConfig {
+  stage2TopN?: number
+  stage2Grid?: Stage2Grid
+  wfTopN?: number
+}
+
+export function runSwarm(rawBars: M2Bar[], config: SwarmConfig = {}): SwarmOutput {
   const bars = prepareModule2Bars(rawBars)
 
   const firstDate = new Date(bars[0].time * 1000).toISOString()
@@ -289,12 +308,14 @@ export function runSwarm(rawBars: M2Bar[]): SwarmOutput {
     if (a.passesAll !== b.passesAll) return a.passesAll ? -1 : 1
     return b.trades - a.trades
   })
-  const topStructural = s1Ranked.slice(0, 5)
-  const s2 = stage2(bars, topStructural, 5)
+  const topStructuralN = config.stage2TopN ?? 5
+  const topStructural = s1Ranked.slice(0, topStructuralN)
+  const s2 = stage2(bars, topStructural, topStructuralN, config.stage2Grid)
   const s2Passing = s2.filter((r) => r.passesAll)
 
   const allPassing = [...s1Passing, ...s2Passing].sort((a, b) => b.avgNetR - a.avgNetR)
-  const wf = walkForward(bars, allPassing, 20)
+  const wfTopN = config.wfTopN ?? 20
+  const wf = walkForward(bars, allPassing, wfTopN)
   const robust = wf.filter((w) => w.robust)
 
   const finalRanked = [...allPassing].sort((a, b) => {
