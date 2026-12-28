@@ -13,13 +13,14 @@ import {
 import { useOptionalCurrentQuoteState, utcClock } from "@/app/components/CurrentQuotes"
 import SpotTicker from "@/app/components/SpotTicker"
 
-export type DeskTabId = "charts" | "po3" | "m2" | "lab"
+export type DeskTabId = "charts" | "po3" | "m2" | "fpt" | "lab"
 export type DeskChartSubId = "hms" | "liquidity" | "waves" | "signals"
 
 const MAIN_TABS: Array<{ id: DeskTabId; label: string; hint: string }> = [
   { id: "charts", label: "Charts", hint: "4 views" },
   { id: "po3", label: "Power of 3", hint: "1H" },
   { id: "m2", label: "Module 2", hint: "5m" },
+  { id: "fpt", label: "FPT · Fair Price Theory", hint: "18:00/20:00 NY" },
   { id: "lab", label: "Strategy Lab", hint: "Backtests" },
 ]
 
@@ -30,7 +31,7 @@ const CHART_SUBS: Array<{ id: DeskChartSubId; label: string; short: string; pane
   { id: "signals", label: "Signals", short: "Signals", paneClass: "signals" },
 ]
 
-const VALID_TABS: DeskTabId[] = ["charts", "po3", "m2", "lab"]
+const VALID_TABS: DeskTabId[] = ["charts", "po3", "m2", "fpt", "lab"]
 const VALID_SUBS: DeskChartSubId[] = ["hms", "liquidity", "waves", "signals"]
 
 /** Compact live spot ticker in the sticky header — shares CurrentQuoteProvider's single poll cycle. */
@@ -90,6 +91,7 @@ export interface DeskShellProps {
   signalsPane: ReactNode
   po3Slot: ReactNode
   m2Slot: ReactNode
+  fptSlot: ReactNode
   strategyLabSlot: ReactNode
 }
 
@@ -98,6 +100,7 @@ function tabFromHash(hash: string): { tab?: DeskTabId; sub?: DeskChartSubId } {
   if (clean === "strategy-lab") return { tab: "lab" }
   if (clean === "power-of-3") return { tab: "po3" }
   if (clean === "inside-the-circle-module-2") return { tab: "m2" }
+  if (clean === "fair-price-theory") return { tab: "fpt" }
   if (clean === "hms" || clean === "liquidity" || clean === "waves" || clean === "signals") {
     return { tab: "charts", sub: clean }
   }
@@ -138,6 +141,7 @@ export default function DeskShell(props: DeskShellProps) {
     signalsPane,
     po3Slot,
     m2Slot,
+    fptSlot,
     strategyLabSlot,
   } = props
 
@@ -247,6 +251,12 @@ export default function DeskShell(props: DeskShellProps) {
         scrollToElementId("inside-the-circle-module-2")
         return
       }
+      if (id === "fair-price-theory") {
+        e.preventDefault()
+        selectMainTab("fpt")
+        scrollToElementId("fair-price-theory")
+        return
+      }
       if (id === "hms" || id === "liquidity" || id === "waves" || id === "signals") {
         e.preventDefault()
         setActiveTab("charts")
@@ -302,7 +312,9 @@ export default function DeskShell(props: DeskShellProps) {
         ? "Power of 3 on 1H candles · tap O, A, M, R, D, entry, stop or bias for plain-English help"
         : activeTab === "m2"
           ? "Module 2 on closed 5m spot candles · NY time · Borama clocks shown · tap labels for help"
-          : "Strategy Lab — hypothetical 9-account backtests & paper journal"
+          : activeTab === "fpt"
+            ? "FPT — 18:00/20:00 NY fair-price references · simulated research signals only · no live orders"
+            : "Strategy Lab — hypothetical 9-account backtests & paper journal"
 
   return (
     <div className="desk-shell">
@@ -443,7 +455,18 @@ export default function DeskShell(props: DeskShellProps) {
         {visitedTabs.has("m2") ? m2Slot : null}
       </div>
 
-      {/* ---------------- TAB 4: STRATEGY LAB ---------------- */}
+      {/* ---------------- TAB 4: FPT · FAIR PRICE THEORY ---------------- */}
+      <div
+        className="desk-tab-panel desk-fpt-panel"
+        id="desk-panel-fpt"
+        role="tabpanel"
+        aria-labelledby="desk-tab-btn-fpt"
+        hidden={activeTab !== "fpt"}
+      >
+        {visitedTabs.has("fpt") ? fptSlot : null}
+      </div>
+
+      {/* ---------------- TAB 5: STRATEGY LAB ---------------- */}
       <div
         className="desk-tab-panel desk-lab-panel"
         id="desk-panel-lab"
