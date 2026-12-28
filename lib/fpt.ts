@@ -172,7 +172,21 @@ export interface FptTrade {
   exitPrice: number
   filledExitPrice: number
   exitTime: number
-  exitReason: "stop-loss" | "take-profit" | "session-end" | "stop-loss (same-bar SL-first)" | "take-profit (gap-through open)"
+  exitReason:
+    | "stop-loss"
+    | "take-profit"
+    | "session-end"
+    | "stop-loss (same-bar SL-first)"
+    | "take-profit (gap-through open)"
+    | "unresolved-data-end"
+  /**
+   * True ONLY when an exit was verified against actual bars: stop/target hit,
+   * or a session-end liquidation where the final session bar is present in the
+   * data. False = position still open when the data ended (unresolved); then
+   * exitPrice/exitTime/resultR are an observable mark-to-market, NOT a realised
+   * exit, and the trade must be excluded from all closed-trade statistics.
+   */
+  closed: boolean
   resultR: number
   maeR: number
   mfeR: number
@@ -227,6 +241,8 @@ export interface FptSubsetMetrics {
 }
 
 export interface FptMetrics extends FptSubsetMetrics {
+  /** Open/unresolved trades excluded from every closed-trade statistic in this object. */
+  unresolved: number
   maxDrawdownR: number
   maxConsecLosses: number
   avgHoldingBars: number
@@ -247,7 +263,11 @@ export interface FptAnalysis {
   strategyId: typeof FPT_STRATEGY_ID
   config: FptConfig
   days: FptDay[]
+  /** All trades (closed + unresolved), sorted by entry time. */
   trades: FptTrade[]
+  /** Subset of `trades` still open at data end (closed === false). Excluded from metrics. */
+  openTrades: FptTrade[]
+  /** Closed-trade statistics only (unresolved trades excluded). */
   metrics: FptMetrics
   intervalSeconds: number
   barCount: number
@@ -427,6 +447,7 @@ function buildTrade(
   def: (typeof FPT_SETUP_DEFS)[number],
   req: TradeRequest,
   meta: { instrument: string; provider: string },
+  sessionEndVerified: boolean,
 ): BuildResult {
   const sign = req.direction === "bullish" ? 1 : -1
   const costPerSide = cfg.spread / 2 + cfg.slippage
@@ -453,6 +474,7 @@ function buildTrade(
   let exitRaw: number | null = null
   let exitIdx = -1
   let exitReason: FptTrade["exitReason"] = "session-end"
+  let closed = true
   let maeR = 0
   let mfeR = 0
   const lastIdx = Math.min(windowEndIndex, bars.length - 1)
@@ -481,7 +503,16 @@ function buildTrade(
   if (exitRaw == null || exitIdx < 0) {
     exitIdx = lastIdx
     exitRaw = bars[lastIdx].close
-    exitReason = "session-end"
+    if (sessionEndVerified) {
+      exitReason = "session-end"
+    } else {
+      // CRITICAL: the data ended before this session completed, so there is
+      // NO verified exit. The position is still open — exitPrice/exitTime and
+      // resultR below are a mark-to-market at the last observable bar, never a
+      // realised result. closed=false keeps it out of closed-trade statistics.
+      exitReason = "unresolved-data-end"
+      closed = false
+    }
   }
   const filledExit = exitRaw - sign * costPerSide
   const resultR = (sign * (filledExit - filledEntry)) / riskDenom
@@ -514,6 +545,7 @@ function buildTrade(
       filledExitPrice: filledExit,
       exitTime: bars[exitIdx].time,
       exitReason,
+      closed,
       resultR,
       maeR,
       mfeR,
@@ -553,7 +585,12 @@ function subsetMetrics(trades: FptTrade[]): FptSubsetMetrics {
 }
 
 export function computeFptMetrics(trades: FptTrade[]): FptMetrics {
-  const sorted = [...trades].sort((a, b) => a.entryTime - b.entryTime || a.sessionDate.localeCompare(b.sessionDate))
+  const allSorted = [...trades].sort((a, b) => a.entryTime - b.entryTime || a.sessionDate.localeCompare(b.sessionDate))
+  // Only verified exits count as realised results. Unresolved (still-open)
+  // trades are excluded from win rate, profit factor, expectancy, drawdown
+  // and every other closed-trade statistic; they are counted separately.
+  const sorted = allSorted.filter((t) => t.closed)
+  const unresolved = allSorted.length - sorted.length
   const base = subsetMetrics(sorted)
   let cum = 0
   let peak = 0
@@ -582,6 +619,7 @@ export function computeFptMetrics(trades: FptTrade[]): FptMetrics {
   const n = sorted.length
   return {
     ...base,
+    unresolved,
     maxDrawdownR,
     maxConsecLosses,
     avgHoldingBars: n ? holding / n : 0,
@@ -600,7 +638,8 @@ export function computeFptMetrics(trades: FptTrade[]): FptMetrics {
 }
 
 export function fptEquityCurve(trades: FptTrade[]): Array<{ time: number; cumR: number }> {
-  const sorted = [...trades].sort((a, b) => a.entryTime - b.entryTime)
+  // Realised equity only: unresolved trades have no realised P&L yet.
+  const sorted = trades.filter((t) => t.closed).sort((a, b) => a.entryTime - b.entryTime)
   let cum = 0
   return sorted.map((t) => {
     cum += t.resultR
@@ -613,24 +652,34 @@ export function splitFptInOut(
   trades: FptTrade[],
   oosFraction = 0.3,
 ): { oosStartDate: string | null; inSample: FptTrade[]; outOfSample: FptTrade[] } {
-  const dates = [...new Set(trades.map((t) => t.sessionDate))].sort()
-  if (dates.length < 2) return { oosStartDate: null, inSample: [...trades], outOfSample: [] }
+  // Closed trades only: unresolved positions are not realised results and
+  // must not pollute either segment.
+  const closedTrades = trades.filter((t) => t.closed)
+  const dates = [...new Set(closedTrades.map((t) => t.sessionDate))].sort()
+  if (dates.length < 2) return { oosStartDate: null, inSample: [...closedTrades], outOfSample: [] }
   const frac = Math.min(0.9, Math.max(0.05, oosFraction))
   const cutIdx = Math.min(dates.length - 1, Math.max(1, Math.floor(dates.length * (1 - frac))))
   const oosStartDate = dates[cutIdx]
   return {
     oosStartDate,
-    inSample: trades.filter((t) => t.sessionDate < oosStartDate),
-    outOfSample: trades.filter((t) => t.sessionDate >= oosStartDate),
+    inSample: closedTrades.filter((t) => t.sessionDate < oosStartDate),
+    outOfSample: closedTrades.filter((t) => t.sessionDate >= oosStartDate),
   }
 }
 
-/** Expanding-window walk-forward: `folds` chronological test segments, each preceded by all prior data as train. */
+/**
+ * Rolling out-of-sample evaluation at FIXED parameters: `folds` chronological
+ * test segments evaluated with the same configuration throughout. This performs
+ * NO training or parameter selection, so it is not walk-forward optimisation —
+ * use walkForwardFptOptimized for genuine train-select-lock-test validation.
+ * Closed trades only.
+ */
 export function walkForwardFpt(
   trades: FptTrade[],
   folds = 3,
 ): Array<{ fold: number; trainEndDate: string; testStartDate: string; testEndDate: string; testTrades: number; metrics: FptSubsetMetrics }> {
-  const dates = [...new Set(trades.map((t) => t.sessionDate))].sort()
+  const closedTrades = trades.filter((t) => t.closed)
+  const dates = [...new Set(closedTrades.map((t) => t.sessionDate))].sort()
   if (dates.length < 2 || folds < 1) return []
   const segments = folds + 1
   const bounds: number[] = []
@@ -639,7 +688,7 @@ export function walkForwardFpt(
   for (let f = 1; f <= folds; f++) {
     const testDates = dates.slice(bounds[f], bounds[f + 1])
     if (!testDates.length) continue
-    const test = trades.filter((t) => t.sessionDate >= testDates[0] && t.sessionDate <= testDates[testDates.length - 1])
+    const test = closedTrades.filter((t) => t.sessionDate >= testDates[0] && t.sessionDate <= testDates[testDates.length - 1])
     out.push({
       fold: f,
       trainEndDate: dates[bounds[f] - 1] ?? testDates[0],
@@ -684,6 +733,7 @@ export function analyzeFpt(
       config: cfg,
       days: [],
       trades: [],
+      openTrades: [],
       metrics: emptyMetrics,
       intervalSeconds,
       barCount: bars.length,
@@ -703,9 +753,16 @@ export function analyzeFpt(
 
   const firstDate = nyWallParts(bars[0].time).date
   const lastDate = nyWallParts(bars[bars.length - 1].time).date
+  const isSundayDateStr = (dateStr: string): boolean =>
+    new Date(Date.UTC(...dateStr.split("-").map((v, i) => (i === 1 ? Number(v) - 1 : Number(v))) as [number, number, number])).getUTCDay() === 0
+
   const sessionDates: string[] = []
   for (let d = addDaysDate(firstDate, -2); d <= addDaysDate(lastDate, 2); d = addDaysDate(d, 1)) {
     if (!isWeekdayDate(d)) continue
+    // Sunday-reopen sessions (Monday sessionDate whose window opens Sunday
+    // 18:00 America/New_York) are excluded entirely when disabled: no day
+    // entry, no setups, no trades for that session.
+    if (!cfg.includeSundayReopen && isSundayDateStr(addDaysDate(d, -1))) continue
     const start = nyEpoch(addDaysDate(d, -1), 18, 0)
     const end = nyEpoch(d, cfg.sessionEndHour, 0)
     if (end <= bars[0].time || start > bars[bars.length - 1].time) continue
@@ -719,7 +776,7 @@ export function analyzeFpt(
     const prevDate = addDaysDate(sessionDate, -1)
     const windowStart = nyEpoch(prevDate, 18, 0)
     const windowEnd = nyEpoch(sessionDate, cfg.sessionEndHour, 0)
-    const isSundayReopen = new Date(Date.UTC(...prevDate.split("-").map((v, i) => (i === 1 ? Number(v) - 1 : Number(v))) as [number, number, number])).getUTCDay() === 0
+    const isSundayReopen = isSundayDateStr(prevDate)
 
     const refAt = (dateStr: string, hour: number): FptReference | null => {
       const t = nyEpoch(dateStr, hour, 0)
@@ -769,6 +826,11 @@ export function analyzeFpt(
     }
 
     const windowEndIdx = bars.reduce((acc, b, i) => (b.time < windowEnd ? i : acc), -1)
+    // A session-end liquidation is verified ONLY when the final bar of the
+    // session (the bar ending exactly at windowEnd) is present in the data.
+    // If the dataset ends mid-session or the final candles are missing, trades
+    // that never hit SL/TP remain OPEN/unresolved instead of being force-closed.
+    const sessionEndVerified = intervalSeconds > 0 && indexByTime.has(windowEnd - intervalSeconds)
     let prior24High: number | null = null
     let prior24Low: number | null = null
     for (const b of bars) {
@@ -835,7 +897,7 @@ export function analyzeFpt(
       if (!req) {
         return { setupId: def.id, label: def.label, status: "no-setup", direction, targetLabel, checks, rejectReason, trade: null }
       }
-      const built = buildTrade(bars, cfg, windowEndIdx, dayMeta, def.id, def, req, meta)
+      const built = buildTrade(bars, cfg, windowEndIdx, dayMeta, def.id, def, req, meta, sessionEndVerified)
       if (!built.ok) {
         checks.push(check("Trade construction", false, built.reason))
         return { setupId: def.id, label: def.label, status: "rejected", direction: req.direction, targetLabel: req.targetLabel, checks, rejectReason: built.reason, trade: null }
@@ -1050,6 +1112,7 @@ export function analyzeFpt(
     config: cfg,
     days,
     trades: allTrades,
+    openTrades: allTrades.filter((t) => !t.closed),
     metrics: computeFptMetrics(allTrades),
     intervalSeconds,
     barCount: bars.length,

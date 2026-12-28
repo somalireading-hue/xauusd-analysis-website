@@ -309,6 +309,7 @@ test("FPT metrics match hand-computed values from trade records", () => {
       filledExitPrice: 100,
       exitTime: i * 100000 + 5000,
       exitReason: "take-profit",
+      closed: true,
       resultR,
       maeR: 0.5,
       mfeR: 1,
@@ -366,6 +367,8 @@ test("FPT IS/OOS split and walk-forward are chronological and reproducible", () 
       holdingBars: 1,
       maeR: 0,
       mfeR: 0,
+      closed: true,
+      exitReason: "take-profit",
     } as unknown as FptTrade)
   }
   const split = splitFptInOut(trades, 0.3)
