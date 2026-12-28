@@ -139,6 +139,7 @@ test("Module2Panel Combination Engine renders the full 10.8M space as a lazy fir
   // Full dependency-aware space, computed dynamically — never the old 40.
   assert.match(txt, /10,834,560 valid combinations/)
   assert.match(txt, /VALID COMBINATIONS/)
+  assert.match(txt, /10\.83M/) // abbreviated tile figure; full 10,834,560 shown below it
   assert.match(txt, /EVALUATED \(THIS SESSION\)/)
   assert.match(txt, /ever omitted/)
   assert.match(txt, /no shared base configuration/i)

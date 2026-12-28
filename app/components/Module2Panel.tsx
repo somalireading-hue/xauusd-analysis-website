@@ -137,6 +137,15 @@ function p2(n: number): string {
   return String(n).padStart(2, "0")
 }
 
+function fmtN(n: number): string {
+  return n.toLocaleString("en-US")
+}
+
+/** Compact tile figure: full number below the label when abbreviated (e.g. 10.83M). */
+function fmtTileN(n: number): string {
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : fmtN(n)
+}
+
 function money(n: number | null | undefined, digits = 2): string {
   if (n == null || !Number.isFinite(n)) return "—"
   return n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
@@ -504,9 +513,11 @@ export default function Module2Panel({
     else rows.sort((a, b) => a.index - b.index)
     return rows
   }, [comboBrowseMode, comboBrowseRows, comboRows, comboSort])
-  // Counts cover EVALUATED rows only — read after browse rows so same-render
-  // evaluations are included. Never extrapolated to the full space.
-  const comboCounts = comboSession.counts()
+  // ONE counter snapshot for every surface (tiles, chips, helper text, scan
+  // progress, footer) — read after browse rows so same-render evaluations are
+  // included. Covers EVALUATED rows only, never extrapolated:
+  // buy+sell+waiting+noSignal+unavailable === evaluated, always.
+  const comboStats = comboSession.stats()
   const comboMatchedTotal = comboBrowseMode ? comboSession.totalValid : comboMatchedCount
   const comboPageCount = Math.max(
     1,
@@ -713,47 +724,49 @@ export default function Module2Panel({
 
         <div className="m2-combo-tiles" aria-label="Combination signal summary">
           <div className="m2-tile m2-tile-total">
-            <strong>{comboSession.totalValid.toLocaleString("en-US")}</strong>
+            <strong>{fmtTileN(comboSession.totalValid)}</strong>
             <span>VALID COMBINATIONS</span>
+            <small className="m2-tile-full">{fmtN(comboSession.totalValid)}</small>
           </div>
           <div className="m2-tile m2-tile-evaluated">
-            <strong>{comboSession.evaluatedCount.toLocaleString("en-US")}</strong>
+            <strong>{fmtTileN(comboStats.evaluated)}</strong>
             <span>EVALUATED (THIS SESSION)</span>
+            {comboStats.evaluated >= 1_000_000 ? <small className="m2-tile-full">{fmtN(comboStats.evaluated)}</small> : null}
           </div>
           <div className="m2-tile m2-tile-buy">
-            <strong>{comboCounts.buy}</strong>
+            <strong>{fmtN(comboStats.buy)}</strong>
             <span>BUY{comboSession.delayed && !comboSession.stale ? " · delayed data" : ""}</span>
           </div>
           <div className="m2-tile m2-tile-sell">
-            <strong>{comboCounts.sell}</strong>
+            <strong>{fmtN(comboStats.sell)}</strong>
             <span>SELL{comboSession.delayed && !comboSession.stale ? " · delayed data" : ""}</span>
           </div>
           <div className="m2-tile m2-tile-wait">
-            <strong>{comboCounts.waiting}</strong>
+            <strong>{fmtN(comboStats.waiting)}</strong>
             <span>WAITING</span>
           </div>
           <div className="m2-tile m2-tile-none">
-            <strong>{comboCounts.noSignal}</strong>
+            <strong>{fmtN(comboStats.noSignal)}</strong>
             <span>NO SIGNAL</span>
           </div>
           <div className="m2-tile m2-tile-unavail">
-            <strong>{comboCounts.unavailable}</strong>
+            <strong>{fmtN(comboStats.unavailable)}</strong>
             <span>UNAVAILABLE</span>
           </div>
         </div>
         <p className="m2-dim m2-combo-counts-note">
-          BUY / SELL / WAITING / NO SIGNAL / UNAVAILABLE counts cover the {comboSession.evaluatedCount.toLocaleString("en-US")} evaluated
+          BUY / SELL / WAITING / NO SIGNAL / UNAVAILABLE counts cover the {fmtN(comboStats.evaluated)} evaluated
           rows only — use a filter below to scan the full space (chunked, with progress and cancel) for matches.
         </p>
 
         <div className="m2-combo-controls">
           <div className="m2-seg" role="group" aria-label="Filter combinations">
             <button type="button" className={comboFilter === "all" ? "active" : ""} onClick={() => { setComboFilter("all"); setComboPage(0) }}>All</button>
-            <button type="button" className={comboFilter === "BUY" ? "active" : ""} onClick={() => { setComboFilter("BUY"); setComboPage(0) }}>BUY ({comboCounts.buy})</button>
-            <button type="button" className={comboFilter === "SELL" ? "active" : ""} onClick={() => { setComboFilter("SELL"); setComboPage(0) }}>SELL ({comboCounts.sell})</button>
-            <button type="button" className={comboFilter === "waiting" ? "active" : ""} onClick={() => { setComboFilter("waiting"); setComboPage(0) }}>Waiting ({comboCounts.waiting})</button>
-            <button type="button" className={comboFilter === "no-signal" ? "active" : ""} onClick={() => { setComboFilter("no-signal"); setComboPage(0) }}>No-signal ({comboCounts.noSignal})</button>
-            <button type="button" className={comboFilter === "unavailable" ? "active" : ""} onClick={() => { setComboFilter("unavailable"); setComboPage(0) }}>Unavailable ({comboCounts.unavailable})</button>
+            <button type="button" className={comboFilter === "BUY" ? "active" : ""} onClick={() => { setComboFilter("BUY"); setComboPage(0) }}>BUY ({fmtN(comboStats.buy)})</button>
+            <button type="button" className={comboFilter === "SELL" ? "active" : ""} onClick={() => { setComboFilter("SELL"); setComboPage(0) }}>SELL ({fmtN(comboStats.sell)})</button>
+            <button type="button" className={comboFilter === "waiting" ? "active" : ""} onClick={() => { setComboFilter("waiting"); setComboPage(0) }}>Waiting ({fmtN(comboStats.waiting)})</button>
+            <button type="button" className={comboFilter === "no-signal" ? "active" : ""} onClick={() => { setComboFilter("no-signal"); setComboPage(0) }}>No-signal ({fmtN(comboStats.noSignal)})</button>
+            <button type="button" className={comboFilter === "unavailable" ? "active" : ""} onClick={() => { setComboFilter("unavailable"); setComboPage(0) }}>Unavailable ({fmtN(comboStats.unavailable)})</button>
           </div>
           <input
             type="search"
@@ -792,7 +805,7 @@ export default function Module2Panel({
         {comboScanning ? (
           <p className="m2-scan-line" role="status">
             Scanning combinations… scanned {comboScanned.toLocaleString("en-US")} of {comboSession.totalValid.toLocaleString("en-US")} ·
-            matches so far {comboMatchedCount.toLocaleString("en-US")} · evaluated {comboSession.evaluatedCount.toLocaleString("en-US")}{" "}
+            matches so far {fmtN(comboMatchedCount)} · evaluated {fmtN(comboStats.evaluated)}{" "}
             <button type="button" className="m2-btn" onClick={cancelComboScan}>Cancel scan</button>
           </p>
         ) : null}
@@ -867,7 +880,7 @@ export default function Module2Panel({
         <div className="m2-combo-pager">
           <button type="button" className="m2-btn" disabled={comboPage <= 0 || comboScanning} onClick={() => setComboPage((p) => Math.max(0, p - 1))}>← Prev page</button>
           <span>
-            Page {Math.min(comboPage + 1, comboPageCount).toLocaleString("en-US")} of {comboPageCount.toLocaleString("en-US")} · showing {comboVisibleRows.length} rows ·{" "}
+            Page {Math.min(comboPage + 1, comboPageCount).toLocaleString("en-US")} of {comboPageCount.toLocaleString("en-US")} · showing {fmtN(comboVisibleRows.length)} rows ·{" "}
             {comboBrowseMode
               ? `${comboSession.totalValid.toLocaleString("en-US")} valid combinations`
               : `${comboMatchedTotal.toLocaleString("en-US")} matches found${comboScanned >= comboSession.totalValid ? " (entire space scanned)" : " so far — scan in progress"}`}
@@ -875,7 +888,7 @@ export default function Module2Panel({
           <button type="button" className="m2-btn" disabled={comboScanning || comboPage + 1 >= comboPageCount} onClick={() => setComboPage((p) => p + 1)}>Next page →</button>
         </div>
         <p className="m2-dim m2-combo-foot">
-          Evaluated {comboSession.evaluatedCount.toLocaleString("en-US")} of {comboSession.totalValid.toLocaleString("en-US")} valid combinations in this
+          Evaluated {fmtN(comboStats.evaluated)} of {fmtN(comboSession.totalValid)} valid combinations in this
           session — rows evaluate lazily as you page, filter or scan; no combination is ever omitted. Evaluation re-runs automatically when
           fresh closed bars arrive; identical inputs always produce identical results, so signals cannot duplicate.
         </p>
@@ -946,6 +959,7 @@ export default function Module2Panel({
             <p>{ctx.bias.detail}</p>
           </div>
           <div className="m2-subtext">
+            <div><strong>Prior trading day used (bias &amp; pools):</strong> {ctx.prevDay}</div>
             <div><strong>D check:</strong> {ctx.bias.dailyText}</div>
             <div><strong>4H check:</strong> {ctx.bias.fourHourText}</div>
           </div>

@@ -165,6 +165,48 @@ test("Monday prior daily candle is Friday 00–24 NY (not Sunday session), O com
   assert.ok(res.context.adr5 != null && Math.abs(res.context.adr5 - (3679.72 - 3628.54)) < 1e-6)
 })
 
+test("prior-day walk-back: Mon after Fri Christmas holiday uses Thu (holiday Fri has <60 bars)", () => {
+  const map = new Map<number, M2Bar>()
+  // Thu 2026-12-24: full NY day, bullish (O 3630 -> C 3660), PDH/PDL 3679.72/3628.54.
+  putDaily174(map, "2026-12-24", { open: 3630, close: 3660, high: 3679.72, low: 3628.54 })
+  // Fri 2026-12-25 (Christmas): market closed except 4 stray bars (<60) — must be skipped.
+  const xmas = nyEpoch("2026-12-25", 10, 0)
+  for (let k = 0; k < 4; k++) put(map, xmas + k * 300, 3650, 3651, 3649, 3650)
+  // Mon 2026-12-28: a few Asian-entry + midnight bars so the day context exists.
+  const asianStart28 = nyEpoch("2026-12-27", 19, 0)
+  for (let k = 0; k < 6; k++) put(map, asianStart28 + k * 300, 3650, 3650.5, 3649.5, 3650)
+  put(map, nyEpoch("2026-12-28", 0, 0), 3650, 3650.5, 3649.5, 3650)
+  const res = analyzeModule2Day(sortedVals(map), "2026-12-28", { biasSource: "prev-daily" }, nyEpoch("2026-12-28", 12, 0))
+  assert.equal(res.context.prevDay, "2026-12-24") // walked back past holiday Friday
+  assert.equal(res.context.pools.pdh, 3679.72)
+  assert.equal(res.context.pools.pdl, 3628.54)
+  assert.equal(res.context.pools.pdBars, 204)
+  assert.equal(res.context.bias.dailyBias, "bullish")
+  // Prev London / Prev NY pools come from the SAME resolved date (Thu Dec 24).
+  assert.equal(res.context.pools.loHigh, 3654.13) // flat mid of Dec 24 LO window
+  assert.equal(res.context.pools.nyHigh, 3679.72) // Dec 24 12:00 spike inside 07-16 NY window
+  assert.match(res.context.bias.dailyText, /2026-12-24/)
+})
+
+test("prior-day walk-back: Fri after Thu New Year holiday uses Wed (Jan 1 has <60 bars)", () => {
+  const map = new Map<number, M2Bar>()
+  // Wed 2025-12-31: full NY day, bearish (O 3660 -> C 3630).
+  putDaily174(map, "2025-12-31", { open: 3660, close: 3630, high: 3679.72, low: 3628.54 })
+  // Thu 2026-01-01 (New Year): 3 stray bars only — must be skipped.
+  const newYear = nyEpoch("2026-01-01", 9, 0)
+  for (let k = 0; k < 3; k++) put(map, newYear + k * 300, 3650, 3651, 3649, 3650)
+  // Fri 2026-01-02 context bars.
+  const asianStart2 = nyEpoch("2026-01-01", 19, 0)
+  for (let k = 0; k < 6; k++) put(map, asianStart2 + k * 300, 3650, 3650.5, 3649.5, 3650)
+  put(map, nyEpoch("2026-01-02", 0, 0), 3650, 3650.5, 3649.5, 3650)
+  const res = analyzeModule2Day(sortedVals(map), "2026-01-02", { biasSource: "prev-daily" }, nyEpoch("2026-01-02", 12, 0))
+  assert.equal(res.context.prevDay, "2025-12-31") // walked back past holiday Thursday
+  assert.equal(res.context.pools.pdh, 3679.72)
+  assert.equal(res.context.pools.pdl, 3628.54)
+  assert.equal(res.context.bias.dailyBias, "bearish")
+  assert.match(res.context.bias.dailyText, /2025-12-31/)
+})
+
 test("D/4H/agree/manual bias modes and rationale work", () => {
   const sunMid = nyEpoch(PREV_CIVIL, 0, 0)
   // Build Sunday 16:00–20:00 NY (4H bucket before 20:00–24:00) cleanly with >=6 closed 5m bars.

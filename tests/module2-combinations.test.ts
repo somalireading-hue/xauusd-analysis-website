@@ -305,6 +305,36 @@ test("determinism + cache: repeated gets are identical and never double-counted"
   assert.equal(a.counts().buy, 1)
 })
 
+test("stats(): single snapshot — buckets always sum to evaluated (source of truth for all counters)", () => {
+  const bars = sortedVals(makeLongStScenario())
+  const s = createModule2CombinationSession(bars, DAY, BASE, MID + 1200, {})
+  const first = s.get(0)
+  assert.equal(first.signal, "BUY") // workbook-default Stophunt long on this fixture
+  s.get(4)
+  s.getRange(100, 130)
+  const st = s.stats()
+  assert.equal(st.evaluated, s.evaluatedCount)
+  assert.equal(st.buy + st.sell + st.waiting + st.noSignal + st.unavailable, st.evaluated)
+  assert.ok(st.buy >= 1) // same setup also fires under other target presets in range
+  assert.deepEqual(s.counts(), {
+    buy: st.buy,
+    sell: st.sell,
+    waiting: st.waiting,
+    noSignal: st.noSignal,
+    unavailable: st.unavailable,
+  })
+  // Stale session: every evaluated row lands in the unavailable bucket only.
+  const stale = createModule2CombinationSession(bars, DAY, BASE, MID + 1200, {
+    nowMs: (MID + 1200) * 1000 + 2 * 3_600_000,
+  })
+  stale.get(0)
+  stale.get(TOTAL - 1)
+  const ss = stale.stats()
+  assert.equal(ss.evaluated, 2)
+  assert.equal(ss.unavailable, 2)
+  assert.equal(ss.buy + ss.sell + ss.waiting + ss.noSignal + ss.unavailable, ss.evaluated)
+})
+
 test("range evaluation returns contiguous rows with full-space metadata", () => {
   const bars = sortedVals(makeLongStScenario())
   const ev = evaluateModule2CombinationRange(bars, DAY, BASE, MID + 1200, 0, 5, {})

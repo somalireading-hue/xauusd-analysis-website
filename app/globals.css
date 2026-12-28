@@ -3634,19 +3634,17 @@ body {
 
 .desk-topbar {
   position: sticky;
-  top: 8px;
+  top: 6px;
   z-index: 45;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 8px;
+  gap: 6px;
+  padding: 7px 10px 6px;
   margin-bottom: 6px;
-  background: linear-gradient(180deg, rgba(12, 18, 30, 0.97), rgba(12, 18, 30, 0.93));
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: #0a1120;
   border: 1px solid #1e293b;
-  border-radius: 14px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
 
 .desk-topbar-main {
@@ -3727,8 +3725,8 @@ body {
   justify-content: center;
   gap: 2px;
   min-width: 0;
-  min-height: 46px;
-  padding: 6px 4px;
+  min-height: 40px;
+  padding: 5px 4px;
   border-radius: 9px;
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(15, 23, 42, 0.75);
@@ -3745,7 +3743,7 @@ body {
   color: #67e8f9;
   box-shadow: 0 0 18px rgba(34, 211, 238, 0.12);
 }
-.desk-tab-label { font-size: 12px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.desk-tab-label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
 .desk-tab-hint { font-size: 9px; color: #94a3b8; letter-spacing: 0.04em; }
 .desk-tab-btn.is-active .desk-tab-hint { color: #a5f3fc; }
 
@@ -4097,7 +4095,7 @@ h3 .label-tip-plain.m2-h3-tip,
 /* Mobile-first adjustments */
 @media (max-width: 720px) {
   .ops-shell { padding: 8px 10px 30px; }
-  .desk-topbar { top: 4px; padding: 8px 8px 7px; gap: 7px; margin-left: -2px; margin-right: -2px; }
+  .desk-topbar { top: 4px; padding: 6px 8px 6px; gap: 6px; margin-left: -2px; margin-right: -2px; }
   .desk-topbar-main { gap: 6px; justify-content: space-between; }
   .desk-brand h1 { font-size: 12.5px; letter-spacing: 0.07em; }
   .desk-brand .brand-mark { width: 7px; height: 7px; }
@@ -4118,7 +4116,7 @@ h3 .label-tip-plain.m2-h3-tip,
   .desk-topbar-actions { gap: 6px; flex-wrap: nowrap; }
   .desk-topbar-actions .interval-toggle a { padding: 5px 9px; font-size: 11px; }
 
-  .desk-tab-btn { min-height: 42px; padding: 5px 2px; }
+  .desk-tab-btn { min-height: 38px; padding: 4px 2px; }
   .desk-tab-label { font-size: 11px; white-space: normal; line-height: 1.15; text-align: center; }
   .desk-tab-hint { font-size: 8px; }
 
@@ -4660,7 +4658,8 @@ h3 .label-tip-plain.m2-h3-tip,
   flex: 1 1 118px; border: 1px solid #26334d; border-radius: 12px;
   background: #0a0f1c; padding: 12px 8px; text-align: center;
 }
-.m2-tile strong { display: block; font-size: 36px; line-height: 1.05; font-weight: 800; color: #e2e8f0; }
+.m2-tile strong { display: block; font-size: clamp(20px, 4.6vw, 36px); line-height: 1.05; font-weight: 800; color: #e2e8f0; white-space: nowrap; }
+.m2-tile-full { display: block; font-size: 11px; font-weight: 700; color: #7dd3fc; margin-top: 2px; white-space: nowrap; }
 .m2-tile span { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; color: #94a3b8; }
 .m2-tile-buy { border-color: rgba(34, 197, 94, 0.55); background: rgba(34, 197, 94, 0.07); }
 .m2-tile-buy strong { color: #4ade80; }
@@ -4684,7 +4683,7 @@ h3 .label-tip-plain.m2-h3-tip,
 .m2-combo-settings { flex: 1 1 240px; min-width: 0; }
 .m2-combo-counts-note { margin: 0 0 10px; font-size: 12px; }
 .m2-combo-cost input { width: 76px; }
-.m2-tile-total strong, .m2-tile-evaluated strong { font-size: 24px; padding-top: 9px; }
+.m2-tile-total strong, .m2-tile-evaluated strong { font-size: clamp(22px, 5vw, 34px); }
 .m2-scan-line {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.08);

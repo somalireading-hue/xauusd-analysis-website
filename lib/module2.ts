@@ -635,7 +635,19 @@ export interface Module2EngineBase {
 export function computeDayBase(prepared: M2Bar[], dayKey: string, asOf: number): Module2EngineBase {
 
   const allClosed = prepared.slice(0, upperBoundTime(prepared, Math.floor(asOf) - M2_INTERVAL_SECONDS))
-  const prevDay = priorWeekdayDate(dayKey)
+  // Prior trading day for daily bias + PDH/PDL + prev London/NY pools: walk
+  // back from the prior weekday to the last NY day carrying at least
+  // M2_MIN_DAILY_BARS closed 5m bars. A holiday/closure prior day (e.g. Fri
+  // 2026-12-25 Christmas, Thu 2026-01-01 New Year) would otherwise blank
+  // every bias/pool as "not ready". Cap: 10 weekday hops; if none qualifies,
+  // keep the last tried date with pdReady=false (existing semantics).
+  // ctx.prevDay / pool meta strings expose the date actually used.
+  let prevDay = priorWeekdayDate(dayKey)
+  let pd = statsBetween(allClosed, nyEpoch(prevDay, 0, 0), nyEpoch(addDaysDate(prevDay, 1), 0, 0))
+  for (let hop = 0; hop < 10 && !(pd && pd.count >= M2_MIN_DAILY_BARS); hop++) {
+    prevDay = priorWeekdayDate(prevDay)
+    pd = statsBetween(allClosed, nyEpoch(prevDay, 0, 0), nyEpoch(addDaysDate(prevDay, 1), 0, 0))
+  }
   const asianStart = nyEpoch(addDaysDate(dayKey, -1), M2_ASIAN_START_HOUR, 0)
   const midnight = nyEpoch(dayKey, 0, 0)
 
@@ -650,9 +662,6 @@ export function computeDayBase(prepared: M2Bar[], dayKey: string, asOf: number):
   const midIdx = findTimeIndex(allClosed, midnight)
   const midO = midIdx >= 0 ? allClosed[midIdx].open : null
 
-  const prevStart = nyEpoch(prevDay, 0, 0)
-  const prevEnd = nyEpoch(addDaysDate(prevDay, 1), 0, 0)
-  const pd = statsBetween(allClosed, prevStart, prevEnd)
   const pdReady = pd !== null && pd.count >= M2_MIN_DAILY_BARS
   const pdh = pdReady && pd ? pd.high : null
   const pdl = pdReady && pd ? pd.low : null

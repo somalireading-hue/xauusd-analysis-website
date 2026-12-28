@@ -157,6 +157,22 @@ export interface M2ComboCounts {
   unavailable: number
 }
 
+/**
+ * Single-snapshot counter view of a session. Every UI surface (tiles, filter
+ * chips, helper text, scan progress, footer) must read THIS one object so
+ * they can never disagree. Invariant: buy + sell + waiting + noSignal +
+ * unavailable === evaluated (each cached row tallies into exactly one bucket
+ * at the single cache-insert site).
+ */
+export interface M2ComboStats {
+  evaluated: number
+  buy: number
+  sell: number
+  waiting: number
+  noSignal: number
+  unavailable: number
+}
+
 /* ------------------------------------------------------------------ */
 /* Dimension values (relevance-first ordering: defaults come first so  */
 /* early pages/scans surface the workbook-default configurations).     */
@@ -580,6 +596,8 @@ export interface Module2CombinationSession {
   readonly evaluatedCount: number
   /** Signal/status counts over EVALUATED rows only (never extrapolated). */
   counts(): M2ComboCounts
+  /** THE single counter snapshot for all UI surfaces (see M2ComboStats). */
+  stats(): M2ComboStats
   /** Evaluate (or return cached) one combination by global index. */
   get(index: number): M2CombinationResult
   getRange(start: number, endExclusive: number): M2CombinationResult[]
@@ -769,6 +787,16 @@ export function createModule2CombinationSession(
     },
     counts() {
       return { ...tally }
+    },
+    stats() {
+      return {
+        evaluated: cache.size,
+        buy: tally.buy,
+        sell: tally.sell,
+        waiting: tally.waiting,
+        noSignal: tally.noSignal,
+        unavailable: tally.unavailable,
+      }
     },
     get(index: number) {
       const hit = cache.get(index)
