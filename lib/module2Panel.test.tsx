@@ -171,3 +171,21 @@ test("Module2Panel Combination Engine renders the full 10.8M space as a lazy fir
   // The single global cost assumption is labelled as labelling-only.
   assert.match(txt, /Cost \$\/oz \(all rows, labelling only\)/)
 })
+
+test("Module2Panel renders the per-configuration why-no-signal diagnostic button", () => {
+  const bars = buildPanelBars()
+  const html = renderToStaticMarkup(
+    React.createElement(Module2Panel, {
+      defaultExpanded: true,
+      initialBars: bars,
+      initialAsOf: nyEpoch("2026-12-21", 12),
+      initialFetchedAt: "2026-12-21T17:00:01Z",
+      initialDataQuality: { input_rows: bars.length, excluded_incomplete_candles: 0, gap_count: 3 },
+      initialError: null,
+      initialOptions: { ...DEFAULT_MODULE2_OPTIONS, models: "fvg", fvgEntry: "limit-ce" },
+      initialDayKey: "2026-12-21",
+    }),
+  )
+  const txt = plain(html)
+  assert.match(txt, /Why no signal\? \(day-by-day\)/)
+})

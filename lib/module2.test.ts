@@ -4,7 +4,9 @@ import assert from "node:assert/strict"
 import {
   addDaysDate,
   analyzeModule2Day,
+  analyzePreparedDay,
   backtestModule2,
+  diagnoseModule2History,
   formatClockBorama,
   formatClockNy,
   isValidDateKey,
@@ -677,3 +679,334 @@ function priorDailyBounds(map: Map<number, M2Bar>, pd: string): { h: number; l: 
   }
   return { h, l }
 }
+
+/* ------------------------------------------------------------------ */
+/* "Why no signal?" diagnostic (diagnoseModule2History)                */
+/* ------------------------------------------------------------------ */
+
+type DiagDay = ReturnType<typeof diagnoseModule2History>["days"][number]
+type DiagFam = DiagDay["families"][number]
+
+function diagFind(bars: M2Bar[], options: Partial<Module2Options>, dayKey = DAY) {
+  const hist = diagnoseModule2History(bars, options)
+  const day = hist.days.find((d) => d.dayKey === dayKey)
+  assert.ok(day, `diagnostic missing day ${dayKey}: ${hist.days.map((d) => d.dayKey).join(",")}`)
+  return { hist, day: day! }
+}
+
+function famOf(day: DiagDay, family: DiagFam["family"]): DiagFam {
+  const f = day.families.find((x) => x.family === family)
+  assert.ok(f, `missing family ${family} on ${day.dayKey}`)
+  return f!
+}
+
+function putFlatDay(map: Map<number, M2Bar>, o: number, h: number, l: number, c: number, fromSlot = 0, toSlot = 144) {
+  for (let k = fromSlot; k < toSlot; k++) put(map, MID + k * 300, o, h, l, c)
+}
+
+/** Bearish 15m FVG signal scenario with a full 00:00–12:00 NY day (entry MID+900 @ 3654). */
+function makeFvgSignalMap(): Map<number, M2Bar> {
+  const map = makeFvgScenario()
+  put(map, MID - 300, 3660, 3661, 3659, 3660)
+  put(map, MID, 3666, 3668.65, 3662, 3665)
+  put(map, MID + 300, 3665, 3666, 3660, 3661)
+  put(map, MID + 600, 3661, 3661.5, 3653, 3654)
+  put(map, MID + 900, 3654, 3654.5, 3640, 3641)
+  put(map, MID + 1200, 3641, 3642, 3632, 3633)
+  for (let k = 5; k < 144; k++) put(map, MID + k * 300, 3650, 3650.5, 3649.5, 3650)
+  return map
+}
+
+const FVG_SIGNAL_OPTS: Partial<Module2Options> = {
+  fvgTimeframe: "15m", targetMode: "ch11", tp1Usd: 10, tp2Usd: 20,
+  slAnchor: "judas-extreme", stopBufferAtr: 0.5, costPerOz: 0.45,
+}
+
+test("diagnose: signal day, totals identity, and backtest agreement", () => {
+  const bars = sortedVals(makeFvgSignalMap())
+  const { hist, day } = diagFind(bars, FVG_SIGNAL_OPTS)
+  assert.equal(day.testable, true)
+  assert.equal(day.dayGate, null)
+  const fvg = famOf(day, "fvg-mss")
+  assert.equal(fvg.outcome, "signal", fvg.detail)
+  assert.equal(fvg.gate, null)
+  assert.equal(fvg.trade!.entryTime, MID + 900)
+  assert.equal(fvg.trade!.entryPrice, 3654)
+  assert.equal(fvg.trade!.status, "closed")
+
+  // signal days + blocked days = testable days, per family; data days separate
+  assert.equal(hist.totals.weekdaysInRange, hist.totals.testableDays + hist.totals.dataBlockedDays)
+  for (const fam of ["stophunt", "fvg-mss", "fvg-limitce"] as const) {
+    const t = hist.totals.perFamily[fam]
+    assert.equal(t.signalDays + t.blockedDays, hist.totals.testableDays, fam)
+    assert.equal(t.reasons.reduce((s, r) => s + r.count, 0), t.blockedDays, fam)
+  }
+  // same testable-day universe and trade count as the backtest for this family
+  const bt = backtestModule2(bars, { ...FVG_SIGNAL_OPTS, models: "fvg", fvgEntry: "mss" })
+  assert.equal(bt.daysTested, hist.totals.testableDays)
+  assert.equal(bt.tradesTaken, hist.totals.perFamily["fvg-mss"].signalDays)
+
+  // empty input is a clean zero, not a crash
+  const empty = diagnoseModule2History([], {})
+  assert.equal(empty.days.length, 0)
+  assert.equal(empty.totals.weekdaysInRange, 0)
+})
+
+test("diagnose: Stophunt signal (MSS and Turtle Soup) carries entry price/time", () => {
+  const bars = sortedVals(makeLongStScenario())
+  const mss = famOf(diagFind(bars, { stTrigger: "mss", targetMode: "fixed-r", targetR: 2, costPerOz: 0 }).day, "stophunt")
+  assert.equal(mss.outcome, "signal", mss.detail)
+  assert.equal(mss.trade!.entryTime, MID + 900)
+  assert.equal(mss.trade!.entryPrice, 3653)
+
+  const ts = famOf(diagFind(bars, { stTrigger: "turtle-soup", targetMode: "fixed-r", targetR: 2, costPerOz: 0 }).day, "stophunt")
+  assert.equal(ts.outcome, "signal", ts.detail)
+})
+
+function longQuietBase(dayPuts: (m: Map<number, M2Bar>) => void): Map<number, M2Bar> {
+  const map = baseScenario({ priorOpen: 3630, priorClose: 3660, pdh: 3679.72, pdl: 3628.54 })
+  for (let k = 0; k < 60; k++) put(map, ASIAN_START + k * 300, 3650, 3650.5, 3649.5, 3650)
+  put(map, ASIAN_START + 4 * 300, 3650, 3665, 3649.5, 3650) // ARH 3665
+  put(map, ASIAN_START + 9 * 300, 3650, 3650.5, 3645, 3650) // ARL 3645
+  dayPuts(map)
+  return map
+}
+
+test("diagnose: quiet-pool gates — swept (setup, with sweeping candle) and sh-no-sweep/no-cross/no-trigger", () => {
+  // Asian took out PDH pre-midnight -> Stophunt never becomes eligible
+  const sweptMap = baseScenario({ asianHigh: 3700 })
+  putFlatDay(sweptMap, 3658, 3658.5, 3657.5, 3658)
+  const swept = famOf(diagFind(sortedVals(sweptMap), {}).day, "stophunt")
+  assert.equal(swept.outcome, "blocked")
+  assert.equal(swept.gate!.code, "quiet-swept")
+  assert.equal(swept.gate!.category, "setup")
+  assert.equal(swept.gate!.price, 3679.72)
+  assert.equal(swept.gate!.time, ASIAN_START + 5 * 300)
+
+  // eligible but Judas never sweeps the Asian low
+  const noSweep = famOf(diagFind(sortedVals(longQuietBase((m) => putFlatDay(m, 3650, 3650.5, 3649.5, 3650))), {}).day, "stophunt")
+  assert.equal(noSweep.gate!.code, "sh-no-sweep")
+  assert.equal(noSweep.gate!.category, "setup")
+  assert.equal(noSweep.gate!.price, 3645) // ARL
+  assert.equal(noSweep.gate!.time, nyEpoch(DAY, 5, 0))
+
+  // swept ARL but never crossed Daily Open (midO 3640 sits below ARL)
+  const noCrossMap = longQuietBase((m) => {
+    put(m, MID, 3640, 3641, 3640, 3640.5)
+    put(m, MID + 300, 3644.5, 3646, 3644, 3645)
+    putFlatDay(m, 3648, 3648.5, 3647.5, 3648, 2)
+  })
+  const noCross = famOf(diagFind(sortedVals(noCrossMap), {}).day, "stophunt")
+  assert.equal(noCross.gate!.code, "sh-no-cross")
+  assert.equal(noCross.gate!.price, 3640)
+
+  // swept + crossed, but no MSS close ever confirms
+  const noTrigMap = longQuietBase((m) => {
+    put(m, MID, 3650, 3650.5, 3649.5, 3650)
+    put(m, MID + 300, 3648, 3649, 3640, 3641)
+    putFlatDay(m, 3648, 3648, 3648, 3648, 2)
+  })
+  const noTrig = famOf(diagFind(sortedVals(noTrigMap), {}).day, "stophunt")
+  assert.equal(noTrig.gate!.code, "sh-no-trigger")
+  assert.equal(noTrig.gate!.price, 3640) // Judas extreme
+})
+
+test("diagnose: bias gates separate missing data (data) from doji no-direction (setup)", () => {
+  const minimal = (): Map<number, M2Bar> => {
+    const map = new Map<number, M2Bar>()
+    for (let k = 0; k < 60; k++) put(map, ASIAN_START + k * 300, 3658, 3658.5, 3657.5, 3658)
+    for (let k = 0; k < 144; k++) put(map, MID + k * 300, 3658, 3658.5, 3657.5, 3658)
+    return map
+  }
+  // no prior-day bars at all: walk-back exhausts 10 hops -> bias-data
+  const noPrior = diagFind(sortedVals(minimal()), {}).day
+  assert.equal(noPrior.testable, true)
+  assert.equal(famOf(noPrior, "stophunt").gate!.code, "bias-data")
+  assert.equal(famOf(noPrior, "stophunt").gate!.category, "data")
+  assert.equal(famOf(noPrior, "fvg-mss").gate!.code, "bias-data")
+
+  // prior day present (>=60 bars) but open == close (doji) -> bias-none (setup)
+  const dojiMap = minimal()
+  putDaily174(dojiMap, PREV_DAY, { open: 3650, close: 3650, high: 3652, low: 3648 })
+  const doji = famOf(diagFind(sortedVals(dojiMap), {}).day, "stophunt")
+  assert.equal(doji.gate!.code, "bias-none")
+  assert.equal(doji.gate!.category, "setup")
+})
+
+test("diagnose: FVG eligibility gates — no pool sweep, no candidate, pool data, no pools", () => {
+  // bearish bias, Asian stays inside PDH/PDL -> no counter-bias sweep
+  const noSweepMap = baseScenario()
+  putFlatDay(noSweepMap, 3658, 3658.5, 3657.5, 3658)
+  const noSweepDay = diagFind(sortedVals(noSweepMap), {}).day
+  assert.equal(famOf(noSweepDay, "fvg-mss").gate!.code, "fvg-no-pool-sweep")
+  assert.equal(famOf(noSweepDay, "fvg-mss").gate!.category, "setup")
+  assert.equal(famOf(noSweepDay, "fvg-mss").gate!.price, 3679.72) // PDH (bearish counter side)
+  assert.equal(famOf(noSweepDay, "fvg-limitce").gate!.code, "fvg-no-pool-sweep")
+
+  // sweep happens (ARH > PDH) but flat Asian bars form no FVG
+  const noCandMap = baseScenario({ asianHigh: 3687.86, asianLow: 3643.70 })
+  putFlatDay(noCandMap, 3658, 3658.5, 3657.5, 3658)
+  const noCand = famOf(diagFind(sortedVals(noCandMap), {}).day, "fvg-mss")
+  assert.equal(noCand.gate!.code, "fvg-no-candidate")
+  assert.equal(noCand.gate!.category, "setup")
+
+  // prior day has >=60 bars (bias ok) but zero 02:00-05:00 bars -> LO pool level missing
+  const loMap = baseScenario()
+  const loStart = nyEpoch(PREV_DAY, 2, 0)
+  for (let k = 0; k < 36; k++) loMap.delete(loStart + k * 300)
+  putFlatDay(loMap, 3658, 3658.5, 3657.5, 3658)
+  const loDay = diagFind(sortedVals(loMap), { quietPools: ["lo"], fvgPools: ["lo"] }).day
+  assert.equal(famOf(loDay, "stophunt").gate!.code, "quiet-pool-data")
+  assert.equal(famOf(loDay, "stophunt").gate!.category, "data")
+  assert.equal(famOf(loDay, "fvg-mss").gate!.code, "fvg-pool-data")
+
+  // no FVG pool group selected at all -> config gate
+  const noPools = famOf(diagFind(sortedVals(noSweepMap), { fvgPools: [] }).day, "fvg-mss")
+  assert.equal(noPools.gate!.code, "fvg-no-pools")
+  assert.equal(noPools.gate!.category, "config")
+})
+
+test("diagnose: FVG-MSS Judas gates — no cross / no touch / no MSS, with FVG prices", () => {
+  const geo = (dayPuts: (m: Map<number, M2Bar>) => void) => {
+    const map = makeFvgScenario() // bearish 15m FVG [3657.70, 3668.38], CE 3663.04
+    dayPuts(map)
+    return sortedVals(map)
+  }
+  // cross of O happens (high 3655 > midO 3650) but price never reaches the FVG zone
+  const noTouch = famOf(diagFind(geo((m) => {
+    put(m, MID, 3650, 3655, 3649, 3651)
+    putFlatDay(m, 3645, 3645.5, 3644.5, 3645, 1)
+  }), {}).day, "fvg-mss")
+  assert.equal(noTouch.gate!.code, "fvg-no-touch")
+  assert.ok(Math.abs(noTouch.gate!.price! - 3663.04) < 1e-9)
+
+  // FVG touched, but Daily Open (3666) never crossed counter-bias (midO must stay
+  // <= FVG hi or the candidate itself is rejected as wrong-side-of-O upstream)
+  const noCross = famOf(diagFind(geo((m) => {
+    put(m, MID, 3666, 3666, 3660, 3663)
+    putFlatDay(m, 3661, 3663, 3659.5, 3661, 1)
+  }), {}).day, "fvg-mss")
+  assert.equal(noCross.gate!.code, "fvg-no-cross")
+  assert.equal(noCross.gate!.price, 3666)
+
+  // touched + crossed, then flat: no 5m MSS close ever confirms
+  const noMss = famOf(diagFind(geo((m) => {
+    put(m, MID, 3666, 3668.65, 3662, 3665)
+    putFlatDay(m, 3660, 3660, 3660, 3660, 1)
+  }), {}).day, "fvg-mss")
+  assert.equal(noMss.gate!.code, "fvg-no-mss")
+  assert.equal(noMss.gate!.price, 3668.65)
+})
+
+test("diagnose: Limit-CE gates — never armed, armed but unfilled, invalid anchor", () => {
+  const geo = (dayPuts: (m: Map<number, M2Bar>) => void) => {
+    const map = makeFvgScenario()
+    dayPuts(map)
+    return sortedVals(map)
+  }
+  // Daily Open never crossed counter-bias -> limit never arms
+  const noArm = famOf(diagFind(geo((m) => {
+    put(m, MID, 3666, 3666, 3660, 3663)
+    putFlatDay(m, 3661, 3663, 3659.5, 3661, 1)
+  }), {}).day, "fvg-limitce")
+  assert.equal(noArm.gate!.code, "limit-no-arm")
+  assert.equal(noArm.gate!.category, "setup")
+  assert.equal(noArm.gate!.price, 3666)
+
+  // armed on the MID cross, then price stays below CE 3663.04 -> expires unfilled
+  const unfilled = famOf(diagFind(geo((m) => {
+    put(m, MID, 3666, 3668.65, 3662, 3665)
+    putFlatDay(m, 3650, 3650.5, 3649.5, 3650, 1)
+  }), {}).day, "fvg-limitce")
+  assert.equal(unfilled.gate!.code, "limit-unfilled")
+  assert.equal(unfilled.gate!.category, "entry")
+  assert.ok(Math.abs(unfilled.gate!.price! - 3663.04) < 1e-9)
+  assert.equal(unfilled.gate!.time, nyEpoch(DAY, 5, 0))
+
+  // arming bar extreme sits below CE -> SL anchor on wrong side -> no order placed
+  const invalid = famOf(diagFind(geo((m) => {
+    put(m, MID, 3650, 3652, 3649, 3651)
+    putFlatDay(m, 3645, 3645.5, 3644.5, 3645, 1)
+  }), {}).day, "fvg-limitce")
+  assert.equal(invalid.gate!.code, "limit-anchor-invalid")
+  assert.equal(invalid.gate!.category, "entry")
+})
+
+test("diagnose: entry failures — missing entry bar and gap past stop (self-calibrating)", () => {
+  // FVG: delete the entry bar -> confirmed signal cannot fill
+  const fvgMap = makeFvgSignalMap()
+  const fvgTrade = analyzeModule2Day(sortedVals(fvgMap), DAY, FVG_SIGNAL_OPTS, EXIT).trade!
+  assert.ok(fvgTrade)
+  fvgMap.delete(fvgTrade.entryTime)
+  const fvgMiss = famOf(diagFind(sortedVals(fvgMap), FVG_SIGNAL_OPTS).day, "fvg-mss")
+  assert.equal(fvgMiss.gate!.code, "fvg-entry-bar-missing")
+  assert.equal(fvgMiss.gate!.category, "entry")
+  assert.equal(fvgMiss.gate!.time, fvgTrade.entryTime)
+
+  // FVG: next open gaps beyond the stop anchor -> risk <= 0, skipped
+  const fvgGapMap = makeFvgSignalMap()
+  put(fvgGapMap, fvgTrade.entryTime, fvgTrade.stopPrice + 50, fvgTrade.stopPrice + 50.5, fvgTrade.stopPrice + 49, fvgTrade.stopPrice + 50)
+  const fvgGap = famOf(diagFind(sortedVals(fvgGapMap), FVG_SIGNAL_OPTS).day, "fvg-mss")
+  assert.equal(fvgGap.gate!.code, "fvg-gap-past-stop")
+  assert.equal(fvgGap.gate!.price, fvgTrade.stopPrice + 50)
+
+  // Stophunt: same two failure shapes on the long scenario
+  const stMap = makeLongStScenario()
+  const stTrade = analyzeModule2Day(sortedVals(stMap), DAY, { models: "stophunt", targetMode: "fixed-r", targetR: 2, costPerOz: 0 }, EXIT).trade!
+  assert.ok(stTrade)
+  const stMissMap = new Map(stMap)
+  stMissMap.delete(stTrade.entryTime)
+  const stMiss = famOf(diagFind(sortedVals(stMissMap), {}).day, "stophunt")
+  assert.equal(stMiss.gate!.code, "sh-entry-bar-missing")
+
+  const stGapMap = new Map(stMap)
+  put(stGapMap, stTrade.entryTime, stTrade.stopPrice - 50, stTrade.stopPrice - 49, stTrade.stopPrice - 51, stTrade.stopPrice - 50)
+  const stGap = famOf(diagFind(sortedVals(stGapMap), {}).day, "stophunt")
+  assert.equal(stGap.gate!.code, "sh-gap-past-stop")
+})
+
+test("diagnose: day-level data gates (asian bars / open bar / beyond data)", () => {
+  // Asian bars deleted -> day not testable
+  const noAsian = makeFvgSignalMap()
+  for (let k = 0; k < 60; k++) noAsian.delete(ASIAN_START + k * 300)
+  const d1 = diagFind(sortedVals(noAsian), FVG_SIGNAL_OPTS).day
+  assert.equal(d1.testable, false)
+  assert.equal(d1.dayGate!.code, "day-asian-bars")
+  assert.equal(d1.dayGate!.category, "data")
+  assert.equal(d1.families.length, 0)
+
+  // 00:00 bar deleted (143 day bars remain) -> day-open-bar
+  const noMid = makeFvgSignalMap()
+  noMid.delete(MID)
+  const d2 = diagFind(sortedVals(noMid), FVG_SIGNAL_OPTS).day
+  assert.equal(d2.testable, false)
+  assert.equal(d2.dayGate!.code, "day-open-bar")
+
+  // history ends 00:10 on DAY -> exit window not in data
+  const trunc = [...makeFvgSignalMap().values()].filter((b) => b.time <= MID + 600).sort((a, b) => a.time - b.time)
+  const d3 = diagFind(trunc, FVG_SIGNAL_OPTS).day
+  assert.equal(d3.testable, false)
+  assert.equal(d3.dayGate!.code, "day-after-data")
+})
+
+test("diagnose trace: asian-bars and open-bar-missing emit from analyzePreparedDay on incomplete days", () => {
+  const opts = resolveModule2Options({})
+  const collect = (bars: M2Bar[]) => {
+    const codes: string[] = []
+    analyzePreparedDay(bars, DAY, opts, EXIT, undefined, "full", undefined, (gate, branch) => {
+      if (branch === "stophunt") codes.push(gate.code)
+    })
+    return codes
+  }
+  // only 30 Asian bars -> first Stophunt gate is asian-bars (data)
+  const fewAsian = baseScenario()
+  for (let k = 30; k < 60; k++) fewAsian.delete(ASIAN_START + k * 300)
+  putFlatDay(fewAsian, 3658, 3658.5, 3657.5, 3658)
+  assert.equal(collect(sortedVals(fewAsian))[0], "asian-bars")
+
+  // full Asian but no 00:00 bar -> open-bar-missing (data) after bias passes
+  const noMid = baseScenario()
+  putFlatDay(noMid, 3658, 3658.5, 3657.5, 3658)
+  noMid.delete(MID)
+  assert.equal(collect(sortedVals(noMid))[0], "open-bar-missing")
+})

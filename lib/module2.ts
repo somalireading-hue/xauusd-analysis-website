@@ -941,6 +941,51 @@ function selectFvgCandidate(
 
 export type Module2BundleScope = "full" | "stophunt" | "fvg"
 
+/* ------------------------------------------------------------------ */
+/* "Why no signal?" diagnostic gates (additive tracing only — when no  */
+/* sink is supplied, evaluation is byte-for-byte the original logic).  */
+/* Gates are emitted at the exact decision points that already produce */
+/* the engine's reasons/details, carrying the same local prices/times. */
+/* ------------------------------------------------------------------ */
+
+export type M2DiagCategory = "data" | "setup" | "entry" | "config"
+
+export interface M2DiagGate {
+  code: string
+  label: string
+  category: M2DiagCategory
+  detail: string
+  /** Relevant price level from the deciding evaluation state (e.g. swept level, FVG CE), if any. */
+  price: number | null
+  /** Epoch sec of the relevant candle / window boundary, if any. */
+  time: number | null
+}
+
+export type M2GateSink = (gate: M2DiagGate, branch: "stophunt" | "fvg") => void
+
+/** Why the bias is null: input data incomplete (data) vs market gave no direction (setup). */
+function biasBlockKind(base: Module2EngineBase, opts: ResolvedModule2Options): "data" | "setup" {
+  const fourHourDataMissing = base.fourHourText.startsWith("Need two")
+  switch (opts.biasSource) {
+    case "prev-daily":
+      // pdReady && no daily bias can only be a doji prior day (close == open).
+      return base.pdReady ? "setup" : "data"
+    case "prev-4h":
+      return fourHourDataMissing ? "data" : "setup"
+    case "d4h-agree":
+      return !base.pdReady || fourHourDataMissing ? "data" : "setup"
+    default:
+      return "setup"
+  }
+}
+
+/** First Asian 5m bar that took out `level` (diagnostic price/time enrichment only). */
+function firstAsianCrossTime(base: Module2EngineBase, level: number, above: boolean): number | null {
+  for (const b of base.asian5m) {
+    if (above ? b.high > level : b.low < level) return b.time
+  }
+  return null
+}
 
 function buildContextBundleFromBase(
   base: Module2EngineBase,
@@ -949,6 +994,7 @@ function buildContextBundleFromBase(
   asOf: number,
   stamps?: { judasEnd: number; exitTime: number },
   scope: Module2BundleScope = "full",
+  trace?: M2GateSink,
 ): InternalContextBundle {
   const { allClosed, prevDay, asianStart, midnight, asianStat, arH, arL, midO, pd, pdReady, pdh, pdl, loHigh, loLow, nyHigh, nyLow, weekHigh, weekLow, adr5, adr5Detail, dailyBias, fourHourBias, dailyText, fourHourText, poolStatus, poolByGroup } = base
   const judasEnd = stamps?.judasEnd ?? nyEpoch(dayKey, opts.judasEndHour, 0)
@@ -984,17 +1030,39 @@ function buildContextBundleFromBase(
 
 
   const stReasons: string[] = []
-  if (!asianComplete) stReasons.push(`Asian 19:00–00:00 NY still forming (${asianStat?.count ?? 0}/60 5m bars closed so far)`)
-  else if (!asianStat || asianStat.count < M2_MIN_ASIAN_BARS) stReasons.push(`Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`)
-  if (!biasDirection) stReasons.push(`Daily bias: ${biasDetail}`)
-  if (asianComplete && midO == null) stReasons.push("00:00 NY 5m bar (O) not closed in dataset yet")
+  if (!asianComplete) {
+    stReasons.push(`Asian 19:00–00:00 NY still forming (${asianStat?.count ?? 0}/60 5m bars closed so far)`)
+    trace?.({ code: "asian-forming", label: "Asian session still forming", category: "data", detail: `${asianStat?.count ?? 0}/60 5m bars closed so far in 19:00–00:00 NY`, price: null, time: asianStart }, "stophunt")
+    trace?.({ code: "asian-forming", label: "Asian session still forming", category: "data", detail: `${asianStat?.count ?? 0}/60 5m bars closed so far in 19:00–00:00 NY`, price: null, time: asianStart }, "fvg")
+  } else if (!asianStat || asianStat.count < M2_MIN_ASIAN_BARS) {
+    stReasons.push(`Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`)
+    trace?.({ code: "asian-bars", label: "Too few Asian bars", category: "data", detail: `Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`, price: null, time: asianStart }, "stophunt")
+    trace?.({ code: "asian-bars", label: "Too few Asian bars", category: "data", detail: `Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`, price: null, time: asianStart }, "fvg")
+  }
+  if (!biasDirection) {
+    stReasons.push(`Daily bias: ${biasDetail}`)
+    const kind = biasBlockKind(base, opts)
+    const gate: M2DiagGate = kind === "data"
+      ? { code: "bias-data", label: "No bias — input data incomplete", category: "data", detail: biasDetail, price: null, time: midnight }
+      : { code: "bias-none", label: "No bias — market gave no direction", category: "setup", detail: biasDetail, price: null, time: midnight }
+    trace?.(gate, "stophunt")
+    trace?.(gate, "fvg")
+  }
+  if (asianComplete && midO == null) {
+    stReasons.push("00:00 NY 5m bar (O) not closed in dataset yet")
+    trace?.({ code: "open-bar-missing", label: "No 00:00 NY open bar", category: "data", detail: "00:00 NY 5m bar (Daily Open O) not closed in dataset yet", price: null, time: midnight }, "stophunt")
+    trace?.({ code: "open-bar-missing", label: "No 00:00 NY open bar", category: "data", detail: "00:00 NY 5m bar (Daily Open O) not closed in dataset yet", price: null, time: midnight }, "fvg")
+  }
   for (const g of opts.quietPools) {
     const pv = poolByGroup.get(g)!
     if (arH == null || arL == null || pv.high == null || pv.low == null) {
       stReasons.push(`${pv.label} unavailable for quiet check (${pv.meta})`)
+      trace?.({ code: "quiet-pool-data", label: "Quiet-check pool level missing", category: "data", detail: `${pv.label} unavailable for quiet check (${pv.meta})`, price: null, time: midnight }, "stophunt")
     } else if (!pv.quietOk) {
       const side = pv.highSweptInAsian ? `above ${pv.high.toFixed(2)} by $${(arH - pv.high).toFixed(2)}` : `below ${pv.low.toFixed(2)} by $${(pv.low - arL).toFixed(2)}`
       stReasons.push(`Asian was not quiet: AR swept ${pv.label} (${side})`)
+      const level = pv.highSweptInAsian ? pv.high : pv.low
+      trace?.({ code: "quiet-swept", label: "Asian not quiet — pool swept pre-midnight", category: "setup", detail: `Asian range took out ${pv.label} (${side}) before midnight`, price: level, time: firstAsianCrossTime(base, level, pv.highSweptInAsian) ?? midnight }, "stophunt")
     }
   }
 
@@ -1003,14 +1071,25 @@ function buildContextBundleFromBase(
   else if (!asianStat || asianStat.count < M2_MIN_ASIAN_BARS) fvgReasons.push(`Asian has ${asianStat?.count ?? 0}/60 5m bars (need ≥${M2_MIN_ASIAN_BARS})`)
   if (!biasDirection) fvgReasons.push(`Daily bias: ${biasDetail}`)
   if (asianComplete && midO == null) fvgReasons.push("00:00 NY 5m bar (O) not closed in dataset yet")
-  if (opts.fvgPools.length === 0) fvgReasons.push("Select at least one FVG liquidity pool group")
-  else if (fvgPoolDataMissing.length > 0) fvgReasons.push(`Selected FVG pool level missing: ${fvgPoolDataMissing.join(", ")}`)
-  else if (!fvgPoolSwept) {
+  if (opts.fvgPools.length === 0) {
+    fvgReasons.push("Select at least one FVG liquidity pool group")
+    trace?.({ code: "fvg-no-pools", label: "No FVG pool group selected", category: "config", detail: "Select at least one FVG liquidity pool group", price: null, time: midnight }, "fvg")
+  } else if (fvgPoolDataMissing.length > 0) {
+    fvgReasons.push(`Selected FVG pool level missing: ${fvgPoolDataMissing.join(", ")}`)
+    trace?.({ code: "fvg-pool-data", label: "FVG pool level missing", category: "data", detail: `Selected FVG pool level missing: ${fvgPoolDataMissing.join(", ")}`, price: null, time: midnight }, "fvg")
+  } else if (!fvgPoolSwept) {
     fvgReasons.push(opts.fvgAnyPoolSide
       ? "Asian 19:00–00:00 did not take out any selected liquidity pool (FVG branch needs a pool sweep)"
       : `Asian 19:00–00:00 did not sweep counter-bias liquidity (${biasDirection === "bullish" ? "lows below" : "highs above"} of selected pools)`)
+    const pv0 = poolByGroup.get(opts.fvgPools[0])!
+    const bullSide = biasDirection === "bullish"
+    const level = bullSide ? pv0.low : pv0.high
+    trace?.({ code: "fvg-no-pool-sweep", label: "No counter-bias pool sweep in Asian", category: "setup", detail: `Asian 19:00–00:00 NY did not sweep ${bullSide ? "lows below" : "highs above"} ${pv0.label}${level != null ? ` (${level.toFixed(2)})` : ""}`, price: level, time: level != null ? firstAsianCrossTime(base, level, !bullSide) ?? midnight : midnight }, "fvg")
   }
-  if (!chosenFvg) fvgReasons.push(fvgRejectNote || "No FVG candidate")
+  if (!chosenFvg) {
+    fvgReasons.push(fvgRejectNote || "No FVG candidate")
+    trace?.({ code: "fvg-no-candidate", label: "No qualifying Asian FVG", category: "setup", detail: fvgRejectNote || "No FVG candidate", price: null, time: midnight }, "fvg")
+  }
 
   const stOk = stReasons.length === 0
   const fvgOk = fvgReasons.length === 0
@@ -1079,8 +1158,9 @@ function buildContextBundle(
   asOf: number,
   stamps?: { judasEnd: number; exitTime: number },
   scope: Module2BundleScope = "full",
+  trace?: M2GateSink,
 ): InternalContextBundle {
-  return buildContextBundleFromBase(computeDayBase(prepared, dayKey, asOf), dayKey, opts, asOf, stamps, scope)
+  return buildContextBundleFromBase(computeDayBase(prepared, dayKey, asOf), dayKey, opts, asOf, stamps, scope, trace)
 }
 
 /* ------------------------------------------------------------------ */
@@ -1293,6 +1373,7 @@ function simulateStophunt(
   bundle: InternalContextBundle,
   opts: ResolvedModule2Options,
   asOf: number,
+  trace?: M2GateSink,
 ): M2BranchResult {
   const { context: ctx, allClosed, simBars } = bundle
   const label = `Stophunt / Turtle Soup (5m ${opts.stTrigger === "mss" ? "MSS" : "close inside AR"})`
@@ -1342,6 +1423,7 @@ function simulateStophunt(
     const stopApprox = bull ? judasExtreme - buffer : judasExtreme + buffer
 
     if (!next || next.time !== b.time + M2_INTERVAL_SECONDS || next.time + M2_INTERVAL_SECONDS > simCutoff || simBars[i + 1]?.time !== next.time) {
+      trace?.({ code: "sh-entry-bar-missing", label: "Signal confirmed — entry bar missing", category: "entry", detail: `${opts.stTrigger === "mss" ? "MSS" : "Turtle Soup"} confirmed on the ${formatDateTimeNy(b.time)} NY bar but the next 5m entry bar is absent/gapped before the cutoff`, price: stopApprox, time: b.time + M2_INTERVAL_SECONDS }, "stophunt")
       return {
         ...base,
         statusLabel: "SIGNAL — NEXT 5M OPEN",
@@ -1354,6 +1436,7 @@ function simulateStophunt(
     const entryPrice = next.open
     const risk = bull ? entryPrice - stopApprox : stopApprox - entryPrice
     if (!(risk > 0.0001)) {
+      trace?.({ code: "sh-gap-past-stop", label: "Next open gapped past stop anchor", category: "entry", detail: "Next 5m open gapped past stop anchor; no trade taken", price: entryPrice, time: next.time }, "stophunt")
       return { ...base, statusLabel: "SKIPPED", detail: "Next 5m open gapped past stop anchor; no trade taken.", trade: null }
     }
     const trade = managePosition({
@@ -1396,6 +1479,11 @@ function simulateStophunt(
       ? `Judas window (00:00–${formatClockNy(ctx.judasEnd)} NY) ended without sweeping Asian ${bull ? "low ARL " + arL.toFixed(2) : "high ARH " + arH.toFixed(2)}.`
       : `Watching Judas: ${bull ? "low ARL" : "high ARH"} ${bull ? arL.toFixed(2) : arH.toFixed(2)} not swept yet in 00:00–${formatClockNy(ctx.judasEnd)} NY.`
   }
+  if (trace) {
+    if (!sweptAsian) trace({ code: "sh-no-sweep", label: "No Judas sweep of Asian range", category: "setup", detail, price: bull ? arL : arH, time: ctx.judasEnd }, "stophunt")
+    else if (opts.requireOpenCross && !crossedOpen) trace({ code: "sh-no-cross", label: "No counter-bias cross of Daily Open", category: "setup", detail, price: midO, time: ctx.judasEnd }, "stophunt")
+    else trace({ code: "sh-no-trigger", label: opts.stTrigger === "mss" ? "No 5m MSS confirmation" : "No Turtle Soup re-entry close", category: "setup", detail, price: Number.isFinite(judasExtreme) ? judasExtreme : null, time: ctx.judasEnd }, "stophunt")
+  }
   return { ...base, statusLabel: windowOver ? "NO ENTRY (WINDOW OVER)" : "WATCHING JUDAS", detail, trade: null }
 }
 
@@ -1403,6 +1491,7 @@ function simulateFvg(
   bundle: InternalContextBundle,
   opts: ResolvedModule2Options,
   asOf: number,
+  trace?: M2GateSink,
 ): M2BranchResult {
   const { context: ctx, allClosed, simBars } = bundle
   const label = `FVG ${opts.fvgTimeframe} (${opts.fvgEntry === "mss" ? "5m MSS after touch" : "Limit at CE"})`
@@ -1453,6 +1542,7 @@ function simulateFvg(
       const stopApprox = bull ? anchor - buffer : anchor + buffer
 
       if (!next || next.time !== b.time + M2_INTERVAL_SECONDS || next.time + M2_INTERVAL_SECONDS > simCutoff || simBars[i + 1]?.time !== next.time) {
+        trace?.({ code: "fvg-entry-bar-missing", label: "Signal confirmed — entry bar missing", category: "entry", detail: `FVG touch + MSS confirmed on the ${formatDateTimeNy(b.time)} NY bar but the next 5m entry bar is absent/gapped before the cutoff`, price: stopApprox, time: b.time + M2_INTERVAL_SECONDS }, "fvg")
         return {
           ...base,
           statusLabel: "SIGNAL — NEXT 5M OPEN",
@@ -1464,6 +1554,7 @@ function simulateFvg(
       const entryPrice = next.open
       const risk = bull ? entryPrice - stopApprox : stopApprox - entryPrice
       if (!(risk > 0.0001)) {
+        trace?.({ code: "fvg-gap-past-stop", label: "Next open gapped past stop anchor", category: "entry", detail: "Next 5m open gapped past FVG stop anchor; no trade taken", price: entryPrice, time: next.time }, "fvg")
         return { ...base, statusLabel: "SKIPPED", detail: "Next 5m open gapped past FVG stop anchor; no trade taken.", trade: null }
       }
       const trade = managePosition({
@@ -1501,6 +1592,11 @@ function simulateFvg(
     const detail = windowOver
       ? `Window ended without FVG+MSS entry (${missingSteps.join(" / ")} not completed by ${formatClockNy(ctx.judasEnd)} NY).${wickNote}`
       : `Judas needs ${missingSteps.join(" → ")}.${wickNote}`
+    if (trace) {
+      if (opts.requireOpenCross && !crossedOpen) trace({ code: "fvg-no-cross", label: "No counter-bias cross of Daily Open", category: "setup", detail, price: midO, time: ctx.judasEnd }, "fvg")
+      else if (!fvgTouched) trace({ code: "fvg-no-touch", label: "FVG never touched in Judas window", category: "setup", detail: `FVG ${f.lo.toFixed(2)}–${f.hi.toFixed(2)} never touched in 00:00–${formatClockNy(ctx.judasEnd)} NY`, price: f.mid, time: ctx.judasEnd }, "fvg")
+      else trace({ code: "fvg-no-mss", label: "No 5m MSS confirmation after FVG touch", category: "setup", detail, price: Number.isFinite(judasExtreme) ? judasExtreme : null, time: ctx.judasEnd }, "fvg")
+    }
     return { ...base, statusLabel: windowOver ? "NO ENTRY (WINDOW OVER)" : "WATCHING JUDAS", detail, trade: null }
   }
 
@@ -1528,6 +1624,7 @@ function simulateFvg(
       const stopPrice = bull ? anchor - buffer : anchor + buffer
       const risk = bull ? f.mid - stopPrice : stopPrice - f.mid
       if (!(risk > 0.01)) {
+        trace?.({ code: "limit-anchor-invalid", label: "Limit SL anchor invalid", category: "entry", detail: "Limit SL anchor sat on wrong side of FVG CE; order skipped", price: f.mid, time: b.time + M2_INTERVAL_SECONDS }, "fvg")
         return { ...base, statusLabel: "NO LIMIT PLACED", detail: "Limit SL anchor sat on wrong side of FVG CE; order skipped.", trade: null }
       }
       order = { placedTime: b.time + M2_INTERVAL_SECONDS, placedBarTime: b.time, stopPrice, atr5 }
@@ -1568,6 +1665,7 @@ function simulateFvg(
   }
 
   if (order && simCutoff < ctx.judasEnd) {
+    trace?.({ code: "limit-resting", label: "Limit resting — not yet filled", category: "entry", detail: `Limit at FVG CE ${f.mid.toFixed(2)} armed and resting unfilled at the evaluation cutoff`, price: f.mid, time: order.placedTime }, "fvg")
     return {
       ...base,
       statusLabel: "LIMIT RESTING",
@@ -1585,6 +1683,10 @@ function simulateFvg(
     }
   }
 
+  if (trace) {
+    if (order) trace({ code: "limit-unfilled", label: "Limit at CE never filled", category: "entry", detail: `Limit at FVG CE ${f.mid.toFixed(2)} armed at ${formatClockNy(order.placedTime)} NY but price never traded there before the ${formatClockNy(ctx.judasEnd)} NY cancel`, price: f.mid, time: ctx.judasEnd }, "fvg")
+    else trace({ code: "limit-no-arm", label: "Limit never armed — no cross of Daily Open", category: "setup", detail: `Waiting for Judas to cross Daily Open O (${midO.toFixed(2)}) counter-bias by ${formatClockNy(ctx.judasEnd)} NY to arm limit at CE ${f.mid.toFixed(2)}`, price: midO, time: ctx.judasEnd }, "fvg")
+  }
   return {
     ...base,
     statusLabel: order ? "LIMIT EXPIRED" : "WATCHING JUDAS",
@@ -1607,13 +1709,14 @@ export function analyzePreparedDay(
   stamps?: { judasEnd: number; exitTime: number },
   scope: Module2BundleScope = "full",
   base?: Module2EngineBase,
+  trace?: M2GateSink,
 ): M2DayAnalysis {
   const bundle = base
-    ? buildContextBundleFromBase(base, dayKey, opts, asOf, stamps, scope)
-    : buildContextBundle(prepared, dayKey, opts, asOf, stamps, scope)
+    ? buildContextBundleFromBase(base, dayKey, opts, asOf, stamps, scope, trace)
+    : buildContextBundle(prepared, dayKey, opts, asOf, stamps, scope, trace)
   const branches: M2BranchResult[] = []
-  if (opts.models !== "stophunt") branches.push(simulateFvg(bundle, opts, asOf))
-  if (opts.models !== "fvg") branches.push(simulateStophunt(bundle, opts, asOf))
+  if (opts.models !== "stophunt") branches.push(simulateFvg(bundle, opts, asOf, trace))
+  if (opts.models !== "fvg") branches.push(simulateStophunt(bundle, opts, asOf, trace))
 
   const trades = branches.map((b) => b.trade).filter((t): t is M2Trade => t != null)
   trades.sort((a, b) => a.entryTime - b.entryTime || (a.branch === "fvg" ? -1 : 1))
@@ -1698,6 +1801,42 @@ export interface M2BacktestSummary {
   trades: M2Trade[]
 }
 
+/**
+ * First data gate that keeps a weekday out of the backtest, or null when the
+ * day is testable. Shared verbatim by backtestModule2 and the diagnostic so
+ * both always agree on which days count (predicates unchanged).
+ */
+function classifyTestableDay(
+  prepared: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  dataAsOf: number,
+  minBarTime: number,
+): M2DiagGate | null {
+  const midnight = nyEpoch(dayKey, 0, 0)
+  const asianStart = nyEpoch(addDaysDate(dayKey, -1), M2_ASIAN_START_HOUR, 0)
+  const exitTime = nyEpoch(dayKey, opts.exitHour, 0)
+  if (exitTime > dataAsOf) {
+    return { code: "day-after-data", label: "Session not fully in loaded data", category: "data", detail: `Session needs bars through the ${formatClockNy(exitTime)} NY exit; loaded data ends ${formatDateTimeNy(dataAsOf)} NY`, price: null, time: exitTime }
+  }
+  if (exitTime <= minBarTime) {
+    return { code: "day-before-data", label: "Session before loaded data", category: "data", detail: `Session ends ${formatDateTimeNy(exitTime)} NY, at or before the first loaded bar ${formatDateTimeNy(minBarTime)} NY`, price: null, time: exitTime }
+  }
+  const asianCount = statsBetween(prepared, asianStart, midnight)?.count ?? 0
+  if (asianCount < M2_MIN_ASIAN_BARS) {
+    return { code: "day-asian-bars", label: "Too few Asian-session bars", category: "data", detail: `${asianCount} of 60 5m slots present in 19:00–00:00 NY (need ≥${M2_MIN_ASIAN_BARS})`, price: null, time: asianStart }
+  }
+  const dayCount = statsBetween(prepared, midnight, exitTime)?.count ?? 0
+  const minDayBars = opts.exitHour * 10 // 120 of 144 five-minute slots at 12h
+  if (dayCount < minDayBars) {
+    return { code: "day-bars", label: "Too few day-session bars", category: "data", detail: `${dayCount} 5m bars in 00:00–${formatClockNy(exitTime)} NY (need ≥${minDayBars})`, price: null, time: midnight }
+  }
+  if (findTimeIndex(prepared, midnight) < 0) {
+    return { code: "day-open-bar", label: "No 00:00 NY bar", category: "data", detail: "No 5m bar opens at 00:00 NY (Daily Open missing)", price: null, time: midnight }
+  }
+  return null
+}
+
 export function backtestModule2(bars: M2Bar[], options: Partial<Module2Options> = {}): M2BacktestSummary {
   const opts = resolveModule2Options(options)
   const prepared = prepareModule2Bars(bars)
@@ -1715,16 +1854,9 @@ export function backtestModule2(bars: M2Bar[], options: Partial<Module2Options> 
     const minBarTime = prepared[0].time
     for (let d = minDate; d <= maxDate; d = addDaysDate(d, 1)) {
       if (!isWeekdayDate(d)) continue
-      const midnight = nyEpoch(d, 0, 0)
-      const asianStart = nyEpoch(addDaysDate(d, -1), M2_ASIAN_START_HOUR, 0)
       const exitTime = nyEpoch(d, opts.exitHour, 0)
       // Only sessions whose full 00:00 -> exit window has closed in data.
-      if (exitTime > dataAsOf || exitTime <= minBarTime) continue
-      const asianCount = statsBetween(prepared, asianStart, midnight)?.count ?? 0
-      const dayCount = statsBetween(prepared, midnight, exitTime)?.count ?? 0
-      const hasMidBar = findTimeIndex(prepared, midnight) >= 0
-      const minDayBars = opts.exitHour * 10 // 120 of 144 five-minute slots at 12h
-      if (asianCount < M2_MIN_ASIAN_BARS || dayCount < minDayBars || !hasMidBar) continue
+      if (classifyTestableDay(prepared, d, opts, dataAsOf, minBarTime)) continue
 
       const res = analyzePreparedDay(prepared, d, opts, exitTime)
       daysTested++
@@ -1797,6 +1929,150 @@ export function backtestModule2(bars: M2Bar[], options: Partial<Module2Options> 
     universeNote: `Completed Mon–Fri NY sessions with ≥${M2_MIN_ASIAN_BARS}/60 Asian (19:00–00:00 NY) 5m bars and ≥${opts.exitHour * 10} closed 5m bars in 00:00–${String(opts.exitHour).padStart(2, "0")}:00 NY. Signals on closed 5m; market entries next contiguous 5m open; SL-first on each bar; original SL kept; flat before ${String(opts.exitHour).padStart(2, "0")}:00 NY; $${opts.costPerOz}/oz round-trip cost subtracted once per trade. Max 1 trade/day.`,
     noTradeReasons,
     trades,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* "Why no signal?" history diagnostic                                 */
+/* ------------------------------------------------------------------ */
+
+export type M2DiagFamily = "stophunt" | "fvg-mss" | "fvg-limitce"
+
+export interface M2FamilyDiagnostic {
+  family: M2DiagFamily
+  outcome: "signal" | "blocked"
+  /** First blocking gate when blocked (from the actual evaluation); null on signal. */
+  gate: M2DiagGate | null
+  /** Engine branch detail narration for the day. */
+  detail: string
+  trade: {
+    direction: M2Direction
+    entryTime: number
+    entryPrice: number
+    stopPrice: number
+    status: "open" | "closed"
+    exitTime: number | null
+    exitPrice: number | null
+    exitReason: string | null
+  } | null
+}
+
+export interface M2DayDiagnostic {
+  dayKey: string
+  testable: boolean
+  /** Data gate when the day is not testable (same classification the backtest applies). */
+  dayGate: M2DiagGate | null
+  /** Per-family outcomes; empty on non-testable days. */
+  families: M2FamilyDiagnostic[]
+}
+
+export interface M2HistoryDiagnostic {
+  days: M2DayDiagnostic[]
+  totals: {
+    weekdaysInRange: number
+    testableDays: number
+    dataBlockedDays: number
+    perFamily: Record<M2DiagFamily, {
+      signalDays: number
+      blockedDays: number
+      reasons: Array<{ code: string; label: string; category: M2DiagCategory; count: number }>
+    }>
+  }
+}
+
+/**
+ * For every NY weekday in the loaded bars and each family (Stophunt, FVG-MSS,
+ * FVG-LimitCE) under the given settings: either the signal (entered trade) or
+ * the FIRST rule that blocked it, taken from the actual evaluation gates.
+ * Days the backtest would skip surface once with their data gate. Purely
+ * additive: evaluation itself is unchanged (the trace sink only observes).
+ */
+export function diagnoseModule2History(bars: M2Bar[], options: Partial<Module2Options> = {}): M2HistoryDiagnostic {
+  const opts = resolveModule2Options(options)
+  const prepared = prepareModule2Bars(bars)
+  const days: M2DayDiagnostic[] = []
+  const perFamily: M2HistoryDiagnostic["totals"]["perFamily"] = {
+    stophunt: { signalDays: 0, blockedDays: 0, reasons: [] },
+    "fvg-mss": { signalDays: 0, blockedDays: 0, reasons: [] },
+    "fvg-limitce": { signalDays: 0, blockedDays: 0, reasons: [] },
+  }
+  const reasonMaps = new Map<M2DiagFamily, Map<string, { code: string; label: string; category: M2DiagCategory; count: number }>>()
+  for (const f of ["stophunt", "fvg-mss", "fvg-limitce"] as const) reasonMaps.set(f, new Map())
+
+  if (prepared.length) {
+    const dataAsOf = prepared[prepared.length - 1].time + M2_INTERVAL_SECONDS
+    const minBarTime = prepared[0].time
+    const minDate = nyWallParts(prepared[0].time).date
+    const maxDate = nyWallParts(prepared[prepared.length - 1].time).date
+    const variants: Array<{ family: M2DiagFamily; opts: ResolvedModule2Options; scope: Module2BundleScope }> = [
+      { family: "stophunt", opts: { ...opts, models: "stophunt" }, scope: "stophunt" },
+      { family: "fvg-mss", opts: { ...opts, models: "fvg", fvgEntry: "mss" }, scope: "fvg" },
+      { family: "fvg-limitce", opts: { ...opts, models: "fvg", fvgEntry: "limit-ce" }, scope: "fvg" },
+    ]
+    for (let d = minDate; d <= maxDate; d = addDaysDate(d, 1)) {
+      if (!isWeekdayDate(d)) continue
+      const dayGate = classifyTestableDay(prepared, d, opts, dataAsOf, minBarTime)
+      if (dayGate) {
+        days.push({ dayKey: d, testable: false, dayGate, families: [] })
+        continue
+      }
+      const exitTime = nyEpoch(d, opts.exitHour, 0)
+      const judasEnd = nyEpoch(d, opts.judasEndHour, 0)
+      const base = computeDayBase(prepared, d, exitTime)
+      const families: M2FamilyDiagnostic[] = []
+      for (const v of variants) {
+        const events: Array<{ gate: M2DiagGate; branch: "stophunt" | "fvg" }> = []
+        const sink: M2GateSink = (gate, branch) => { events.push({ gate, branch }) }
+        const res = analyzePreparedDay(prepared, d, v.opts, exitTime, { judasEnd, exitTime }, v.scope, base, sink)
+        const br = res.branches[0] ?? null
+        const famBranch: "stophunt" | "fvg" = v.family === "stophunt" ? "stophunt" : "fvg"
+        if (br?.trade) {
+          families.push({
+            family: v.family,
+            outcome: "signal",
+            gate: null,
+            detail: br.detail,
+            trade: {
+              direction: br.trade.direction,
+              entryTime: br.trade.entryTime,
+              entryPrice: br.trade.entryPrice,
+              stopPrice: br.trade.stopPrice,
+              status: br.trade.status,
+              exitTime: br.trade.exitTime,
+              exitPrice: br.trade.exitPrice,
+              exitReason: br.trade.exitReason,
+            },
+          })
+          perFamily[v.family].signalDays++
+        } else {
+          const gate: M2DiagGate = events.find((e) => e.branch === famBranch)?.gate
+            ?? (br?.workingOrder
+              ? { code: "limit-resting", label: "Limit resting — not yet filled", category: "entry", detail: br.detail, price: br.workingOrder.limitPrice, time: br.workingOrder.placedTime }
+              : { code: "no-entry-recorded", label: "No entry", category: "setup", detail: br?.detail ?? "No branch result", price: null, time: null })
+          families.push({ family: v.family, outcome: "blocked", gate, detail: br?.detail ?? "", trade: null })
+          perFamily[v.family].blockedDays++
+          const m = reasonMaps.get(v.family)!
+          const cur = m.get(gate.code)
+          if (cur) cur.count++
+          else m.set(gate.code, { code: gate.code, label: gate.label, category: gate.category, count: 1 })
+        }
+      }
+      days.push({ dayKey: d, testable: true, dayGate: null, families })
+    }
+  }
+
+  for (const f of ["stophunt", "fvg-mss", "fvg-limitce"] as const) {
+    perFamily[f].reasons = [...reasonMaps.get(f)!.values()].sort((a, b) => b.count - a.count || a.code.localeCompare(b.code))
+  }
+  const testableDays = days.filter((d) => d.testable).length
+  return {
+    days,
+    totals: {
+      weekdaysInRange: days.length,
+      testableDays,
+      dataBlockedDays: days.length - testableDays,
+      perFamily,
+    },
   }
 }
 

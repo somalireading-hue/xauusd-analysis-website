@@ -21,6 +21,7 @@ import {
   addDaysDate,
   analyzeModule2Day,
   backtestModule2,
+  diagnoseModule2History,
   DEFAULT_MODULE2_OPTIONS,
   defaultModule2DayKey,
   formatClockBorama,
@@ -38,6 +39,7 @@ import {
   type M2PoolGroup,
   type M2SlAnchor,
   type M2TargetMode,
+  type M2HistoryDiagnostic,
   type Module2Options,
   type ResolvedModule2Options,
 } from "@/lib/module2"
@@ -48,6 +50,7 @@ import {
   countStophuntCombinations,
   createModule2CombinationSession,
   decodeModule2Combination,
+  resolvedOptionsForConfig,
   M2_COMBO_DELAYED_AFTER_MS,
   M2_COMBO_STALE_AFTER_MS,
   totalModule2Combinations,
@@ -157,6 +160,100 @@ function money(n: number | null | undefined, digits = 2): string {
 const WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
 const COMBO_PAGE_SIZE = 25
+
+const M2_DIAG_FAMILY_LABEL: Record<string, string> = {
+  stophunt: "Stophunt",
+  "fvg-mss": "FVG-MSS",
+  "fvg-limitce": "FVG-Limit CE",
+}
+
+const M2_DIAG_CAT_LABEL: Record<string, string> = {
+  data: "Data problem",
+  setup: "No setup",
+  entry: "Entry blocked",
+  config: "Config",
+  signal: "Signal",
+}
+
+/** "Why no signal?" — first blocking rule per testable day × family for one configuration. */
+function ComboDiag({ hist }: { hist: M2HistoryDiagnostic }) {
+  const t = hist.totals
+  const fmtPrice = (v: number | null) => (v != null && Number.isFinite(v) ? money(v) : "—")
+  const fmtTime = (v: number | null) => (v != null ? `${formatDateTimeNy(v)} NY` : "—")
+  type Row = { dayKey: string; fam: string; cat: string; result: string; rule: React.ReactNode; price: string; time: string }
+  const rows: Row[] = []
+  for (const day of hist.days) {
+    if (!day.testable) {
+      const g = day.dayGate!
+      rows.push({ dayKey: day.dayKey, fam: "All", cat: "data", result: "Day not testable", rule: <><strong>{g.label}</strong> — {g.detail}</>, price: fmtPrice(g.price), time: fmtTime(g.time) })
+      continue
+    }
+    for (const f of day.families) {
+      const fam = M2_DIAG_FAMILY_LABEL[f.family] ?? f.family
+      if (f.outcome === "signal" && f.trade) {
+        const tr = f.trade
+        rows.push({
+          dayKey: day.dayKey, fam, cat: "signal", result: "Signal",
+          rule: <>{tr.direction} entered @ {money(tr.entryPrice)} ({formatDateTimeNy(tr.entryTime)} NY){tr.status === "closed" ? ` → ${tr.exitReason ?? "closed"} @ ${tr.exitPrice != null ? money(tr.exitPrice) : "—"}` : " — still open at cutoff"}</>,
+          price: fmtPrice(tr.entryPrice), time: fmtTime(tr.entryTime),
+        })
+      } else {
+        const g = f.gate!
+        rows.push({ dayKey: day.dayKey, fam, cat: g.category, result: "Blocked", rule: <><strong>{g.label}</strong> — {g.detail}</>, price: fmtPrice(g.price), time: fmtTime(g.time) })
+      }
+    }
+  }
+  return (
+    <div className="m2-diag-body">
+      <p className="m2-note-line">
+        {t.testableDays} testable NY day(s) · {t.dataBlockedDays} data-blocked day(s) · {t.weekdaysInRange} weekdays in the loaded bars.
+        Shared settings (bias, buffers, targets, hours) come from this configuration; each family keeps this
+        configuration&apos;s branch settings where it has them, otherwise workbook defaults. In-sample over the loaded history only.
+      </p>
+      <div className="m2-table-wrap">
+        <table className="m2-table m2-table-compact">
+          <thead><tr><th>Family</th><th>Signal days</th><th>Blocked days</th><th>First blocking rules (count)</th></tr></thead>
+          <tbody>
+            {(Object.keys(t.perFamily) as Array<keyof typeof t.perFamily>).map((fam) => {
+              const pf = t.perFamily[fam]
+              return (
+                <tr key={fam}>
+                  <td>{M2_DIAG_FAMILY_LABEL[fam] ?? fam}</td>
+                  <td>{pf.signalDays}</td>
+                  <td>{pf.blockedDays}</td>
+                  <td>{pf.reasons.length ? pf.reasons.map((r) => `${r.label} ×${r.count} (${M2_DIAG_CAT_LABEL[r.category] ?? r.category})`).join(" · ") : "—"}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="m2-note-line">
+        <span className="m2-diag-cat m2-diag-cat-data">Data problem</span> loaded bars are missing/insufficient ·{" "}
+        <span className="m2-diag-cat m2-diag-cat-setup">No setup</span> market never formed it ·{" "}
+        <span className="m2-diag-cat m2-diag-cat-entry">Entry blocked</span> setup formed but entry failed/unfilled ·{" "}
+        <span className="m2-diag-cat m2-diag-cat-signal">Signal</span> trade entered.
+      </p>
+      <div className="m2-table-wrap m2-diag-scroll">
+        <table className="m2-table m2-table-compact">
+          <thead><tr><th>Date (NY)</th><th>Family</th><th>Result</th><th>First blocking rule / signal</th><th>Price</th><th>NY time</th></tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td>{r.dayKey}</td>
+                <td>{r.fam}</td>
+                <td><span className={`m2-diag-cat m2-diag-cat-${r.cat}`}>{M2_DIAG_CAT_LABEL[r.cat] ?? r.cat}</span> {r.result}</td>
+                <td>{r.rule}</td>
+                <td>{r.price}</td>
+                <td>{r.time}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
 
 export default function Module2Panel({
   initialBars,
@@ -527,6 +624,31 @@ export default function Module2Panel({
   // the user actually looks at (the visible page) get computed; counts are
   // honest ("withheld while computing" — never shown before computed).
   const [comboTcOn, setComboTcOn] = useState(false)
+  // "Why no signal?" diagnostic: per-configuration, computed on demand and
+  // cached against the currently loaded bars (key = bar count + last bar).
+  const [diagCache, setDiagCache] = useState<Record<number, { key: string; hist: M2HistoryDiagnostic }>>({})
+  const [diagOpenIdx, setDiagOpenIdx] = useState<number | null>(null)
+  const [diagRunningIdx, setDiagRunningIdx] = useState<number | null>(null)
+  const diagBarsKey = `${bars.length}:${bars.length ? bars[bars.length - 1].time : 0}`
+  const diagHistFor = (index: number): M2HistoryDiagnostic | null => {
+    const c = diagCache[index]
+    return c && c.key === diagBarsKey ? c.hist : null
+  }
+  const runComboDiag = (r: M2CombinationResult) => {
+    if (diagOpenIdx === r.index) { setDiagOpenIdx(null); return }
+    setDiagOpenIdx(r.index)
+    if (diagHistFor(r.index)) return
+    setDiagRunningIdx(r.index)
+    const key = diagBarsKey
+    setTimeout(() => {
+      try {
+        const hist = diagnoseModule2History(bars, resolvedOptionsForConfig(r.config, r.costPerOz))
+        setDiagCache((prev) => ({ ...prev, [r.index]: { key, hist } }))
+      } finally {
+        setDiagRunningIdx(null)
+      }
+    }, 20)
+  }
   const [comboTcTick, setComboTcTick] = useState(0)
   const comboTcNonceRef = useRef(0)
   const comboTcMissing = comboVisibleRows.map((r) => r.index).filter((i) => comboSession.tradeCountCached(i) === null)
@@ -942,6 +1064,18 @@ export default function Module2Panel({
                         <span>Historical trades (loaded 5m history): {tc === null ? "computing…" : `${tc}${tc < 30 ? " — under 30 trades; treat ranking with caution" : ""}`}</span>
                       )
                     })() : null}
+                  </div>
+                  <div className="m2-diag">
+                    <button type="button" className="m2-btn" onClick={() => runComboDiag(r)} disabled={diagRunningIdx === r.index}>
+                      {diagRunningIdx === r.index ? "Diagnosing…" : diagOpenIdx === r.index ? "Hide why-no-signal diagnostic" : "Why no signal? (day-by-day)"}
+                    </button>
+                    {diagOpenIdx === r.index ? (
+                      diagRunningIdx === r.index && !diagHistFor(r.index) ? (
+                        <p className="m2-note-line">Running the first-blocking-rule diagnostic over the loaded history…</p>
+                      ) : diagHistFor(r.index) ? (
+                        <ComboDiag hist={diagHistFor(r.index)!} />
+                      ) : null
+                    ) : null}
                   </div>
                 </div>
               </details>
