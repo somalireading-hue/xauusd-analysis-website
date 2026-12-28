@@ -24,6 +24,15 @@ function fmtTime(iso: string | null | undefined): string {
   }
 }
 
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/** Compact UTC stamp for row values, e.g. "23 Dec 20:00 UTC" — shows row age at a glance. */
+function fmtShortUtc(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return `${d.getUTCDate()} ${SHORT_MONTHS[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`
+}
+
 /** MICROSTRUCTURE glassmorphic HUD — 5 color-coded rows. */
 export function HudTable({ summary, rsi }: { summary: IndicatorSummary; rsi: number }) {
   const rows = [
@@ -348,7 +357,9 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
   const score = (lights.scan ? 1 : 0) + (lights.sweep ? 1 : 0) + (lights.signal ? 1 : 0)
   const emaAlign = run?.momentum?.ema_spread ?? 0
   const engaged = run?.momentum?.state ?? "NEUTRAL"
-  const structure = data.bos[0]?.direction ?? "neutral"
+  const bosRow = data.bos[0]
+  const structure = bosRow?.direction ?? "neutral"
+  const structureTime = bosRow?.time ? fmtShortUtc(bosRow.time) : null
   const tradeSetup = data.symbol === "GC=F" ? currentStrategySetup(data, DEFAULT_STRATEGY_ID) : null
   const tradeDirection = tradeSetup?.direction?.toUpperCase()
   const signal = tradeSetup?.valid && tradeDirection ? `VALID · ${tradeDirection}` : data.symbol === "GC=F" ? `NO TRADE · ${score}/3` : `SPOT · ${score}/3`
@@ -356,7 +367,7 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
   const rows: Array<{ label: string; value: string; key: LabelGuideKey; context: string }> = [
     {
       label: "EMA ALIGN",
-      value: emaAlign >= 0 ? "SPREAD +" : "SPREAD −",
+      value: `SPREAD ${emaAlign >= 0 ? "+" : "−"}${Math.abs(emaAlign).toFixed(2)}`,
       key: "cf-ema-align",
       context: `Cached EMA20 − EMA50 spread = ${emaAlign >= 0 ? "+" : ""}${emaAlign.toFixed(2)} → ${emaAlign >= 0 ? "SPREAD +" : "SPREAD −"}`,
     },
@@ -364,9 +375,9 @@ export function ConfluenceTable({ data }: { data: DashboardData }) {
     { label: "MOMENTUM", value: String(engaged).toUpperCase(), key: "cf-momentum", context: `Saved scan momentum state: ${String(engaged).toUpperCase()}` },
     {
       label: "STRUCTURE",
-      value: String(structure).replace(/^./, (c) => c.toUpperCase()),
+      value: `${String(structure).replace(/^./, (c) => c.toUpperCase())}${structureTime ? ` · ${structureTime}` : ""}`,
       key: "cf-structure",
-      context: `Newest cached bos row direction: ${String(structure)}`,
+      context: `Newest cached bos row: ${String(structure)}${bosRow?.time ? ` at ${fmtTime(bosRow.time)}` : ""} — may be days old; the [STRUCT] light only counts a break within the last 20 closed bars`,
     },
     {
       label: "CONFLUENCE",

@@ -748,7 +748,7 @@ export const LABEL_GUIDE_ENTRIES: Record<LabelGuideKey, LabelGuideEntry> = {
   "cf-ema-align": {
     key: "cf-ema-align",
     badge: "EMA ALIGN",
-    title: "EMA Align — EMA20 vs EMA50 Spread Sign",
+    title: "EMA Align — EMA20 vs EMA50 Spread",
     color: "#22d3ee",
     visual: "chip",
     meaning: [
@@ -756,7 +756,7 @@ export const LABEL_GUIDE_ENTRIES: Record<LabelGuideKey, LabelGuideEntry> = {
     ],
     onThisChart: [
       "SPREAD + = EMA20 minus EMA50 is zero or positive (EMA20 ≥ EMA50). SPREAD − = negative (EMA20 below EMA50).",
-      "It only prints the SIGN of ema_spread from scan.momentum, not how wide the gap is — a tiny $0.01 gap and a $20 gap both show SPREAD +.",
+      "It prints the sign AND magnitude of ema_spread from scan.momentum (e.g. SPREAD +0.64) — judge the gap yourself; a near-zero spread like +0.64 is a near-cross, not a strong trend.",
     ],
     note: "An EMA spread sign is trend context, not a crossover timing signal on its own.",
     related: ["ema20", "ema50", "cf-momentum"],
@@ -788,7 +788,7 @@ export const LABEL_GUIDE_ENTRIES: Record<LabelGuideKey, LabelGuideEntry> = {
       "Shows the direction of the newest structure-break row stored in the cache (data.bos[0].direction).",
     ],
     onThisChart: [
-      "Prints Bullish when the newest cached break row is bullish and Bearish when it is bearish.",
+      "Prints Bullish when the newest cached break row is bullish and Bearish when it is bearish, followed by that row's UTC timestamp (e.g. Bullish · 23 Dec 20:00 UTC) so its age is visible — it can be days old.",
       "Shows 'neutral' (lowercase in data, printed as 'neutral') when there is no BOS/CHoCH row in cache — it does NOT fall back to the RANGING swing logic used on Pane 01.",
     ],
     note: "Historical structural context from the last scan — not proof price is breaking out right now.",
