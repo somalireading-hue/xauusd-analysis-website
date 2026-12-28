@@ -300,7 +300,7 @@ test("RiskMap tappable cells respect invalid vs valid plan restrictions", () => 
   assert.match(valHtml, /TP1/)
 })
 
-test("DeskShell renders mobile-first tabs: Charts visible by default, PO3/M2/Lab lazy-mounted and hidden until visited", () => {
+test("DeskShell renders mobile-first tabs: Charts visible by default, PO3/M2/FPT/Lab lazy-mounted and hidden until visited", () => {
   const slots = {
     refreshSlot: <button type="button">Run scan</button>,
     feedBadgesSlot: <span data-testid="feed-badges">FEED</span>,
@@ -315,6 +315,7 @@ test("DeskShell renders mobile-first tabs: Charts visible by default, PO3/M2/Lab
     signalsPane: <section id="signals">SIGNALS_CHART</section>,
     po3Slot: <section id="power-of-3">PO3_SLOT</section>,
     m2Slot: <section id="inside-the-circle-module-2">M2_SLOT</section>,
+    fptSlot: <section id="fair-price-theory">FPT_SLOT</section>,
     strategyLabSlot: <section id="strategy-lab">LAB_SLOT</section>,
   }
 
@@ -328,15 +329,17 @@ test("DeskShell renders mobile-first tabs: Charts visible by default, PO3/M2/Lab
     />,
   )
   assert.match(html, /role="tablist" aria-label="Desk sections"/)
-  assert.equal((html.match(/id="desk-tab-btn-(charts|po3|m2|lab)"/g) ?? []).length, 4)
+  assert.equal((html.match(/id="desk-tab-btn-(charts|po3|m2|fpt|lab)"/g) ?? []).length, 5)
   assert.match(html, /id="desk-tab-btn-charts"[^>]*aria-selected="true"/)
   assert.doesNotMatch(html, /id="desk-panel-charts"[^>]*hidden/)
   assert.match(html, /id="desk-panel-po3"[^>]*hidden/)
   assert.match(html, /id="desk-panel-m2"[^>]*hidden/)
+  assert.match(html, /id="desk-panel-fpt"[^>]*hidden/)
   assert.match(html, /id="desk-panel-lab"[^>]*hidden/)
   // Lazy slots for inactive tabs are NOT mounted yet.
   assert.doesNotMatch(html, /PO3_SLOT/)
   assert.doesNotMatch(html, /M2_SLOT/)
+  assert.doesNotMatch(html, /FPT_SLOT/)
   assert.doesNotMatch(html, /LAB_SLOT/)
   // All 4 spot panes stay mounted in DOM; only non-selected subpanes have hidden.
   for (const id of ["hms", "liquidity", "waves", "signals"]) assert.match(html, new RegExp(`id="${id}"`))

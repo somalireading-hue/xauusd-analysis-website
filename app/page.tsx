@@ -45,6 +45,7 @@ import { toSeconds, emaOf, tailBars, utcDateTime } from "@/lib/indicators"
 import { isConfigured, getAnonClient } from "@/lib/supabase"
 import { analyzePowerOf3, PO3_TIMEZONES, type PowerOf3Options } from "@/lib/powerOf3"
 import Module2Panel from "@/app/components/Module2Panel"
+import FptPanel from "@/app/components/FptPanel"
 import GoldIntensityPanel from "@/app/components/GoldIntensityPanel"
 import { fetchLatestGoldVenueBars } from "@/lib/gold-intensity/store"
 import { LabelGlossaryProvider } from "@/app/components/LabelInfoPopup"
@@ -505,7 +506,9 @@ export default async function Page({
       ? "po3"
       : params.tab === "m2" || params.tab === "module-2"
         ? "m2"
-        : params.tab === "lab" || params.tab === "strategy-lab"
+        : params.tab === "fpt" || params.tab === "fair-price-theory"
+          ? "fpt"
+          : params.tab === "lab" || params.tab === "strategy-lab"
           ? "lab"
           : "charts"
 
@@ -732,6 +735,14 @@ export default async function Page({
                   initialDayKey={m2InitialDay}
                   initialProvider={m2Feed.provider ?? null}
                   defaultExpanded
+                />
+              }
+              fptSlot={
+                <FptPanel
+                  initialBars={m2Feed.bars}
+                  initialProvider={m2Feed.provider ?? null}
+                  initialFetchedAt={m2Feed.fetchedAt}
+                  initialError={m2Feed.error ? `FPT uses the shared closed-spot series (Module 2 feed): ${m2Feed.error}` : null}
                 />
               }
               strategyLabSlot={

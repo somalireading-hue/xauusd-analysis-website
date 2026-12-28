@@ -110,6 +110,63 @@ class SMCResult:
         return sorted(events, key=lambda event: event["index"])
 
 
+def dealing_range_state(range_high: float, range_low: float, price: float) -> dict[str, Any] | None:
+    """Premium/discount/equilibrium classification for a dealing range.
+
+    Equilibrium = (range_high + range_low) / 2.  Premium is above
+    equilibrium, discount below it.  Pure arithmetic — range selection is
+    the caller's job (see causal_dealing_range).  Returns None for a
+    non-finite or inverted range instead of inventing a classification.
+    """
+    if not (math.isfinite(range_high) and math.isfinite(range_low) and math.isfinite(price)):
+        return None
+    if range_high < range_low:
+        return None
+    equilibrium = (range_high + range_low) / 2.0
+    if price > equilibrium:
+        zone = "premium"
+    elif price < equilibrium:
+        zone = "discount"
+    else:
+        zone = "equilibrium"
+    position = (price - range_low) / (range_high - range_low) if range_high > range_low else 0.5
+    return {"equilibrium": equilibrium, "zone": zone, "position": position}
+
+
+def causal_dealing_range(result: SMCResult, index: int) -> dict[str, Any] | None:
+    """Dealing range from the latest *confirmed* swing high/low known by `index`.
+
+    Uses only swings whose known_index <= index, so the range can never
+    include a pivot that was not yet confirmable — no future information.
+    Returns None until both a confirmed high and a confirmed low exist.
+    """
+    if index < 0 or index >= len(result.features):
+        return None
+    high_swing: SwingEvent | None = None
+    low_swing: SwingEvent | None = None
+    for swing in result.swings:
+        if swing.known_index > index:
+            break
+        if swing.direction == 1:
+            high_swing = swing
+        elif swing.direction == -1:
+            low_swing = swing
+    if high_swing is None or low_swing is None:
+        return None
+    price = float(result.features["close"].iloc[index])
+    state = dealing_range_state(float(high_swing.level), float(low_swing.level), price)
+    if state is None:
+        return None
+    return {
+        **state,
+        "range_high": float(high_swing.level),
+        "range_low": float(low_swing.level),
+        "high_pivot_index": int(high_swing.pivot_index),
+        "low_pivot_index": int(low_swing.pivot_index),
+        "price": price,
+    }
+
+
 def normalize_candles(df: pd.DataFrame, interval: str | pd.Timedelta) -> tuple[pd.DataFrame, pd.Timedelta]:
     """Return sorted, unique OHLCV bars with a UTC ``time`` column.
 
