@@ -9,7 +9,7 @@
  */
 
 import { NextResponse } from "next/server"
-import { getServiceClient } from "@/lib/supabase"
+import { getAnonClient, getServiceClient } from "@/lib/supabase"
 import { runSwarm } from "@/lib/swarmEngine"
 import type { M2Bar } from "@/lib/module2"
 
@@ -31,10 +31,10 @@ function toEpoch(ts: Date | string): number {
 
 export async function GET() {
   try {
-    const supabase = getServiceClient()
+    const supabase = getServiceClient() ?? getAnonClient()
     if (!supabase) {
       return NextResponse.json(
-        { error: "Supabase server client not configured (missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)." },
+        { error: "Supabase client not configured (missing SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY)." },
         { status: 500 },
       )
     }
