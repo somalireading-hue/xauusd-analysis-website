@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import StrategyBlueprint from "@/app/components/StrategyBlueprint"
 import { getAnonClient } from "@/lib/supabase"
+import { readCtraderSpotCandles } from "@/lib/ctraderSpot"
 
 export const dynamic = "force-dynamic"
 
@@ -23,26 +24,16 @@ export default async function StrategyBlueprintPage() {
   let liveCandles: LiveH1Candle[] = []
 
   if (client) {
-    const { data } = await client
-      .from("xauusd_analysis_candles")
-      .select("ts, o, h, l, c")
-      .eq("source", "ctrader")
-      .eq("environment", "demo")
-      .eq("symbol", "XAUUSD")
-      .eq("period", "H1")
-      .order("ts", { ascending: false })
-      .limit(260)
-
-    if (Array.isArray(data) && data.length > 0) {
-      liveCandles = data
-        .map((r) => ({
-          ts: String(r.ts),
-          o: Number(r.o),
-          h: Number(r.h),
-          l: Number(r.l),
-          c: Number(r.c),
-        }))
-        .reverse()
+    // Reuse the exact same cTrader spot reader (H1 + M1-derived live tail) used by the other pages.
+    const read = await readCtraderSpotCandles(client, "1h", 260)
+    if (Array.isArray(read.candles) && read.candles.length > 0) {
+      liveCandles = read.candles.map((r) => ({
+        ts: String(r.time),
+        o: Number(r.open),
+        h: Number(r.high),
+        l: Number(r.low),
+        c: Number(r.close),
+      }))
     }
   }
 
