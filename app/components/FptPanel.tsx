@@ -13,17 +13,21 @@ import CandleChart, {
 import {
   analyzeFpt,
   computeFptMetrics,
+  FPT_SETUP_DEFS,
   FPT_STRATEGY_ID,
-  fptEquityCurve,
   fptSensitivity,
   resolveFptConfig,
+  simulateFptPortfolio,
   splitFptInOut,
-  walkForwardFpt,
+  walkForwardFptOptimized,
   type FptConfig,
   type FptDay,
   type FptSubsetMetrics,
   type FptTrade,
+  type FptWalkForwardResult,
 } from "@/lib/fpt"
+import { fptMarketState } from "@/lib/fptFreshness"
+import { mergeSpotBarLists, summarizeSpotCoverage, type SpotCoverage } from "@/lib/spotHistory"
 import { formatClockBorama, formatClockNy, type M2Bar } from "@/lib/module2"
 
 const FPT_THEME: ChartTheme = {
@@ -94,8 +98,43 @@ function subsetRow(label: string, m: FptSubsetMetrics) {
   )
 }
 
+const HIST_PRESETS = [
+  { id: "latest", label: "Latest feed (shared)", seconds: 0 },
+  { id: "1M", label: "Last 1 month", seconds: 31 * 86400 },
+  { id: "3M", label: "Last 3 months", seconds: 92 * 86400 },
+  { id: "6M", label: "Last 6 months", seconds: 183 * 86400 },
+  { id: "12M", label: "Last 12 months", seconds: 366 * 86400 },
+] as const
+type HistPresetId = (typeof HIST_PRESETS)[number]["id"]
+/** Tail-refresh window: recent enough to stay cheap, wide enough to heal any recent holes. */
+const TAIL_REFRESH_SECONDS = 35 * 86400
+
+function inferIntervalLocal(bars: M2Bar[]): number {
+  const diffs: number[] = []
+  for (let i = 1; i < bars.length && diffs.length < 200; i++) {
+    const d = bars[i].time - bars[i - 1].time
+    if (d > 0) diffs.push(d)
+  }
+  if (!diffs.length) return 300
+  diffs.sort((a, b) => a - b)
+  return diffs[Math.floor(diffs.length / 2)]
+}
+
+function fmtDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "0m"
+  const mins = Math.round(sec / 60)
+  if (mins < 60) return `${mins}m`
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  return m ? `${h}h ${m}m` : `${h}h`
+}
+
+function stateChipClass(state: string): string {
+  return `fpt-state-chip fpt-state-${state.toLowerCase().replace(/\s+/g, "-")}`
+}
+
 export default function FptPanel({ initialBars, initialProvider, initialFetchedAt, initialError }: FptPanelProps) {
-  const bars = useMemo<M2Bar[]>(() => (Array.isArray(initialBars) ? initialBars : []), [initialBars])
+  const [bars, setBars] = useState<M2Bar[]>(() => (Array.isArray(initialBars) ? initialBars : []))
   const [applied, setApplied] = useState<FptConfig>(() => resolveFptConfig())
   const [draft, setDraft] = useState<FptConfig>(() => resolveFptConfig())
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
@@ -103,6 +142,17 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
   const [playing, setPlaying] = useState(false)
   const [chartTradeKey, setChartTradeKey] = useState<string | null>(null)
   const playTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const [coverage, setCoverage] = useState<SpotCoverage | null>(null)
+  const [histPreset, setHistPreset] = useState<HistPresetId>("latest")
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(initialFetchedAt ?? null)
+  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
+  const refreshingRef = useRef(false)
+  const barsRef = useRef<M2Bar[]>(bars)
+  const playingRef = useRef(false)
+  const replayStepRef = useRef<number | null>(null)
 
   const full = useMemo(() => analyzeFpt(bars, applied, { instrument: "XAU/USD", provider: initialProvider ?? "cTrader" }), [bars, applied, initialProvider])
   const datesDesc = useMemo(() => full.days.map((d) => d.sessionDate).reverse(), [full.days])
@@ -158,8 +208,8 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
     const verticalLines: ChartVerticalLine[] = []
     if (!displayDay) return { lines, zones, markers, verticalLines }
     const inChart = (t: number) => chartTimes.has(t)
-    if (displayDay.r6) lines.push({ price: displayDay.r6.price, color: "#f59e0b", title: "R6 · 18:00 NY", lineStyle: LineStyle.Solid })
-    if (displayDay.r8) lines.push({ price: displayDay.r8.price, color: "#38bdf8", title: "R8 · 20:00 NY", lineStyle: LineStyle.Solid })
+    if (displayDay.r6) lines.push({ price: displayDay.r6.price, color: "#f59e0b", title: "R6 spot · 18:00 NY", lineStyle: LineStyle.Solid })
+    if (displayDay.r8) lines.push({ price: displayDay.r8.price, color: "#38bdf8", title: "R8 spot · 20:00 NY", lineStyle: LineStyle.Solid })
     if (displayDay.midpoint != null) lines.push({ price: displayDay.midpoint, color: "#94a3b8", title: "Midpoint", lineStyle: LineStyle.Dashed, axisLabelVisible: false })
     if (displayDay.prior24High != null) lines.push({ price: displayDay.prior24High, color: "#fb923c", title: "Prior-24h High", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
     if (displayDay.prior24Low != null) lines.push({ price: displayDay.prior24Low, color: "#cbd5e1", title: "Prior-24h Low", lineStyle: LineStyle.Dotted, axisLabelVisible: false })
@@ -172,8 +222,8 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
         to: displayDay.windowEnd,
       })
     }
-    verticalLines.push({ time: displayDay.windowStart, color: "#f59e0b", title: "18:00 NY · R6", dashed: true, labelPriority: 20 })
-    if (displayDay.r8) verticalLines.push({ time: displayDay.r8.time, color: "#38bdf8", title: "20:00 NY · R8", dashed: true, labelPriority: 18 })
+    verticalLines.push({ time: displayDay.windowStart, color: "#f59e0b", title: "18:00 NY · R6 spot", dashed: true, labelPriority: 20 })
+    if (displayDay.r8) verticalLines.push({ time: displayDay.r8.time, color: "#38bdf8", title: "20:00 NY · R8 spot", dashed: true, labelPriority: 18 })
     verticalLines.push({ time: displayDay.windowEnd, color: "#f43f5e", title: `${applied.sessionEndHour}:00 NY end`, dashed: true, labelPriority: 16 })
     for (const e of displayDay.bosEvents) {
       if (!inChart(e.time)) continue
@@ -221,15 +271,30 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
   const lastBar = bars[bars.length - 1] ?? null
   const latestIsLive = latestDay != null && lastBar != null && lastBar.time >= latestDay.windowStart && lastBar.time < latestDay.windowEnd
 
+  const derivedCoverage = useMemo(() => {
+    if (!bars.length) return null
+    const iv = full.intervalSeconds > 0 ? full.intervalSeconds : inferIntervalLocal(bars)
+    return summarizeSpotCoverage(bars, bars[0].time, bars[bars.length - 1].time + iv, { intervalSec: iv })
+  }, [bars, full.intervalSeconds])
+  const shownCoverage = coverage ?? derivedCoverage
+  const marketState = fptMarketState({
+    lastBarTime: lastBar?.time ?? null,
+    intervalSec: full.intervalSeconds > 0 ? full.intervalSeconds : 300,
+    nowSec,
+    viewingHistorical: selectedDay != null && latestDay != null && selectedDay.sessionDate !== latestDay.sessionDate,
+  })
+
   const inOut = useMemo(() => splitFptInOut(full.trades, 0.3), [full.trades])
   const inMetrics = useMemo(() => computeFptMetrics(inOut.inSample), [inOut.inSample])
   const outMetrics = useMemo(() => computeFptMetrics(inOut.outOfSample), [inOut.outOfSample])
-  const wf = useMemo(() => walkForwardFpt(full.trades, 3), [full.trades])
+  const portfolio = useMemo(() => simulateFptPortfolio(full.trades), [full.trades])
   const sensitivity = useMemo(
     () => fptSensitivity(bars, applied, [0.1, 0.25, 0.5, 1.0], { instrument: "XAU/USD", provider: initialProvider ?? "cTrader" }),
     [bars, applied, initialProvider],
   )
-  const equity = useMemo(() => fptEquityCurve(full.trades), [full.trades])
+  // Equity shown in the dashboard is the single-position PORTFOLIO curve
+  // (accepted trades only) — never the overlapping independent-trade sum.
+  const equity = portfolio.equity
   const equityPath = useMemo(() => {
     if (equity.length < 2) return null
     let peak = 0
@@ -252,6 +317,32 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
     return { pts, ddPts, zeroY: y(0), W, H }
   }, [equity])
 
+  const [wfStatus, setWfStatus] = useState<"idle" | "running" | "done" | "error">("idle")
+  const [wfResult, setWfResult] = useState<FptWalkForwardResult | null>(null)
+  const [wfError, setWfError] = useState<string | null>(null)
+  const runWalkForward = () => {
+    if (wfStatus === "running") return
+    setWfStatus("running")
+    setWfError(null)
+    // Defer so the "running" state paints before the synchronous validation.
+    setTimeout(() => {
+      try {
+        const cappedBars = bars.length > 30000 ? bars.slice(-30000) : bars
+        const res = walkForwardFptOptimized(cappedBars, applied, {
+          folds: 3,
+          thresholds: [0.1, 0.25, 0.5],
+          minTrainTrades: 5,
+          meta: { instrument: "XAU/USD", provider: initialProvider ?? "cTrader" },
+        })
+        setWfResult(res)
+        setWfStatus("done")
+      } catch (err) {
+        setWfError(err instanceof Error ? err.message : "Walk-forward validation failed")
+        setWfStatus("error")
+      }
+    }, 30)
+  }
+
   useEffect(() => {
     if (!playing) return
     playTimer.current = setInterval(() => {
@@ -268,6 +359,107 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
       if (playTimer.current) clearInterval(playTimer.current)
     }
   }, [playing, dayBars.length])
+
+  useEffect(() => {
+    barsRef.current = bars
+  }, [bars])
+  useEffect(() => {
+    playingRef.current = playing
+  }, [playing])
+  useEffect(() => {
+    replayStepRef.current = replayStep
+  }, [replayStep])
+  useEffect(() => {
+    const id = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 30000)
+    return () => clearInterval(id)
+  }, [])
+
+  const fetchRange = async (fromSec: number, toSec: number): Promise<{ bars: M2Bar[]; coverage: SpotCoverage | null }> => {
+    const res = await fetch(`/api/fpt?from=${fromSec}&to=${toSec}&maxBars=150000`, { cache: "no-store" })
+    const payload = (await res.json().catch(() => null)) as {
+      ok?: boolean
+      bars?: unknown
+      coverage?: SpotCoverage | null
+      error?: string | null
+    } | null
+    if (!res.ok || !payload || payload.ok !== true || !Array.isArray(payload.bars) || payload.bars.length === 0) {
+      throw new Error(payload?.error || `Spot feed request failed (HTTP ${res.status})`)
+    }
+    const clean: M2Bar[] = []
+    for (const item of payload.bars as Array<Record<string, unknown>>) {
+      const time = Number(item.time)
+      const open = Number(item.open)
+      const high = Number(item.high)
+      const low = Number(item.low)
+      const close = Number(item.close)
+      if (![time, open, high, low, close].every((v) => Number.isFinite(v))) continue
+      if (open <= 0 || high <= 0 || low <= 0 || close <= 0) continue
+      if (high < Math.max(open, close, low) || low > Math.min(open, close, high)) continue
+      clean.push({ time, open, high, low, close })
+    }
+    if (!clean.length) throw new Error("Spot feed returned no usable bars — previous data kept.")
+    return { bars: clean, coverage: payload.coverage ?? null }
+  }
+
+  const applyFetched = (incoming: M2Bar[], cov: SpotCoverage | null) => {
+    // Merge, never blind-replace: timestamps deduplicated, order preserved,
+    // and a failed/empty response above leaves existing bars untouched.
+    setBars((prev) => mergeSpotBarLists(prev, incoming))
+    if (cov) setCoverage(cov)
+    setLastRefreshedAt(new Date().toISOString())
+    setRefreshError(null)
+  }
+
+  const refreshTail = async () => {
+    if (refreshingRef.current) return // never overlap refresh requests
+    refreshingRef.current = true
+    setRefreshing(true)
+    try {
+      const now = Math.floor(Date.now() / 1000)
+      const { bars: incoming, coverage: cov } = await fetchRange(now - TAIL_REFRESH_SECONDS, now)
+      applyFetched(incoming, cov)
+    } catch (err) {
+      setRefreshError(err instanceof Error ? err.message : "Refresh failed — previous data kept.")
+    } finally {
+      refreshingRef.current = false
+      setRefreshing(false)
+    }
+  }
+
+  const loadPreset = async () => {
+    if (refreshingRef.current) return
+    const preset = HIST_PRESETS.find((x) => x.id === histPreset)
+    if (!preset || preset.seconds === 0) {
+      void refreshTail()
+      return
+    }
+    refreshingRef.current = true
+    setRefreshing(true)
+    try {
+      const now = Math.floor(Date.now() / 1000)
+      const { bars: incoming, coverage: cov } = await fetchRange(now - preset.seconds, now)
+      applyFetched(incoming, cov)
+    } catch (err) {
+      setRefreshError(err instanceof Error ? err.message : "History load failed — previous data kept.")
+    } finally {
+      refreshingRef.current = false
+      setRefreshing(false)
+    }
+  }
+
+  // Auto-refresh the tail every 2 minutes while mounted (the server caches the
+  // recent window, so this is cheap). Paused during replay so scrubbing a
+  // historical session is never disturbed.
+  useEffect(() => {
+    if (!autoRefresh) return
+    const id = setInterval(() => {
+      if (playingRef.current || replayStepRef.current != null) return
+      void refreshTail()
+    }, 120000)
+    return () => clearInterval(id)
+    // refreshTail reads only refs/setters, so mount-once semantics are safe here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRefresh])
 
   const applyConfig = () => {
     setApplied(resolveFptConfig(draft))
@@ -299,6 +491,10 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
           <strong>NO SPOT BARS LOADED</strong>
           <p>{initialError ?? "cTrader XAU/USD history is unavailable right now. FPT suppresses every signal until valid bars load — nothing is invented."}</p>
           <p className="fpt-note">NEWS DATA UNAVAILABLE — no verified economic calendar is wired into this site, so FPT runs without a news filter and does not claim otherwise.</p>
+          <button type="button" className="fpt-btn" onClick={() => void refreshTail()} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Try refresh now"}
+          </button>
+          {refreshError ? <p className="fpt-note fpt-warn">{refreshError}</p> : null}
         </div>
       </section>
     )
@@ -325,13 +521,13 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
         <h3>Fair Price Overview {latestDay ? `· session ${latestDay.sessionDate}${latestDay.isSundayReopen ? " · Sunday reopen" : ""}` : ""}</h3>
         <div className="fpt-overview-grid">
           <div><span>Current price (last closed bar)</span><strong>{money(lastBar?.close)}</strong><small>{lastBar ? clocks(lastBar.time) : "—"}</small></div>
-          <div><span>R6 · 18:00 NY ({formatClockNy(lastBar?.time)} NY now)</span><strong>{money(latestDay?.r6?.price)}</strong><small>{latestDay?.r6 ? clocks(latestDay.r6.time) : "missing bar — suppressed"}</small></div>
-          <div><span>R8 · 20:00 NY Asian open</span><strong>{money(latestDay?.r8?.price)}</strong><small>{latestDay?.r8 ? clocks(latestDay.r8.time) : "missing bar — suppressed"}</small></div>
+          <div><span>R6 · 18:00 NY spot open ({formatClockNy(lastBar?.time)} NY now)</span><strong>{money(latestDay?.r6?.price)}</strong><small>{latestDay?.r6 ? clocks(latestDay.r6.time) : "missing bar — suppressed"}</small></div>
+          <div><span>R8 · 20:00 NY spot Asian open</span><strong>{money(latestDay?.r8?.price)}</strong><small>{latestDay?.r8 ? clocks(latestDay.r8.time) : "missing bar — suppressed"}</small></div>
           <div><span>Fair-price midpoint</span><strong>{money(latestDay?.midpoint)}</strong><small>{latestDay?.r6 && latestDay?.r8 ? `R6 ${money(latestDay.r6.price)} · R8 ${money(latestDay.r8.price)}` : "needs both references"}</small></div>
           <div><span>Reference difference (R8 − R6)</span><strong>{latestDay?.referenceDiff != null ? signed(latestDay.referenceDiff) : "—"}</strong><small>{`abs ${latestDay?.absReferenceDiff != null ? latestDay.absReferenceDiff.toFixed(2) : "—"}`}</small></div>
           <div><span>Normalized displacement</span><strong>{latestDay?.normalizedDisplacement != null ? `${latestDay.normalizedDisplacement.toFixed(3)}×ATR` : "—"}</strong><small>{`ATR(${applied.atrPeriod}) at R8: ${latestDay?.atrAtR8 != null ? latestDay.atrAtR8.toFixed(2) : "—"} · threshold ${applied.displacementThresholdAtr}×`}</small></div>
-          <div><span>Classification</span><strong className={`fpt-chip-class-${latestDay?.classification.startsWith("NEAR") ? "near" : latestDay?.classification.startsWith("DISPLACED") ? "far" : "invalid"}`}>{latestDay?.classification ?? "—"}</strong><small>{latestIsLive ? "Active session live" : "Last completed session"}</small></div>
-          <div><span>Data freshness</span><strong>{lastBar ? `${formatClockNy(lastBar.time)} NY` : "—"}</strong><small>{`UTC ${lastBar ? fmtTz(lastBar.time, "UTC") : "—"} · Borama ${lastBar ? formatClockBorama(lastBar.time) : "—"} · ${initialProvider ?? "cTrader"} · ${bars.length} bars · fetched ${initialFetchedAt ?? "—"}`}</small></div>
+          <div><span>Classification</span><strong className={`fpt-chip-class-${latestDay?.classification.startsWith("NEAR") ? "near" : latestDay?.classification.startsWith("DISPLACED") ? "far" : "invalid"}`}>{latestDay?.classification ?? "—"}</strong><small>{latestIsLive ? "Session incomplete in loaded bars (still forming)" : "Session complete in loaded bars"}</small></div>
+          <div><span>Market data state</span><strong><span className={stateChipClass(marketState)}>{marketState}</span></strong><small>{`last bar ${lastBar ? `${formatClockNy(lastBar.time)} NY` : "—"} · UTC ${lastBar ? fmtTz(lastBar.time, "UTC") : "—"} · Borama ${lastBar ? formatClockBorama(lastBar.time) : "—"} · ${initialProvider ?? "cTrader"} · ${bars.length} bars · fetched ${lastRefreshedAt ?? "—"}`}</small></div>
         </div>
         <p className="fpt-note">
           NEWS DATA UNAVAILABLE — no verified economic calendar is wired into this site, so FPT applies no news blackout and does not
@@ -339,6 +535,58 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
           Africa/Mogadishu without any hardcoded offset. A missing 18:00/20:00 bar suppresses every setup that depends on it.
         </p>
         {initialError ? <p className="fpt-note fpt-warn">Feed note: {initialError}</p> : null}
+      </div>
+
+      {/* ---------- Market data, freshness & history coverage ---------- */}
+      <div className="fpt-card">
+        <h3>Market data &amp; history coverage</h3>
+        <div className="fpt-replay-row">
+          <span className={stateChipClass(marketState)}>{marketState}</span>
+          <span className="fpt-replay-state">
+            {lastBar ? `Latest closed bar ${clocks(lastBar.time)} · ${formatClockBorama(lastBar.time)} Borama` : "No bars loaded"}
+          </span>
+        </div>
+        <div className="fpt-replay-row">
+          <label className="fpt-field fpt-field-inline">
+            <span>History range</span>
+            <select value={histPreset} onChange={(e) => setHistPreset(e.target.value as HistPresetId)}>
+              {HIST_PRESETS.map((x) => (
+                <option key={x.id} value={x.id}>{x.label}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="fpt-btn" onClick={() => void loadPreset()} disabled={refreshing}>
+            {refreshing ? "Loading…" : "Load history range"}
+          </button>
+          <button type="button" className="fpt-btn" onClick={() => void refreshTail()} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh latest bars"}
+          </button>
+          <label className="fpt-check-inline">
+            <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} /> Auto-refresh every 2 min
+          </label>
+        </div>
+        {refreshError ? <p className="fpt-note fpt-warn">Refresh failed — previous bars kept. {refreshError}</p> : null}
+        {shownCoverage ? (
+          <div className="fpt-overview-grid">
+            <div><span>Bars loaded</span><strong>{bars.length.toLocaleString("en-US")}</strong><small>{`actual ${shownCoverage.from != null ? fmtTz(shownCoverage.from, "UTC") : "—"} → ${shownCoverage.to != null ? fmtTz(shownCoverage.to, "UTC") : "—"} UTC · requested ${fmtTz(shownCoverage.requestedFrom, "UTC")} → ${fmtTz(shownCoverage.requestedTo, "UTC")} UTC`}</small></div>
+            <div><span>Coverage</span><strong>{shownCoverage.complete ? "COMPLETE" : "INCOMPLETE / PARTIAL"}</strong><small>{shownCoverage.truncated ? "Retrieval hit the safety bar cap — the requested range is NOT fully covered." : shownCoverage.complete ? "Requested range fully covered by contiguous bars." : "Requested range is not fully covered — see missing candles below. Nothing was invented to fill them."}</small></div>
+            <div><span>Missing-data gaps</span><strong>{shownCoverage.gapCount}</strong><small>{`longest ${fmtDuration(shownCoverage.longestGapSec)} · ${shownCoverage.expectedBreaks} expected market breaks (17:00–18:00 NY daily / weekends) excluded`}</small></div>
+            <div><span>Provider</span><strong>{initialProvider ?? "cTrader"}</strong><small>{`XAU/USD spot 5m, closed bars only · updated ${lastRefreshedAt ?? "—"}`}</small></div>
+          </div>
+        ) : null}
+        {shownCoverage && shownCoverage.gaps.length ? (
+          <p className="fpt-note fpt-warn">
+            Missing candles detected (left missing, never fabricated):{" "}
+            {shownCoverage.gaps.slice(0, 3).map((g) => `${fmtTz(g.from, "UTC")} → ${fmtTz(g.to, "UTC")} UTC (${g.missingBars} bars)`).join(" · ")}
+            {shownCoverage.gapCount > 3 ? ` · +${shownCoverage.gapCount - 3} more` : ""}
+          </p>
+        ) : null}
+        <p className="fpt-note">
+          Only closed candles generate confirmed signals — a forming candle never does. Refresh merges new bars into the loaded set
+          (deduplicated by timestamp, chronological order preserved) and never replaces valid data with an empty or failed response.
+          Deep-history loads use safe pagination on the same cTrader spot database; coverage above always reflects what was
+          actually retrieved.
+        </p>
       </div>
 
       {/* ---------- Session selector + replay controls ---------- */}
@@ -434,7 +682,7 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
                 {s.trade ? (
                   <div className="fpt-trade-box">
                     <span>Entry {money(s.trade.entryPrice)} · Stop {money(s.trade.stopPrice)} · TP {money(s.trade.targetPrice)}</span>
-                    <span>Risk {s.trade.risk.toFixed(2)} · Planned RR {s.trade.rewardRisk.toFixed(2)} · Result {signed(s.trade.resultR)}R ({s.trade.exitReason})</span>
+                    <span>Risk {s.trade.risk.toFixed(2)} · Planned RR {s.trade.rewardRisk.toFixed(2)} · {s.trade.closed ? `Result ${signed(s.trade.resultR)}R (${s.trade.exitReason})` : `Mark ${signed(s.trade.resultR)}R UNREALISED — still open at data end (${s.trade.exitReason})`}</span>
                     <button
                       type="button"
                       className="fpt-btn fpt-btn-small"
@@ -455,14 +703,41 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
         ) : null}
       </div>
 
+      {/* ---------- Open / unresolved positions ---------- */}
+      <div className="fpt-card">
+        <h3>Open positions (unresolved at data end)</h3>
+        {full.openTrades.length ? (
+          <>
+            <p className="fpt-note">
+              {full.openTrades.length} trade(s) never reached a verified exit (stop-loss, take-profit, or a genuinely completed
+              session end) inside the loaded bars. They are marked at their last observable price and EXCLUDED from every
+              closed-trade statistic below.
+            </p>
+            <div className="fpt-unresolved-list">
+              {full.openTrades.map((t) => (
+                <div key={`${t.setupId}@${t.entryTime}`} className="fpt-unresolved-item">
+                  <strong>{FPT_SETUP_DEFS.find((d) => d.id === t.setupId)?.label ?? t.setupId}</strong>
+                  <span>{t.sessionDate} · {t.direction}</span>
+                  <span>Entry {money(t.entryPrice)} · {clocks(t.entryTime)}</span>
+                  <span>Mark {money(t.exitPrice)} (last observable close) · Unrealised {signed(t.resultR)}R</span>
+                  <span>Stop {money(t.stopPrice)} · Target {money(t.targetPrice)} — exit unverified, still open</span>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="fpt-note">No unresolved positions — every trade in the loaded bars reached a verified exit.</p>
+        )}
+      </div>
+
       {/* ---------- D. Session Analysis ---------- */}
       {displayDay ? (
         <div className="fpt-card">
           <h3>Session Analysis — {displayDay.sessionDate}</h3>
           <table className="fpt-table">
             <tbody>
-              <tr><td>R6 · 18:00 NY reference</td><td>{money(displayDay.r6?.price)}<small>{displayDay.r6 ? clocks(displayDay.r6.time) : " bar missing"}</small></td></tr>
-              <tr><td>R8 · 20:00 NY reference</td><td>{money(displayDay.r8?.price)}<small>{displayDay.r8 ? clocks(displayDay.r8.time) : " bar missing"}</small></td></tr>
+              <tr><td>R6 · 18:00 NY spot reference</td><td>{money(displayDay.r6?.price)}<small>{displayDay.r6 ? clocks(displayDay.r6.time) : " bar missing"}</small></td></tr>
+              <tr><td>R8 · 20:00 NY spot reference</td><td>{money(displayDay.r8?.price)}<small>{displayDay.r8 ? clocks(displayDay.r8.time) : " bar missing"}</small></td></tr>
               <tr><td>Midpoint · Difference · Normalized</td><td>{money(displayDay.midpoint)} · {displayDay.referenceDiff != null ? signed(displayDay.referenceDiff) : "—"} · {displayDay.normalizedDisplacement != null ? `${displayDay.normalizedDisplacement.toFixed(3)}×ATR(${applied.atrPeriod})` : "—"}</td></tr>
               <tr><td>Classification</td><td>{displayDay.classification}</td></tr>
               <tr><td>18:00 opening gap</td><td>{displayDay.gap6 ? `${signed(displayDay.gap6.size)} (${displayDay.gap6.direction}, ${displayDay.gap6.status}, prev close ${money(displayDay.gap6.previousClose)})` : "no previous bar — not invented"}</td></tr>
@@ -532,7 +807,8 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
           slippage {applied.slippage}/side · <strong>hypothetical research results, not account profit.</strong>
         </p>
         <div className="fpt-overview-grid">
-          <div><span>Trades</span><strong>{m.trades}</strong><small>{m.wins}W · {m.losses}L</small></div>
+          <div><span>Closed trades</span><strong>{m.trades}</strong><small>{m.wins}W · {m.losses}L</small></div>
+          <div><span>Unresolved (excluded)</span><strong>{m.unresolved}</strong><small>still open at data end — not in any win/loss statistic</small></div>
           <div><span>Win rate</span><strong>{m.trades ? `${(m.winRate * 100).toFixed(1)}%` : "—"}</strong><small>sample size matters — see caveat</small></div>
           <div><span>Profit factor</span><strong>{pf(m.profitFactor)}</strong><small>gross W / gross L (R)</small></div>
           <div><span>Net R · Avg R</span><strong>{signed(m.netR)}</strong><small>{m.trades ? `${signed(m.avgR)} avg` : "no trades"}</small></div>
@@ -542,13 +818,16 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
           <div><span>Expectancy</span><strong>{m.trades ? `${signed(m.avgR)}R/trade` : "—"}</strong><small>netR / trades</small></div>
         </div>
         {equityPath ? (
-          <svg className="fpt-equity" viewBox={`0 0 ${equityPath.W} ${equityPath.H}`} role="img" aria-label="Cumulative R equity curve and drawdown">
-            <line x1="0" y1={equityPath.zeroY} x2={equityPath.W} y2={equityPath.zeroY} stroke="#334155" strokeDasharray="4 4" />
-            <polyline points={equityPath.ddPts} fill="none" stroke="#fb7185" strokeWidth="1.5" opacity="0.8" />
-            <polyline points={equityPath.pts} fill="none" stroke="#22d3ee" strokeWidth="2" />
-          </svg>
+          <>
+            <p className="fpt-note">Equity curve = single-position portfolio (accepted closed trades only). The per-setup table below is independent attribution and may overlap.</p>
+            <svg className="fpt-equity" viewBox={`0 0 ${equityPath.W} ${equityPath.H}`} role="img" aria-label="Portfolio cumulative R equity curve and drawdown">
+              <line x1="0" y1={equityPath.zeroY} x2={equityPath.W} y2={equityPath.zeroY} stroke="#334155" strokeDasharray="4 4" />
+              <polyline points={equityPath.ddPts} fill="none" stroke="#fb7185" strokeWidth="1.5" opacity="0.8" />
+              <polyline points={equityPath.pts} fill="none" stroke="#22d3ee" strokeWidth="2" />
+            </svg>
+          </>
         ) : (
-          <p className="fpt-note">Equity curve appears once at least two trades exist.</p>
+          <p className="fpt-note">Portfolio equity curve appears once at least two accepted closed trades exist.</p>
         )}
         <table className="fpt-table">
           <thead>
@@ -569,6 +848,21 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
             {subsetRow("Weekday", m.weekday)}
           </tbody>
         </table>
+        <h4>Portfolio — single-position policy (the combined view)</h4>
+        <p className="fpt-note">
+          Accepted {portfolio.accepted.length} of {full.trades.length} candidate trades; skipped {portfolio.skipped.length} overlapping
+          signal(s) that would have double-counted account risk. Each accepted trade risks 1R; a second full allocation is never
+          given to a position that overlaps an open one. The split tables above remain per-setup independent attribution.
+        </p>
+        <table className="fpt-table">
+          <thead><tr><th>Portfolio</th><th>Closed trades</th><th>W</th><th>L</th><th>Win%</th><th>PF</th><th>NetR</th><th>AvgR</th></tr></thead>
+          <tbody>{subsetRow("Portfolio (accepted)", portfolio.metrics)}</tbody>
+        </table>
+        {portfolio.skipped.length ? (
+          <p className="fpt-note">
+            Skipped overlapping signals by setup: {FPT_SETUP_DEFS.map((d) => `${d.label}: ${portfolio.skipped.filter((sk) => sk.trade.setupId === d.id).length}`).join(" · ")}
+          </p>
+        ) : null}
         <h4>In-sample / out-of-sample (chronological 70/30 by session date{inOut.oosStartDate ? `, OOS from ${inOut.oosStartDate}` : ""})</h4>
         <table className="fpt-table">
           <thead><tr><th>Segment</th><th>Trades</th><th>W</th><th>L</th><th>Win%</th><th>PF</th><th>NetR</th><th>AvgR</th></tr></thead>
@@ -577,18 +871,38 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
             {subsetRow("Out-of-sample", outMetrics)}
           </tbody>
         </table>
-        <h4>Walk-forward test folds (expanding window)</h4>
-        <table className="fpt-table">
-          <thead><tr><th>Fold</th><th>Train ends</th><th>Test window</th><th>Trades</th><th>NetR</th><th>AvgR</th></tr></thead>
-          <tbody>
-            {wf.length ? wf.map((f) => (
-              <tr key={f.fold}>
-                <td>{f.fold}</td><td>{f.trainEndDate}</td><td>{f.testStartDate} → {f.testEndDate}</td>
-                <td>{f.metrics.trades}</td><td>{signed(f.metrics.netR)}</td><td>{f.metrics.trades ? signed(f.metrics.avgR) : "—"}</td>
+        <h4>Walk-forward validation — train → select → lock → test</h4>
+        <p className="fpt-note">
+          Genuine walk-forward optimisation: for each fold the displacement threshold is selected using ONLY the training window
+          (grid 0.10 / 0.25 / 0.50 ×ATR — highest train net R among values with at least 5 closed train trades, ties prefer the
+          smaller threshold), locked, and only then evaluated on the following unseen segment. Test outcomes never influence that
+          fold's selection, and test segments are disjoint so no trade appears twice. Runs on the most recent 30,000 bars as a
+          performance guard{bars.length > 30000 ? ` (capped from ${bars.length.toLocaleString("en-US")} loaded)` : ""}.
+        </p>
+        <button type="button" className="fpt-btn" onClick={runWalkForward} disabled={wfStatus === "running"}>
+          {wfStatus === "running" ? "Running walk-forward…" : "Run walk-forward validation"}
+        </button>
+        {wfStatus === "error" && wfError ? <p className="fpt-note fpt-warn">{wfError}</p> : null}
+        {wfResult ? (
+          <table className="fpt-table">
+            <thead><tr><th>Fold</th><th>Train ends</th><th>Test window</th><th>Locked ×ATR</th><th>Selection</th><th>Train trades</th><th>Test trades</th><th>NetR</th><th>AvgR</th></tr></thead>
+            <tbody>
+              {wfResult.folds.length ? wfResult.folds.map((f) => (
+                <tr key={f.fold}>
+                  <td>{f.fold}</td><td>{f.trainEndDate}</td><td>{f.testStartDate} → {f.testEndDate}</td>
+                  <td>{f.selectedThresholdAtr}</td><td>{f.selection}</td><td>{f.trainTrades}</td>
+                  <td>{f.metrics.trades}</td><td>{signed(f.metrics.netR)}</td><td>{f.metrics.trades ? signed(f.metrics.avgR) : "—"}</td>
+                </tr>
+              )) : <tr><td colSpan={9}>Not enough sessions in the loaded bars for walk-forward folds (need at least 4).</td></tr>}
+              <tr>
+                <td colSpan={6}><strong>Aggregate out-of-sample</strong></td>
+                <td>{wfResult.aggregate.trades}</td><td>{signed(wfResult.aggregate.netR)}</td><td>{wfResult.aggregate.trades ? signed(wfResult.aggregate.avgR) : "—"}</td>
               </tr>
-            )) : <tr><td colSpan={6}>Not enough sessions for walk-forward folds yet.</td></tr>}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        ) : wfStatus === "idle" ? (
+          <p className="fpt-note">Not run yet — the fixed-parameter in-sample/out-of-sample split above is the default view. Validation runs on demand and never tunes on the full history.</p>
+        ) : null}
         <h4>Threshold sensitivity (no best-value picking — fragility check)</h4>
         <table className="fpt-table">
           <thead><tr><th>Threshold ×ATR</th><th>Trades</th><th>Win%</th><th>PF</th><th>NetR</th><th>AvgR</th></tr></thead>
@@ -604,7 +918,7 @@ export default function FptPanel({ initialBars, initialProvider, initialFetchedA
           </tbody>
         </table>
         <p className="fpt-note">
-          <strong>Confidence limitation:</strong> {m.trades} simulated trades over {full.days.length} sessions is a research sample, not
+          <strong>Confidence limitation:</strong> {m.trades} closed simulated trades (+ {m.unresolved} unresolved excluded from stats) over {full.days.length} sessions is a research sample, not
           statistical proof. Every metric above is recomputed from the individual trade records the engine produces — change any
           configuration and the whole dashboard (including past sessions) is recomputed under the new setting, with the setting
           printed in the Configuration section.
