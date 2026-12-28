@@ -1037,3 +1037,109 @@ test("diagnose trace: asian-bars and open-bar-missing emit from analyzePreparedD
   noMid.delete(MID)
   assert.equal(collect(sortedVals(noMid))[0], "open-bar-missing")
 })
+
+/* ---------------- London sweep mode (fvgSweepMode) ---------------- */
+
+/** Bullish prior-day base + flat 00:00–12:00 day at 3658 (midO = 3658, ARH 3668 / ARL 3648). */
+function londonBase(dayPuts: (m: Map<number, M2Bar>) => void): Map<number, M2Bar> {
+  const map = baseScenario({ priorOpen: 3640, priorClose: 3654.04 }) // bullish prev-daily
+  const L2 = nyEpoch(DAY, 2, 0)
+  for (let k = 0; k < 144; k++) {
+    put(map, MID + k * 300, 3658, 3658.5, 3657.5, 3658) // 00:00–12:00 flat (midO = 3658)
+  }
+  void L2
+  dayPuts(map)
+  return map
+}
+
+const L2T = nyEpoch(DAY, 2, 0)
+const londonOpts: Partial<Module2Options> = { biasSource: "prev-daily", fvgSweepMode: "london-range", fvgTimeframe: "5m", requireOpenCross: false }
+
+test("London sweep MSS: post-sweep FVG + touch + MSS enters next open; stop extreme tracked from 02:00", () => {
+  const bars = sortedVals(londonBase((m) => {
+    put(m, L2T - 300, 3658, 3658.5, 3580, 3658) // 01:55 trap low — must NOT enter the London extreme
+    put(m, L2T + 5 * 60, 3652, 3653, 3640, 3645) // 02:05 sweep bar: low 3640 < ARL 3648, closes BELOW range (no close-back needed)
+    put(m, L2T + 10 * 60, 3650, 3652, 3648, 3651) // 02:10 b1 high 3652
+    put(m, L2T + 15 * 60, 3650, 3660, 3649, 3658) // 02:15 b2 closes up
+    put(m, L2T + 20 * 60, 3656, 3657, 3655, 3656) // 02:20 b3 low 3655 -> FVG [3652,3655] confirms 02:25
+    put(m, L2T + 30 * 60, 3654, 3656, 3651, 3655) // 02:30 touch of FVG
+    put(m, L2T + 35 * 60, 3658, 3663, 3657, 3662) // 02:35 MSS close 3662 > max prior highs 3658.5
+    put(m, L2T + 40 * 60, 3662, 3663, 3655, 3661) // 02:40 entry bar (open 3662)
+  }))
+  const bt = backtestModule2(bars, { ...londonOpts, fvgEntry: "mss" })
+  assert.equal(bt.trades.length, 1, `expected 1 London MSS trade, reasons=${JSON.stringify(bt.noTradeReasons)}`)
+  const t = bt.trades[0]
+  assert.equal(t.entryTime, L2T + 40 * 60) // next 5m open after signal bar — no look-ahead
+  assert.equal(t.entryPrice, 3662)
+  assert.ok(t.stopPrice < 3640 && t.stopPrice > 3600, `stop anchored at London extreme 3640, got ${t.stopPrice}`)
+  assert.equal(t.fvg?.lo, 3652)
+  const day = diagFind(bars, { ...londonOpts, fvgEntry: "mss" }).day
+  assert.equal(famOf(day, "fvg-mss").outcome, "signal")
+})
+
+test("London no-sweep gate (and asian-pool default unchanged on same bars)", () => {
+  const bars = sortedVals(londonBase(() => {})) // London stays above ARL 3648 (flat lows 3657.5)
+  const day = diagFind(bars, { ...londonOpts, fvgEntry: "mss" }).day
+  const gate = famOf(day, "fvg-mss").gate!
+  assert.equal(gate.code, "london-no-sweep")
+  assert.equal(gate.sweep!.requiredSide, "lows")
+  assert.equal(gate.sweep!.requiredLevel, 3648)
+  assert.equal(gate.sweep!.windowStart, L2T)
+  assert.equal(gate.sweep!.windowEnd, nyEpoch(DAY, 5, 0))
+  assert.equal(gate.sweep!.crossed, false)
+  // same bars under the default mode still block at the Asian pool sweep (ARL 3648 > PDL 3628.54)
+  const dayAsian = diagFind(bars, { biasSource: "prev-daily", fvgTimeframe: "5m" }).day
+  assert.equal(famOf(dayAsian, "fvg-mss").gate!.code, "fvg-no-pool-sweep")
+})
+
+test("London mode rejects FVGs confirmed before the sweep (london-no-candidate)", () => {
+  const bars = sortedVals(londonBase((m) => {
+    put(m, L2T, 3650, 3652, 3648, 3651) // 02:00 b1
+    put(m, L2T + 5 * 60, 3650, 3660, 3649, 3658) // 02:05 b2
+    put(m, L2T + 10 * 60, 3656, 3657, 3655, 3656) // 02:10 b3 -> FVG confirms 02:15 (BEFORE sweep)
+    put(m, L2T + 30 * 60, 3652, 3653, 3640, 3650) // 02:30 sweep bar (low < ARL)
+  }))
+  const day = diagFind(bars, { ...londonOpts, fvgEntry: "mss" }).day
+  const gate = famOf(day, "fvg-mss").gate!
+  assert.equal(gate.code, "fvg-no-candidate")
+  assert.match(gate.detail, /post-sweep|London/)
+})
+
+test("London entries may occur after 05:00 (until exitHour), unlike the Judas cutoff", () => {
+  const bars = sortedVals(londonBase((m) => {
+    const t = (h: number, min: number) => nyEpoch(DAY, h, min)
+    put(m, t(4, 50), 3652, 3653, 3640, 3650) // sweep 04:50
+    put(m, t(5, 0), 3650, 3652, 3648, 3651) // b1
+    put(m, t(5, 5), 3650, 3660, 3649, 3658) // b2
+    put(m, t(5, 10), 3656, 3657, 3655, 3656) // b3 -> confirm 05:15
+    put(m, t(5, 15), 3654, 3656, 3651, 3655) // touch
+    put(m, t(5, 20), 3658, 3663, 3657, 3662) // MSS close
+    put(m, t(5, 25), 3662, 3663, 3655, 3661) // entry bar
+  }))
+  const bt = backtestModule2(bars, { ...londonOpts, fvgEntry: "mss" })
+  assert.equal(bt.trades.length, 1, `expected post-05:00 London trade, reasons=${JSON.stringify(bt.noTradeReasons)}`)
+  assert.equal(formatClockNy(bt.trades[0].entryTime), "05:25")
+})
+
+test("London LimitCE: arms at/after FVG confirm, fills at CE, stop extreme from 02:00", () => {
+  const bars = sortedVals(londonBase((m) => {
+    put(m, L2T - 300, 3658, 3658.5, 3580, 3658) // 01:55 trap (excluded from London extreme)
+    put(m, L2T + 5 * 60, 3652, 3653, 3640, 3645) // sweep
+    put(m, L2T + 10 * 60, 3650, 3652, 3648, 3651)
+    put(m, L2T + 15 * 60, 3650, 3660, 3649, 3658)
+    put(m, L2T + 20 * 60, 3656, 3657, 3655, 3656) // FVG [3652,3655] CE 3653.5 confirms 02:25
+    put(m, L2T + 35 * 60, 3655, 3656, 3652, 3655) // 02:35 trades through CE -> fill
+  }))
+  const bt = backtestModule2(bars, { ...londonOpts, fvgEntry: "limit-ce" })
+  assert.equal(bt.trades.length, 1, `expected 1 London LimitCE trade, reasons=${JSON.stringify(bt.noTradeReasons)}`)
+  const t = bt.trades[0]
+  assert.equal(t.entryPrice, 3653.5)
+  assert.match(t.entryStyle, /limit at CE/i)
+  assert.ok(t.stopPrice < 3640 && t.stopPrice > 3600, `stop anchored at London extreme 3640, got ${t.stopPrice}`)
+})
+
+test("fvgSweepMode resolver: default asian-pool, invalid falls back, london-range passes", () => {
+  assert.equal(resolveModule2Options({}).fvgSweepMode, "asian-pool")
+  assert.equal(resolveModule2Options({ fvgSweepMode: "bogus" as never }).fvgSweepMode, "asian-pool")
+  assert.equal(resolveModule2Options({ fvgSweepMode: "london-range" }).fvgSweepMode, "london-range")
+})

@@ -518,6 +518,7 @@ export function resolvedOptionsForConfig(
     models: config.branch === "stophunt" ? "stophunt" : "fvg",
     fvgTimeframe: config.fvgTimeframe ?? "15m",
     fvgEntry: config.fvgEntry ?? "mss",
+    fvgSweepMode: "asian-pool",
     stTrigger: config.stTrigger ?? "mss",
     judasEndHour: config.judasEndHour,
     exitHour: config.exitHour,
