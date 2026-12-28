@@ -1,5 +1,6 @@
 {
   "mode": "report",
   "months": 13,
-  "maxBars": 150000
+  "maxBars": 150000,
+  "run": 2
 }

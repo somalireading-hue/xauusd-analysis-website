@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: fpt-backtest
@@ -46,6 +47,17 @@ jobs:
           FPT_BACKTEST_MONTHS: ${{ steps.trig.outputs.months }}
           FPT_BACKTEST_MAXBARS: ${{ steps.trig.outputs.maxBars }}
         run: npx tsx scripts/fpt_backtest_report.ts
+      - name: Post aggregates-only report to PR #27
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f fpt-backtest-report.json ]; then
+            printf '%s\n' "Read-only FPT real-history backtest evidence (aggregates only; no raw bars)." "" '```json' > /tmp/pr-comment.md
+            cat fpt-backtest-report.json >> /tmp/pr-comment.md
+            printf '%s\n' '```' >> /tmp/pr-comment.md
+            gh pr comment 27 --repo ${{ github.repository }} --body-file /tmp/pr-comment.md || echo "PR comment failed (non-fatal)"
+          fi
       - name: Upload aggregates-only report
         if: always()
         uses: actions/upload-artifact@v4

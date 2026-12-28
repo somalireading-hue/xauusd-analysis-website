@@ -24,8 +24,8 @@ import {
   computeFptMetrics,
   simulateFptPortfolio,
   splitFptInOut,
+  FPT_SETUP_DEFS,
   type FptMetrics,
-  type FptSetupId,
 } from "../lib/fpt"
 import { prepareModule2Bars, type M2Bar } from "../lib/module2"
 import { fetchPagedSpotBars, summarizeSpotCoverage } from "../lib/spotHistory"
@@ -34,8 +34,8 @@ const monthsBack = Number(process.argv[2] ?? process.env.FPT_BACKTEST_MONTHS ?? 
 const maxBars = Math.min(150000, Math.max(1000, Number(process.argv[3] ?? process.env.FPT_BACKTEST_MAXBARS ?? 150000)))
 const outPath = process.argv[4] ?? "fpt-backtest-report.json"
 
-const ref = process.env.SUPABASE_PROJECT_REF ?? ""
-const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? ""
+const ref = (process.env.SUPABASE_PROJECT_REF ?? "").trim()
+const key = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim()
 
 function metricsBlock(m: FptMetrics) {
   return {
@@ -73,12 +73,22 @@ async function main(): Promise<void> {
     return
   }
 
+  if (!/^[a-z0-9-]+$/i.test(ref)) {
+    report.ok = false
+    report.error = "SUPABASE_PROJECT_REF is not a valid project reference."
+    report.stage = "config"
+    writeFileSync(outPath, JSON.stringify(report, null, 2))
+    console.log("FPT-BACKTEST: invalid project ref — see report.")
+    return
+  }
+  report.stage = "client"
   const supabase = createClient(`https://${ref}.supabase.co`, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
   const nowSec = Math.floor(Date.now() / 300) * 300
   const fromSec = nowSec - Math.floor(monthsBack * 30.44 * 86400)
+  report.stage = "environment-pick"
   const environment = await pickCtraderEnvironment(supabase, "M5")
   report.environment = environment
   if (!environment) {
@@ -114,6 +124,7 @@ async function main(): Promise<void> {
     return bars
   }
 
+  report.stage = "page-fetch"
   const paged = await fetchPagedSpotBars(fetchPage, { pageSize: 1000, maxBars, fromSec, toSec: nowSec })
   const bars = prepareModule2Bars(paged.bars, nowSec)
   const coverage = summarizeSpotCoverage(bars, fromSec, nowSec, { intervalSec: 300, truncated: paged.truncated })
@@ -140,6 +151,7 @@ async function main(): Promise<void> {
     return
   }
 
+  report.stage = "engine"
   const t0 = Date.now()
   const analysis = analyzeFpt(bars, DEFAULT_FPT_CONFIG, {
     instrument: "XAU/USD",
@@ -150,19 +162,21 @@ async function main(): Promise<void> {
   const split = splitFptInOut(analysis.trades, 0.3)
 
   const perSetup: Record<string, unknown> = {}
-  for (const setupId of ["A", "B", "C", "D"] as FptSetupId[]) {
-    const subset = analysis.trades.filter((t) => t.setupId === setupId)
+  for (const def of FPT_SETUP_DEFS) {
+    const subset = analysis.trades.filter((t) => t.setupId === def.id)
     const m = subset.length ? computeFptMetrics(subset) : null
-    perSetup[setupId] = m
+    perSetup[def.id] = m
       ? {
+          label: def.label,
           signals: subset.length,
           closed: m.trades,
           unresolved: m.unresolved,
           ...metricsBlock(m),
         }
-      : { signals: 0, closed: 0, unresolved: subset.length }
+      : { label: def.label, signals: 0, closed: 0, unresolved: subset.length }
   }
 
+  report.stage = "report"
   report.ok = true
   report.engineMs = engineMs
   report.sessionsEnumerated = analysis.days.length
@@ -190,12 +204,14 @@ async function main(): Promise<void> {
   )
 }
 
-main().catch(() => {
+main().catch((err) => {
   const fallback = {
     generatedAt: new Date().toISOString(),
     strategy: "fpt_fair_price_theory_v1",
     ok: false,
-    error: "Backtest report run failed (details suppressed; check the workflow log for the failing step).",
+    stageNote: "see report.stage on the partial report if one was written before the failure",
+    errorName: err instanceof Error ? err.name : "UnknownError",
+    error: "Backtest report run failed (message suppressed to avoid leaking connection details).",
   }
   try {
     writeFileSync(outPath, JSON.stringify(fallback, null, 2))
