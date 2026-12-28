@@ -298,7 +298,7 @@ export function prepareModule2Bars(input: M2Bar[], asOf?: number): M2Bar[] {
   return [...byTime.values()].sort((a, b) => a.time - b.time)
 }
 
-interface WindowStat {
+export interface WindowStat {
   count: number
   high: number
   low: number
@@ -596,24 +596,48 @@ function directionFromDiff(a: number, b: number): M2Direction | null {
   return null
 }
 
-function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedModule2Options, asOf: number): InternalContextBundle {
+export interface Module2EngineBase {
+  allClosed: M2Bar[]
+  prevDay: string
+  asianStart: number
+  midnight: number
+  asian5m: M2Bar[]
+  asianStat: WindowStat | null
+  arH: number | null
+  arL: number | null
+  midO: number | null
+  pd: WindowStat | null
+  pdReady: boolean
+  pdh: number | null
+  pdl: number | null
+  loHigh: number | null
+  loLow: number | null
+  nyHigh: number | null
+  nyLow: number | null
+  weekHigh: number | null
+  weekLow: number | null
+  adr5: number | null
+  adr5Detail: string
+  dailyBias: M2Direction | null
+  dailyText: string
+  fourHourBias: M2Direction | null
+  fourHourText: string
+  poolStatus: M2PoolView[]
+  poolByGroup: Map<M2PoolGroup, M2PoolView>
+}
+
+/**
+ * Bias-independent day statistics (Asian range, prior-day/LO/NY/week pools,
+ * ADR(5), raw daily & 4H bias candidates). Computed once per (bars, day, asOf)
+ * and shared by every combination in the full-space engine; buildContextBundle
+ * composes identical results from this base.
+ */
+export function computeDayBase(prepared: M2Bar[], dayKey: string, asOf: number): Module2EngineBase {
+
   const allClosed = prepared.slice(0, upperBoundTime(prepared, Math.floor(asOf) - M2_INTERVAL_SECONDS))
   const prevDay = priorWeekdayDate(dayKey)
   const asianStart = nyEpoch(addDaysDate(dayKey, -1), M2_ASIAN_START_HOUR, 0)
   const midnight = nyEpoch(dayKey, 0, 0)
-  const judasEnd = nyEpoch(dayKey, opts.judasEndHour, 0)
-  const exitTime = nyEpoch(dayKey, opts.exitHour, 0)
-  const asianComplete = asOf >= midnight
-
-  const phase: M2Context["phase"] = asOf < asianStart
-    ? "pre-asian"
-    : asOf < midnight
-      ? "asian"
-      : asOf < judasEnd
-        ? "judas"
-        : asOf < exitTime
-          ? "distribution"
-          : "after-lunch"
 
   // Pre-midnight windows only inspect bars opening before midnightEpoch. Every
   // 5m bar with time < midnightEpoch also closed at <= midnightEpoch, so once
@@ -691,31 +715,6 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
     ? `Last closed 4H ${formatClockNy(bLast.start)}–${formatClockNy(bLast.end)} NY C ${bLast.close.toFixed(2)} vs prior 4H C ${bPrev.close.toFixed(2)}`
     : "Need two NY-aligned 4H buckets (≥6 closed 5m bars each) before midnight"
 
-  let biasDirection: M2Direction | null = null
-  let biasDetail = ""
-  switch (opts.biasSource) {
-    case "prev-daily":
-      biasDirection = dailyBias
-      biasDetail = dailyBias
-        ? `${dailyText} → ${dailyBias}`
-        : pd && pdReady ? `Prior NY day ${prevDay} doji (O == C ${pd.open.toFixed(2)}) → no bias` : `Prior daily bias not ready: ${dailyText}`
-      break
-    case "prev-4h":
-      biasDirection = fourHourBias
-      biasDetail = fourHourBias ? `${fourHourText} → ${fourHourBias}` : fourHourText
-      break
-    case "d4h-agree":
-      biasDirection = dailyBias && dailyBias === fourHourBias ? dailyBias : null
-      biasDetail = biasDirection
-        ? `Daily (${dailyBias}) and last closed 4H (${fourHourBias}) agree → ${biasDirection}`
-        : `Daily (${dailyBias ?? "n/a"}) and 4H (${fourHourBias ?? "n/a"}) do not both agree → no bias`
-      break
-    case "manual":
-      biasDirection = opts.manualBias
-      biasDetail = `Manual bias selected: ${opts.manualBias} (PDF leaves Daily Bias to your HTF read)`
-      break
-  }
-
   const poolStatus: M2PoolView[] = [
     {
       group: "pdhl",
@@ -750,14 +749,59 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
   ]
   const poolByGroup = new Map(poolStatus.map((p) => [p.group, p]))
 
+  return { allClosed, prevDay, asianStart, midnight, asian5m, asianStat, arH, arL, midO, pd, pdReady, pdh, pdl, loHigh, loLow, nyHigh, nyLow, weekHigh, weekLow, adr5, adr5Detail, dailyBias, dailyText, fourHourBias, fourHourText, poolStatus, poolByGroup }
+}
+
+function resolveBias(
+  base: Module2EngineBase,
+  opts: ResolvedModule2Options,
+): { biasDirection: M2Direction | null; biasDetail: string } {
+  const { dailyBias, dailyText, pd, pdReady, prevDay, fourHourBias, fourHourText } = base
+
+  let biasDirection: M2Direction | null = null
+  let biasDetail = ""
+  switch (opts.biasSource) {
+    case "prev-daily":
+      biasDirection = dailyBias
+      biasDetail = dailyBias
+        ? `${dailyText} → ${dailyBias}`
+        : pd && pdReady ? `Prior NY day ${prevDay} doji (O == C ${pd.open.toFixed(2)}) → no bias` : `Prior daily bias not ready: ${dailyText}`
+      break
+    case "prev-4h":
+      biasDirection = fourHourBias
+      biasDetail = fourHourBias ? `${fourHourText} → ${fourHourBias}` : fourHourText
+      break
+    case "d4h-agree":
+      biasDirection = dailyBias && dailyBias === fourHourBias ? dailyBias : null
+      biasDetail = biasDirection
+        ? `Daily (${dailyBias}) and last closed 4H (${fourHourBias}) agree → ${biasDirection}`
+        : `Daily (${dailyBias ?? "n/a"}) and 4H (${fourHourBias ?? "n/a"}) do not both agree → no bias`
+      break
+    case "manual":
+      biasDirection = opts.manualBias
+      biasDetail = `Manual bias selected: ${opts.manualBias} (PDF leaves Daily Bias to your HTF read)`
+      break
+  }
+
+  return { biasDirection, biasDetail }
+}
+
+function fvgPoolSweep(
+  base: Module2EngineBase,
+  biasDirection: M2Direction | null,
+  pools: M2PoolGroup[],
+  anyPoolSide: boolean,
+): { labels: string[]; missing: string[]; swept: boolean } {
+  const { arH, arL, poolByGroup } = base
+
   const fvgSweptLabels: string[] = []
   let fvgPoolDataMissing: string[] = []
-  for (const g of opts.fvgPools) {
+  for (const g of pools) {
     const pv = poolByGroup.get(g)!
     const hasLevel = pv.high != null && pv.low != null
     if (!hasLevel) fvgPoolDataMissing.push(pv.label)
     if (arH != null && arL != null && pv.high != null && pv.low != null && biasDirection != null) {
-      const sweptHere = opts.fvgAnyPoolSide
+      const sweptHere = anyPoolSide
         ? arH > pv.high || arL < pv.low
         : biasDirection === "bullish"
           ? arL < pv.low
@@ -765,9 +809,37 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
       if (sweptHere) fvgSweptLabels.push(pv.group === "pdhl" ? (biasDirection === "bullish" ? "PDL side" : "PDH") : pv.label)
     }
   }
-  const fvgPoolSwept = opts.fvgPools.length > 0 && fvgPoolDataMissing.length === 0 && fvgSweptLabels.length > 0
+  const fvgPoolSwept = pools.length > 0 && fvgPoolDataMissing.length === 0 && fvgSweptLabels.length > 0
 
-  const fvgSec = fvgSecondsFor(opts.fvgTimeframe)
+  return { labels: fvgSweptLabels, missing: fvgPoolDataMissing, swept: fvgPoolSwept }
+}
+
+interface FvgCandidateSelection {
+  chosenFvg: M2SelectedFvg | null
+  rejectNote: string
+  candidatesCount: number
+}
+
+const fvgCandidateMemo = new WeakMap<object, Map<string, FvgCandidateSelection>>()
+
+/** Asian FVG candidate scan for one (bias direction, timeframe, skip-touch) — memoized per base. */
+function selectFvgCandidate(
+  base: Module2EngineBase,
+  biasDirection: M2Direction | null,
+  tf: M2FvgTimeframe,
+  skipTouch: boolean,
+): FvgCandidateSelection {
+  const memoKey = `${biasDirection ?? "none"}|${tf}|${skipTouch ? 1 : 0}`
+  let perBase = fvgCandidateMemo.get(base)
+  if (!perBase) {
+    perBase = new Map()
+    fvgCandidateMemo.set(base, perBase)
+  }
+  const hit = perBase.get(memoKey)
+  if (hit) return hit
+  const { asian5m, asianStart, midnight, allClosed, midO, asianStat } = base
+
+  const fvgSec = fvgSecondsFor(tf)
   const series = buildFvgSeries(asian5m, fvgSec)
   const candidates: M2SelectedFvg[] = []
   let skippedClosedThrough = 0
@@ -817,10 +889,10 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
         }
       }
       if (closedThrough) { skippedClosedThrough++; continue }
-      if (opts.skipPreMidnightFvgTouch && wickTapped) { skippedWick++; continue }
+      if (skipTouch && wickTapped) { skippedWick++; continue }
       const dist = midO == null ? 0 : midO > hi ? midO - hi : midO < lo ? lo - midO : 0
       candidates.push({
-        timeframe: opts.fvgTimeframe,
+        timeframe: tf,
         direction: biasDirection,
         lo,
         hi,
@@ -848,10 +920,59 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
       if (skippedOffSide) parts.push(`${skippedOffSide} on wrong side of O`)
       if (skippedWick) parts.push(`${skippedWick} already wick-tapped pre-midnight (skipped by setting)`)
       fvgRejectNote = parts.length
-        ? `No qualifying Asian ${opts.fvgTimeframe} FVG (${parts.join(", ")})`
-        : `No bias-aligned Asian ${opts.fvgTimeframe} FVG formed inside 19:00–00:00 NY`
+        ? `No qualifying Asian ${tf} FVG (${parts.join(", ")})`
+        : `No bias-aligned Asian ${tf} FVG formed inside 19:00–00:00 NY`
     }
   }
+
+  const result: FvgCandidateSelection = { chosenFvg, rejectNote: fvgRejectNote, candidatesCount: candidates.length }
+  perBase.set(memoKey, result)
+  return result
+}
+
+export type Module2BundleScope = "full" | "stophunt" | "fvg"
+
+
+function buildContextBundleFromBase(
+  base: Module2EngineBase,
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+): InternalContextBundle {
+  const { allClosed, prevDay, asianStart, midnight, asianStat, arH, arL, midO, pd, pdReady, pdh, pdl, loHigh, loLow, nyHigh, nyLow, weekHigh, weekLow, adr5, adr5Detail, dailyBias, fourHourBias, dailyText, fourHourText, poolStatus, poolByGroup } = base
+  const judasEnd = stamps?.judasEnd ?? nyEpoch(dayKey, opts.judasEndHour, 0)
+  const exitTime = stamps?.exitTime ?? nyEpoch(dayKey, opts.exitHour, 0)
+  const asianComplete = asOf >= midnight
+
+
+  const phase: M2Context["phase"] = asOf < asianStart
+    ? "pre-asian"
+    : asOf < midnight
+      ? "asian"
+      : asOf < judasEnd
+        ? "judas"
+        : asOf < exitTime
+          ? "distribution"
+          : "after-lunch"
+
+  const { biasDirection, biasDetail } = resolveBias(base, opts)
+
+  const wantFvgSelection = scope !== "stophunt"
+  const fvgSweep = wantFvgSelection
+    ? fvgPoolSweep(base, biasDirection, opts.fvgPools, opts.fvgAnyPoolSide)
+    : { labels: [] as string[], missing: [] as string[], swept: false }
+  const fvgSweptLabels = fvgSweep.labels
+  const fvgPoolDataMissing = fvgSweep.missing
+  const fvgPoolSwept = fvgSweep.swept
+  const fvgSel = wantFvgSelection
+    ? selectFvgCandidate(base, biasDirection, opts.fvgTimeframe, opts.skipPreMidnightFvgTouch)
+    : null
+  const chosenFvg = fvgSel?.chosenFvg ?? null
+  const fvgRejectNote = fvgSel?.rejectNote ?? ""
+  const candidatesCount = fvgSel?.candidatesCount ?? 0
+
 
   const stReasons: string[] = []
   if (!asianComplete) stReasons.push(`Asian 19:00–00:00 NY still forming (${asianStat?.count ?? 0}/60 5m bars closed so far)`)
@@ -916,7 +1037,7 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
     },
     adr5,
     adr5Detail,
-    fvgCandidates: candidates.length,
+    fvgCandidates: candidatesCount,
     selectedFvg: chosenFvg,
     fvgRejectNote,
     poolStatus,
@@ -940,6 +1061,17 @@ function buildContextBundle(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
 
   const simBars = allClosed.filter((b) => b.time >= midnight && b.time < exitTime)
   return { context, allClosed, simBars }
+}
+
+function buildContextBundle(
+  prepared: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+): InternalContextBundle {
+  return buildContextBundleFromBase(computeDayBase(prepared, dayKey, asOf), dayKey, opts, asOf, stamps, scope)
 }
 
 /* ------------------------------------------------------------------ */
@@ -1458,8 +1590,18 @@ function simulateFvg(
 /* Single-day analysis & small backtest on loaded closed 5m history   */
 /* ------------------------------------------------------------------ */
 
-function analyzePreparedDay(prepared: M2Bar[], dayKey: string, opts: ResolvedModule2Options, asOf: number): M2DayAnalysis {
-  const bundle = buildContextBundle(prepared, dayKey, opts, asOf)
+export function analyzePreparedDay(
+  prepared: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+  base?: Module2EngineBase,
+): M2DayAnalysis {
+  const bundle = base
+    ? buildContextBundleFromBase(base, dayKey, opts, asOf, stamps, scope)
+    : buildContextBundle(prepared, dayKey, opts, asOf, stamps, scope)
   const branches: M2BranchResult[] = []
   if (opts.models !== "stophunt") branches.push(simulateFvg(bundle, opts, asOf))
   if (opts.models !== "fvg") branches.push(simulateStophunt(bundle, opts, asOf))
@@ -1494,6 +1636,19 @@ function analyzePreparedDay(prepared: M2Bar[], dayKey: string, opts: ResolvedMod
   }
 
   return { dayKey, asOf, context: ctx, branches, trade, workingOrder, statusLabel, summaryReason }
+}
+
+/** Internal (validated options): full day analysis sharing a precomputed base. */
+export function analyzeModule2DayWithBase(
+  bars: M2Bar[],
+  dayKey: string,
+  opts: ResolvedModule2Options,
+  asOf: number,
+  base: Module2EngineBase,
+  stamps?: { judasEnd: number; exitTime: number },
+  scope: Module2BundleScope = "full",
+): M2DayAnalysis {
+  return analyzePreparedDay(prepareModule2Bars(bars), dayKey, opts, asOf, stamps, scope, base)
 }
 
 export function analyzeModule2Day(

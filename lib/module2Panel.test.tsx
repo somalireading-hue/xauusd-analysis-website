@@ -64,10 +64,11 @@ test("Module2Panel renders engine title, clocks, branches, pre-midnight touch wa
   assert.match(txt, /America\/New_York/)
   assert.match(txt, /Borama/)
   assert.match(txt, /Africa\/Mogadishu/)
-  assert.match(txt, /Stophunt \/ Turtle Soup/)
-  assert.match(txt, /FVG Displacement Model/)
-  assert.match(txt, /Pre-midnight FVG touch/)
-  assert.match(txt, /3652\.47|3670\.13/)
+  assert.match(txt, /Combination Signal Engine/)
+  assert.match(txt, /10,834,560 valid combinations/)
+  assert.match(txt, /no shared base configuration/i)
+  assert.match(txt, /Stophunt/)
+  assert.match(txt, /FVG/)
   assert.match(txt, /not official ICT/)
   assert.match(txt, /marketmaker/)
   assert.match(txt, /1:1000/)
@@ -118,7 +119,7 @@ test("every Module 2 table sits inside an overflow-x auto wrapper so mobile card
   assert.match(html, /<div class="m2-table-wrap">\s*<table class="m2-table m2-pool-table">/)
 })
 
-test("Module2Panel Combination Engine renders all 40 valid combinations plus honest connection status", () => {
+test("Module2Panel Combination Engine renders the full 10.8M space as a lazy first page, with honest connection status", () => {
   const bars = buildPanelBars()
   const html = renderToStaticMarkup(
     React.createElement(Module2Panel, {
@@ -135,14 +136,20 @@ test("Module2Panel Combination Engine renders all 40 valid combinations plus hon
   )
   const txt = plain(html)
   assert.match(txt, /Combination Signal Engine/)
-  assert.match(txt, /Total combinations: 40/)
-  assert.match(txt, /Showing 40 of 40 combinations/)
-  assert.match(txt, /never silently omitted/)
+  // Full dependency-aware space, computed dynamically — never the old 40.
+  assert.match(txt, /10,834,560 valid combinations/)
+  assert.match(txt, /VALID COMBINATIONS/)
+  assert.match(txt, /EVALUATED \(THIS SESSION\)/)
+  assert.match(txt, /ever omitted/)
+  assert.match(txt, /no shared base configuration/i)
+  // Lazy pagination: exactly one 25-row page renders up front.
   const rowCount = (html.match(/m2-combo-row m2-light-/g) ?? []).length
-  assert.equal(rowCount, 40, `expected 40 combination rows, got ${rowCount}`)
-  // Spot-check dependency-valid ids from both branches.
-  assert.match(html, /ST\|manual-bullish\|turtle-soup/)
-  assert.match(html, /FVG\|d4h-agree\|30m\|limit-ce/)
+  assert.equal(rowCount, 25, `expected first lazy page of 25 rows, got ${rowCount}`)
+  assert.match(txt, /Page 1 of/)
+  assert.match(txt, /10,834,560 valid combinations in this/)
+  // Page-0 rows are Stophunt defaults-first configurations with complete labels.
+  assert.match(html, /m2-combo-eval\">#0/)
+  assert.match(txt, /Bias D · prior day · MSS · O-cross required · Quiet pools PDH\/PDL/)
   // Connection status names the instrument, timeframe and real provider,
   // and describes the feed honestly as database polling (no tick language).
   assert.match(txt, /XAU\/USD · 5m spot · Provider: cTrader database/)
@@ -150,14 +157,13 @@ test("Module2Panel Combination Engine renders all 40 valid combinations plus hon
   assert.match(txt, /Latest source M1:/)
   assert.match(txt, /not a tick-by-tick socket feed/)
   assert.match(txt, /Data age:/)
-  // Consolidated settings: enumerated dimensions have NO manual controls;
-  // the Base Configuration section explains what is enumerated vs shared.
-  assert.match(txt, /Base Configuration/)
-  assert.match(txt, /Automatically enumerated by the Combination Signal Engine/)
-  assert.match(txt, /not every possible combination of every setting|not “every possible combination of every setting”/)
+  // No Base Configuration panel and no manual setting controls anywhere.
+  assert.doesNotMatch(txt, /Base Configuration/)
+  assert.doesNotMatch(txt, /Shared Base Configuration/)
   assert.doesNotMatch(html, /id="m2-bias-select"/)
   assert.doesNotMatch(html, /id="m2-models-select"/)
-  assert.doesNotMatch(html, /Branches enabled/)
-  assert.doesNotMatch(html, /Entry trigger \(proxy/)
-  assert.doesNotMatch(html, /FVG entry mode/)
+  assert.doesNotMatch(txt, /Branches enabled/)
+  assert.doesNotMatch(txt, /Entry trigger \(proxy/)
+  // The single global cost assumption is labelled as labelling-only.
+  assert.match(txt, /Cost \$\/oz \(all rows, labelling only\)/)
 })

@@ -2310,6 +2310,7 @@ body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 .m2-seg button.active { border-color: rgba(56, 189, 248, 0.65); background: rgba(56, 189, 248, 0.18); color: #f0f9ff; }
 
@@ -2571,8 +2572,8 @@ body {
   .m2-control { flex: 1 1 auto; width: 100%; }
   .m2-control select, .m2-control-inline select { min-height: 42px; font-size: 16px; }
   .m2-btn { min-height: 44px; white-space: normal; }
-  .m2-seg { display: flex; width: 100%; }
-  .m2-seg button { flex: 1 1 0; min-height: 40px; min-width: 0; }
+  .m2-seg { display: flex; width: 100%; flex-wrap: wrap; }
+  .m2-seg button { flex: 1 1 auto; min-height: 40px; white-space: nowrap; }
   .m2-row-2 { grid-template-columns: minmax(0, 1fr); }
   .m2-kv-strip, .m2-kv-compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .m2-card { padding: 11px; }
@@ -2593,6 +2594,10 @@ body {
   .m2-combo-controls .m2-seg { width: 100%; }
   .m2-tile { flex-basis: 44%; }
   .m2-tile strong { font-size: 30px; }
+  .m2-tile-total, .m2-tile-evaluated { flex-basis: 100%; }
+  .m2-combo-pager span { flex: 1 1 100%; order: 3; }
+  .m2-combo-cost { width: 100%; }
+  .m2-combo-cost input { flex: 1 1 auto; }
 }
 
 /* Collapsible engine panels (Power of 3 + Module 2) */
@@ -4676,3 +4681,21 @@ h3 .label-tip-plain.m2-h3-tip,
 .m2-light-dot { width: 13px; height: 13px; }
 .m2-sig-badge { font-size: 12px; padding: 4px 10px; }
 .m2-combo-row-head { font-size: 13px; padding: 10px 12px; }
+.m2-combo-settings { flex: 1 1 240px; min-width: 0; }
+.m2-combo-counts-note { margin: 0 0 10px; font-size: 12px; }
+.m2-combo-cost input { width: 76px; }
+.m2-tile-total strong, .m2-tile-evaluated strong { font-size: 24px; padding-top: 9px; }
+.m2-scan-line {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.08);
+  color: #bae6fd; border-radius: 8px; padding: 8px 11px; font-size: 12.5px; margin: 0 0 10px;
+}
+.m2-combo-config-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 7px 16px; margin: 4px 0 9px;
+}
+.m2-combo-config-grid span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.m2-combo-config-grid small { color: #7dd3fc; font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; }
+.m2-combo-config-grid strong { color: #e2e8f0; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.m2-combo-pager { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-top: 10px; }
+.m2-combo-pager span { color: #94a3b8; font-size: 12px; text-align: center; }
