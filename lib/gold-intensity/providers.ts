@@ -229,23 +229,7 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
   const env = options.env ?? process.env
   const errors: string[] = []
 
-  // 1) Twelve Data direct (if TWELVE_DATA_API_KEY is configured in Next.js env).
-  const tdKey = env.TWELVE_DATA_API_KEY?.trim()
-  if (tdKey) {
-    try {
-      const url = `https://api.twelvedata.com/time_series?symbol=XAU%2FUSD&interval=5min&outputsize=120&timezone=UTC&apikey=${encodeURIComponent(tdKey)}`
-      const data = await fetchJsonWithTimeout(url, { method: "GET" }, fetchFn, timeoutMs)
-      const bars = parseTwelveDataBars(data, nowMs)
-      if (bars.length > 0) {
-        return { venue: "spot", ok: true, provider: "twelvedata", bars, error: null, durationMs: Date.now() - started }
-      }
-      errors.push("twelvedata: empty bars")
-    } catch (err) {
-      errors.push(`twelvedata: ${safeError(err)}`)
-    }
-  }
-
-  // 2) cTrader spot M5 from the analysis candles table (the site's primary spot source).
+  // 1) cTrader spot M5 — PRIMARY (mirrors lib/module2Server.ts; F-004 resolved 2026-12-28) from the analysis candles table (the site's primary spot source).
   //    The M5 volume there is tick activity, so tickCount is carried through and the
   //    spot intensity is labeled a quote-activity proxy (tick_count convention).
   //    Paginate past PostgREST's default 1000-row cap, ordering descending first so
@@ -315,6 +299,22 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
     }
   }
 
+  // 2) Twelve Data direct as EMERGENCY FALLBACK only (if TWELVE_DATA_API_KEY is configured in Next.js env) (if TWELVE_DATA_API_KEY is configured in Next.js env).
+  const tdKey = env.TWELVE_DATA_API_KEY?.trim()
+  if (tdKey) {
+    try {
+      const url = `https://api.twelvedata.com/time_series?symbol=XAU%2FUSD&interval=5min&outputsize=120&timezone=UTC&apikey=${encodeURIComponent(tdKey)}`
+      const data = await fetchJsonWithTimeout(url, { method: "GET" }, fetchFn, timeoutMs)
+      const bars = parseTwelveDataBars(data, nowMs)
+      if (bars.length > 0) {
+        return { venue: "spot", ok: true, provider: "twelvedata", bars, error: null, durationMs: Date.now() - started }
+      }
+      errors.push("twelvedata: empty bars")
+    } catch (err) {
+      errors.push(`twelvedata: ${safeError(err)}`)
+    }
+  }
+
   // 3) Existing Python service read-only 5m spot endpoint (/api/module2).
   const pythonBase = env.MODULE2_PYTHON_SERVICE_URL?.trim().replace(/\/+$/, "") || getPythonServiceUrl()
   if (pythonBase) {
@@ -374,7 +374,7 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
     }
   }
 
-  // 4) Zero-cost Yahoo Finance spot fallback (XAUUSD=X). Never falls back to GC=F.
+  // 5) Zero-cost Yahoo Finance spot fallback (XAUUSD=X). Never falls back to GC=F.
   try {
     const url = `${YAHOO_BASE_URL}/XAUUSD%3DX?interval=5m&range=5d`
     const data = await fetchJsonWithTimeout(url, { method: "GET", headers: YAHOO_HEADERS }, fetchFn, timeoutMs)

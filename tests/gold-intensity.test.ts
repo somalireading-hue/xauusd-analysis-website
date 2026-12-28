@@ -643,6 +643,38 @@ test("spot venue bars come from cTrader M5 table when Twelve Data is unconfigure
   assert.equal(result.bars[1].tickCount, 1068)
 })
 
+test("fetchSpotVenueBars prefers cTrader DB over Twelve Data direct (F-004: cTrader-primary everywhere)", async () => {
+  const rows = [{ ts: "2026-12-24T18:00:00.000Z", o: 3630, h: 3635, l: 3629, c: 3634, activity: 900 }]
+  const builder: Record<string, unknown> = {}
+  for (const m of ["select", "eq", "in", "gte", "order", "limit", "range"]) {
+    builder[m] = () => builder
+  }
+  builder.then = (onFulfilled: (v: { data: unknown[]; error: null }) => unknown) =>
+    Promise.resolve({ data: rows, error: null }).then(onFulfilled)
+  const fakeSupabase = {
+    from() {
+      return builder
+    },
+  } as never
+
+  const fetchedUrls: string[] = []
+  const fetchFn = (async (url: unknown) => {
+    fetchedUrls.push(String(url))
+    throw new Error("network disabled in test")
+  }) as never
+
+  const result = await fetchSpotVenueBars({
+    supabase: fakeSupabase,
+    fetchFn,
+    env: { TWELVE_DATA_API_KEY: "test-key" },
+    nowMs: Date.parse("2026-12-24T18:07:00.000Z"),
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.provider, "ctrader-db")
+  assert.equal(fetchedUrls.length, 0, "Twelve Data direct must not be called when cTrader DB has bars")
+})
+
 test("verified cutoff holds back the current UTC day until prior-day verification", () => {
   const nowMs = Date.parse("2026-12-26T02:56:00.000Z")
   assert.equal(startOfUtcDayMs(nowMs), Date.parse("2026-12-26T00:00:00.000Z"))
