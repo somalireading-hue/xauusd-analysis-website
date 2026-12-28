@@ -959,6 +959,26 @@ export interface M2DiagGate {
   price: number | null
   /** Epoch sec of the relevant candle / window boundary, if any. */
   time: number | null
+  /** Structured pool-sweep context; populated only on the `fvg-no-pool-sweep` gate. */
+  sweep?: M2DiagSweepInfo
+}
+
+/** Bias/pool/window facts behind an `fvg-no-pool-sweep` block, from evaluation locals. */
+export interface M2DiagSweepInfo {
+  biasDirection: M2Direction | null
+  anyPoolSide: boolean
+  requiredSide: "highs" | "lows" | "either"
+  poolLabel: string
+  poolHigh: number | null
+  poolLow: number | null
+  requiredLevel: number | null
+  /** Asian search window bounds (epoch sec): [windowStart, windowEnd). */
+  windowStart: number
+  windowEnd: number
+  windowHigh: number | null
+  windowLow: number | null
+  /** True if the required level was in fact crossed inside the window (should never happen on this gate). */
+  crossed: boolean
 }
 
 export type M2GateSink = (gate: M2DiagGate, branch: "stophunt" | "fvg") => void
@@ -1084,7 +1104,16 @@ function buildContextBundleFromBase(
     const pv0 = poolByGroup.get(opts.fvgPools[0])!
     const bullSide = biasDirection === "bullish"
     const level = bullSide ? pv0.low : pv0.high
-    trace?.({ code: "fvg-no-pool-sweep", label: "No counter-bias pool sweep in Asian", category: "setup", detail: `Asian 19:00–00:00 NY did not sweep ${bullSide ? "lows below" : "highs above"} ${pv0.label}${level != null ? ` (${level.toFixed(2)})` : ""}`, price: level, time: level != null ? firstAsianCrossTime(base, level, !bullSide) ?? midnight : midnight }, "fvg")
+    const crossedRequired = opts.fvgAnyPoolSide
+      ? (arH != null && pv0.high != null && arH > pv0.high) || (arL != null && pv0.low != null && arL < pv0.low)
+      : bullSide
+        ? arL != null && level != null && arL < level
+        : arH != null && level != null && arH > level
+    const fmtLvl = (v: number | null) => (v != null ? v.toFixed(2) : "—")
+    const sweepDetail = `Asian 19:00–00:00 NY did not sweep ${bullSide ? "lows below" : "highs above"} ${pv0.label}${level != null ? ` (${level.toFixed(2)})` : ""}` +
+      ` · bias ${biasDirection ?? "none"} · ${pv0.label} high ${fmtLvl(pv0.high)} / low ${fmtLvl(pv0.low)} · required ${opts.fvgAnyPoolSide ? "sweep either side" : bullSide ? `low < ${fmtLvl(level)}` : `high > ${fmtLvl(level)}`} · window ${formatDateTimeNy(asianStart)} → ${formatClockNy(midnight)} NY · Asian high ${fmtLvl(arH)} / low ${fmtLvl(arL)} · crossed: ${crossedRequired ? "YES" : "no"}`
+    trace?.({ code: "fvg-no-pool-sweep", label: "No counter-bias pool sweep in Asian", category: "setup", detail: sweepDetail, price: level, time: level != null ? firstAsianCrossTime(base, level, !bullSide) ?? midnight : midnight,
+      sweep: { biasDirection, anyPoolSide: opts.fvgAnyPoolSide, requiredSide: opts.fvgAnyPoolSide ? "either" : bullSide ? "lows" : "highs", poolLabel: pv0.label, poolHigh: pv0.high, poolLow: pv0.low, requiredLevel: level, windowStart: asianStart, windowEnd: midnight, windowHigh: arH, windowLow: arL, crossed: crossedRequired } }, "fvg")
   }
   if (!chosenFvg) {
     fvgReasons.push(fvgRejectNote || "No FVG candidate")

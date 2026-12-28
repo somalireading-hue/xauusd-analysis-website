@@ -1,0 +1,7 @@
+{
+  "mode": "backfill",
+  "note": "Depth probe: 2 weeks at the 2-year boundary (2024-12-28). Expect ~1900 M5 bars if cTrader depth reaches back that far.",
+  "windows": [
+    { "period": "M5", "from": "2024-12-28T00:00:00Z", "to": "2025-01-11T00:00:00Z" }
+  ]
+}

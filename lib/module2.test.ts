@@ -842,6 +842,33 @@ test("diagnose: FVG eligibility gates — no pool sweep, no candidate, pool data
   assert.equal(famOf(noSweepDay, "fvg-mss").gate!.category, "setup")
   assert.equal(famOf(noSweepDay, "fvg-mss").gate!.price, 3679.72) // PDH (bearish counter side)
   assert.equal(famOf(noSweepDay, "fvg-limitce").gate!.code, "fvg-no-pool-sweep")
+  // structured sweep context: bias, PDH/PDL, required side, NY window, Asian extremes, crossed flag
+  const sw = famOf(noSweepDay, "fvg-mss").gate!.sweep!
+  assert.ok(sw)
+  assert.equal(sw.biasDirection, "bearish")
+  assert.equal(sw.requiredSide, "highs")
+  assert.equal(sw.anyPoolSide, false)
+  assert.equal(sw.poolHigh, 3679.72)
+  assert.equal(sw.poolLow, 3628.54)
+  assert.equal(sw.requiredLevel, 3679.72)
+  assert.equal(sw.windowStart, ASIAN_START)
+  assert.equal(sw.windowEnd, MID)
+  assert.equal(sw.windowHigh, 3668)
+  assert.equal(sw.windowLow, 3648)
+  assert.equal(sw.crossed, false)
+  assert.match(famOf(noSweepDay, "fvg-mss").gate!.detail, /crossed: no/)
+  assert.match(famOf(noSweepDay, "fvg-mss").gate!.detail, /bias bearish/)
+
+  // bullish mirror: required side is lows below PDL, not crossed (ARL 3645 > PDL 3628.54)
+  const bullMap = longQuietBase((m) => putFlatDay(m, 3650, 3650.5, 3649.5, 3650))
+  const bullSw = famOf(diagFind(sortedVals(bullMap), {}).day, "fvg-mss").gate!.sweep!
+  assert.ok(bullSw)
+  assert.equal(bullSw.biasDirection, "bullish")
+  assert.equal(bullSw.requiredSide, "lows")
+  assert.equal(bullSw.requiredLevel, 3628.54)
+  assert.equal(bullSw.windowHigh, 3665)
+  assert.equal(bullSw.windowLow, 3645)
+  assert.equal(bullSw.crossed, false)
 
   // sweep happens (ARH > PDH) but flat Asian bars form no FVG
   const noCandMap = baseScenario({ asianHigh: 3687.86, asianLow: 3643.70 })
