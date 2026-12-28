@@ -292,7 +292,7 @@ export default function GoldIntensityPanel({
               {activeBar ? (
                 <>
                   SELECTED BAR · <strong>{formatUtcTime(activeBar.bucket_ts)}</strong> · <strong>{formatEatTime(activeBar.bucket_ts)}</strong>
-                  {activeOverlap ? <em className="gi-mini-overlap">15:30–17:30 EAT OVERLAP</em> : null}
+                  {activeOverlap ? <em className="gi-mini-overlap">07:30–09:30 NY OVERLAP</em> : null}
                   {activeBar.lbma_window ? <em className="gi-mini-lbma">{lbmaLabel(activeBar.lbma_window)}</em> : null}
                 </>
               ) : (

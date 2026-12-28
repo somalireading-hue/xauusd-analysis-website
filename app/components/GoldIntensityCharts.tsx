@@ -363,7 +363,7 @@ export default function GoldIntensityCharts({
           <small>
             <i className="gi-dot gi-dot-blue" /> EXACT_PRINT
             <i className="gi-dot gi-dot-amber" /> BAR_PROXY
-            <span className="gi-overlap-key">15:30–17:30 EAT overlap highlighted gold</span>
+            <span className="gi-overlap-key">07:30–09:30 NY (DST-aware) overlap highlighted gold</span>
           </small>
         </div>
         <div className="gi-chart-canvas" ref={sizeRef} />
