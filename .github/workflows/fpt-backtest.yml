@@ -1,0 +1,51 @@
+# Read-only FPT real-history backtest evidence.
+# SELECTs cTrader XAU/USD spot M5 bars (same table/environment as production),
+# runs the FPT engine with the default research config, and uploads an
+# aggregates-only JSON report as a workflow artifact. It performs NO database
+# writes and places NO orders. Manual dispatch only.
+name: fpt-backtest (read-only evidence)
+
+on:
+  workflow_dispatch:
+    inputs:
+      months:
+        description: "Months of spot M5 history to request"
+        required: false
+        default: "13"
+      maxBars:
+        description: "Safety cap on retrieved bars"
+        required: false
+        default: "150000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fpt-backtest
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run read-only FPT backtest report
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FPT_BACKTEST_MONTHS: ${{ inputs.months }}
+          FPT_BACKTEST_MAXBARS: ${{ inputs.maxBars }}
+        run: npx tsx scripts/fpt_backtest_report.ts
+      - name: Upload aggregates-only report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpt-backtest-report
+          path: fpt-backtest-report.json
+          if-no-files-found: warn

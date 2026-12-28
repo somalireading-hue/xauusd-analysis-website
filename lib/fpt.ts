@@ -5,12 +5,17 @@
  * the ICT/SMC engine (service/lib/causal_smc.py) or Power of 3
  * (lib/powerOf3.ts) beyond generic helpers (Wilder ATR, NY wall-clock).
  *
+ * Instrument identity: XAU/USD SPOT bars only (cTrader spot feed). R6/R8
+ * are the spot market's 18:00/20:00 New York reference opens — they are
+ * NOT COMEX GC futures opening prices, and GC=F must never be substituted
+ * into this engine. Spot and futures series are never mixed.
+ *
  * Core references (America/New_York, DST-aware via nyEpoch — never a fixed
  * UTC offset):
  *   R6 = open of the bar starting 18:00 NY on the evening before session
- *        date D (the futures-session reopening reference).
+ *        date D (the spot-market reopening reference).
  *   R8 = open of the bar starting 20:00 NY on that same evening
- *        (the Asian-session opening reference).
+ *        (the spot Asian-session opening reference).
  *   Midpoint = (R6 + R8) / 2.  Normalized displacement =
  *   |R8 - R6| / ATR(atrPeriod) with ATR taken at the R8 bar (causal).
  *
