@@ -135,15 +135,29 @@ test("Module2Panel Combination Engine renders all 40 valid combinations plus hon
   )
   const txt = plain(html)
   assert.match(txt, /Combination Signal Engine/)
-  assert.match(txt, /Total 40/)
-  assert.match(txt, /Showing 40 of 40 valid combinations/)
-  assert.match(txt, /never\s+silently omitted|never silently omitted|are never\s+silently omitted/)
+  assert.match(txt, /Total combinations: 40/)
+  assert.match(txt, /Showing 40 of 40 combinations/)
+  assert.match(txt, /never silently omitted/)
   const rowCount = (html.match(/m2-combo-row m2-light-/g) ?? []).length
   assert.equal(rowCount, 40, `expected 40 combination rows, got ${rowCount}`)
   // Spot-check dependency-valid ids from both branches.
   assert.match(html, /ST\|manual-bullish\|turtle-soup/)
   assert.match(html, /FVG\|d4h-agree\|30m\|limit-ce/)
-  // Connection status names the instrument, timeframe and real provider.
-  assert.match(txt, /XAU\/USD · 5m spot · cTrader database/)
-  assert.match(txt, /Last closed bar:/)
+  // Connection status names the instrument, timeframe and real provider,
+  // and describes the feed honestly as database polling (no tick language).
+  assert.match(txt, /XAU\/USD · 5m spot · Provider: cTrader database/)
+  assert.match(txt, /Latest completed 5m:/)
+  assert.match(txt, /Latest source M1:/)
+  assert.match(txt, /not a tick-by-tick socket feed/)
+  assert.match(txt, /Data age:/)
+  // Consolidated settings: enumerated dimensions have NO manual controls;
+  // the Base Configuration section explains what is enumerated vs shared.
+  assert.match(txt, /Base Configuration/)
+  assert.match(txt, /Automatically enumerated by the Combination Signal Engine/)
+  assert.match(txt, /not every possible combination of every setting|not “every possible combination of every setting”/)
+  assert.doesNotMatch(html, /id="m2-bias-select"/)
+  assert.doesNotMatch(html, /id="m2-models-select"/)
+  assert.doesNotMatch(html, /Branches enabled/)
+  assert.doesNotMatch(html, /Entry trigger \(proxy/)
+  assert.doesNotMatch(html, /FVG entry mode/)
 })

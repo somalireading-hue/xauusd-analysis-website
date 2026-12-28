@@ -140,6 +140,23 @@ test("evaluation: closed trade becomes inactive grey, never a live signal", () =
   assert.match(combo.reason, /inactive/i)
 })
 
+test("delayed feed (10–30 min old) still evaluates but is flagged delayed, never stale", () => {
+  const bars = sortedVals(makeLongStScenario())
+  const asOf = MID + 1200
+  const ev = evaluateModule2Combinations(bars, DAY, BASE, asOf, {
+    nowMs: asOf * 1000 + 20 * 60_000, // last bar at as-of is 20 min old
+  })
+  assert.equal(ev.stale, false)
+  assert.equal(ev.delayed, true)
+  // Signals remain visible in the delayed band (UI must label them delayed)…
+  const aligned = ev.results.find((r) => r.id === "ST|prev-daily|mss")!
+  assert.equal(aligned.signal, "BUY")
+  // …and fresh data is neither delayed nor stale.
+  const fresh = evaluateModule2Combinations(bars, DAY, BASE, asOf, { nowMs: asOf * 1000 + 60_000 })
+  assert.equal(fresh.delayed, false)
+  assert.equal(fresh.stale, false)
+})
+
 test("stale feed suppresses every combination to unavailable (no fake greens)", () => {
   const bars = sortedVals(makeLongStScenario())
   const asOf = MID + 1200
@@ -147,6 +164,7 @@ test("stale feed suppresses every combination to unavailable (no fake greens)", 
     nowMs: asOf * 1000 + 2 * 3_600_000,
   })
   assert.equal(ev.stale, true)
+  assert.equal(ev.delayed, false)
   assert.equal(ev.results.length, 40)
   for (const r of ev.results) {
     assert.equal(r.signal, "NONE")

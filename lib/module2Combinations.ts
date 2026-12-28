@@ -24,6 +24,18 @@
  * "waiting"; everything else is grey no-signal with the engine's own reason.
  * A stale feed (caller-supplied wall clock far past the last closed bar)
  * suppresses every signal to "unavailable" instead of pretending to be live.
+ *
+ * Coverage honesty: the 40 combinations span ONLY the enumerated dimensions
+ * above. They are not "every possible combination of every setting" — pool
+ * selections, the open-cross requirement, SL/targets and hours are shared
+ * Base Configuration values applied identically to every row, and the UI
+ * must say so.
+ *
+ * Freshness ladder (single reconciled source of truth, shared with the
+ * connection-status bar): data older than DELAYED_AFTER is flagged
+ * `delayed` (signals still evaluated, but the UI must label them as
+ * delayed); data older than STALE_AFTER is `stale` and every signal is
+ * suppressed to unavailable.
  */
 
 import {
@@ -95,6 +107,8 @@ export interface M2CombinationEvaluation {
   results: M2CombinationResult[]
   evaluatedAt: number
   stale: boolean
+  /** True when the feed is past the delayed threshold but not yet stale: signals are computed from delayed data and must be labelled as such. */
+  delayed: boolean
   /** Epoch sec of the last closed bar used, or null when no bars were supplied. */
   lastBarEnd: number | null
 }
@@ -111,8 +125,15 @@ export const M2_ST_TRIGGERS: readonly M2StTrigger[] = ["mss", "turtle-soup"]
 export const M2_FVG_TIMEFRAMES: readonly M2FvgTimeframe[] = ["5m", "15m", "30m"]
 export const M2_FVG_ENTRIES: readonly M2FvgEntry[] = ["mss", "limit-ce"]
 
-/** Default feed-age budget before signals are suppressed as stale (wall clock vs last closed bar). */
+/** Feed-age budget before signals are suppressed as stale (wall clock vs last closed bar). */
 export const M2_COMBO_STALE_AFTER_MS = 30 * 60_000
+/**
+ * Feed-age budget before data is flagged DELAYED (two missed 5m bars).
+ * Between this and STALE_AFTER the engine still evaluates, but the UI must
+ * identify the data as delayed next to any green/red signal. The panel's
+ * connection status uses these same two constants — one ladder, no drift.
+ */
+export const M2_COMBO_DELAYED_AFTER_MS = 10 * 60_000
 
 /**
  * Enumerate every valid Module 2 combination over the caller's base options:
@@ -172,11 +193,12 @@ function comboSearchText(def: M2CombinationDef, extra: string): string {
 
 export interface EvaluateCombinationsOptions {
   /**
-   * Wall-clock ms used ONLY for the staleness gate. Pass it when evaluating
-   * the current NY trading day; omit for historical days (never stale).
+   * Wall-clock ms used ONLY for the freshness gates. Pass it when evaluating
+   * the current NY trading day; omit for historical days (never delayed/stale).
    */
   nowMs?: number
   staleAfterMs?: number
+  delayedAfterMs?: number
 }
 
 /**
@@ -204,14 +226,18 @@ export function evaluateModule2Combinations(
     : null
 
   const staleAfterMs = evalOptions.staleAfterMs ?? M2_COMBO_STALE_AFTER_MS
-  const stale =
-    evalOptions.nowMs !== undefined &&
-    lastBarEndAtAsOf !== null &&
-    evalOptions.nowMs - lastBarEndAtAsOf * 1000 > staleAfterMs
+  const delayedAfterMs = evalOptions.delayedAfterMs ?? M2_COMBO_DELAYED_AFTER_MS
+  const feedAgeMs =
+    evalOptions.nowMs !== undefined && lastBarEndAtAsOf !== null
+      ? evalOptions.nowMs - lastBarEndAtAsOf * 1000
+      : null
+  const stale = feedAgeMs !== null && feedAgeMs > staleAfterMs
+  const delayed = !stale && feedAgeMs !== null && feedAgeMs > delayedAfterMs
 
   if (!bars.length || lastBarEnd === null) {
     return {
       stale: false,
+      delayed: false,
       lastBarEnd: null,
       evaluatedAt,
       results: defs.map((def) => ({
@@ -243,6 +269,7 @@ export function evaluateModule2Combinations(
     const ageMin = Math.round((evalOptions.nowMs! - (lastBarEndAtAsOf ?? 0) * 1000) / 60_000)
     return {
       stale: true,
+      delayed: false,
       lastBarEnd,
       evaluatedAt,
       results: defs.map((def) => ({
@@ -344,5 +371,5 @@ export function evaluateModule2Combinations(
     }
   })
 
-  return { results, evaluatedAt, stale: false, lastBarEnd }
+  return { results, evaluatedAt, stale: false, delayed, lastBarEnd }
 }

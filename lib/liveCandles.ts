@@ -99,6 +99,9 @@ export async function getCtraderLiveHistory(
   const latest = history[history.length - 1]
   const latestEndMs = Date.parse(latest.time) + intervalSeconds * 1000
   const historyFresh = latest.status === "forming" || now - latestEndMs <= 5 * 60_000
+  // Newest source M1 record actually read — the honest "latest source data"
+  // timestamp for this database-polled feed (no tick socket involved).
+  const lastM1Sec = m1Res.bars.length ? Math.max(...m1Res.bars.map((b) => b.time)) : null
   return normalizeLiveCandle({
     ok: true,
     symbol: "XAU/USD",
@@ -106,6 +109,7 @@ export async function getCtraderLiveHistory(
     source: "spot",
     provider: "ctrader",
     fetchedAt,
+    sourceM1Time: lastM1Sec != null ? new Date(lastM1Sec * 1000).toISOString() : null,
     candle: forming ? { ...baseRow(forming, "forming" as const), checkedAt: fetchedAt } : null,
     history,
     historyFresh,

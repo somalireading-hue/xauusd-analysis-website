@@ -12,6 +12,7 @@ import {
   LIVE_CANDLE_INTERVALS,
   LIVE_CANDLE_INTERVAL_SECONDS,
   isLiveCandleInterval,
+  normalizeLiveCandle,
 } from "../lib/liveCandleModel"
 
 test("5m is a registered live-candle interval worth 300 seconds", () => {
@@ -64,4 +65,50 @@ test("aggregateM1Buckets(300): an incomplete PAST bucket is not reported closed"
   assert.equal(agg.closed.length, 1)
   assert.equal(agg.closed[0].time, start - 600)
   assert.equal(agg.forming, null) // no minutes in current bucket yet
+})
+
+test("normalizeLiveCandle passes through a validated sourceM1Time, rejects garbage", () => {
+  const start = Math.floor(1_700_000_100 / 300) * 300
+  const nowMs = (start + 360) * 1000 // 1 min after the closed bar ends
+  const fetchedAt = new Date(nowMs).toISOString()
+  const sourceM1Iso = new Date((start + 240) * 1000).toISOString()
+  const mkPayload = (_extra: Record<string, unknown>) => ({
+    ok: true,
+    symbol: "XAU/USD",
+    interval: "5m",
+    source: "spot",
+    provider: "ctrader",
+    fetchedAt,
+    candle: null,
+    history: [
+      {
+        symbol: "XAU/USD",
+        interval: "5m",
+        source: "spot",
+        provider: "ctrader",
+        time: new Date(start * 1000).toISOString(),
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100.5,
+        volume: 5,
+        status: "closed",
+        closed: true,
+      },
+    ],
+    historyFresh: true,
+    error: null,
+    ..._extra,
+  })
+
+  const ok = normalizeLiveCandle(mkPayload({ sourceM1Time: sourceM1Iso }), "5m", nowMs)
+  assert.equal(ok.ok, true)
+  assert.equal(ok.sourceM1Time, sourceM1Iso)
+
+  const bad = normalizeLiveCandle(mkPayload({ sourceM1Time: "not-a-date" }), "5m", nowMs)
+  assert.equal(bad.ok, true)
+  assert.equal(bad.sourceM1Time, null)
+
+  const absent = normalizeLiveCandle(mkPayload({}), "5m", nowMs)
+  assert.equal(absent.sourceM1Time, null)
 })

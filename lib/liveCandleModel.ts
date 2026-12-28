@@ -61,6 +61,14 @@ export interface LiveCandlePayload {
   source: "spot"
   provider: LiveCandleProvider
   fetchedAt: string
+  /**
+   * ISO time of the newest source M1 bar the server read from the cTrader
+   * database when building this payload (null when unavailable). This is a
+   * database-polling feed, not a tick socket — the forming candle is
+   * aggregated from these M1 records, so this is the honest "latest source
+   * data" timestamp.
+   */
+  sourceM1Time?: string | null
   candle: LiveCandle | null
   /** Validated provider rows, including a forming row when one exists. */
   history?: LiveCandleHistoryBar[]
@@ -305,6 +313,8 @@ export function normalizeLiveCandle(
   }
 
   const provider = source.provider as LiveCandleProvider
+  // Optional provenance passthrough: newest source M1 bar read server-side.
+  const sourceM1Time = isoOrNull(source.sourceM1Time)
   const hasHistory = Object.prototype.hasOwnProperty.call(source, "history")
   if (hasHistory && source.historyFresh !== undefined && typeof source.historyFresh !== "boolean") {
     return fail("Live provider history freshness is invalid", fetchedAt)
@@ -329,6 +339,7 @@ export function normalizeLiveCandle(
       source: "spot",
       provider,
       fetchedAt,
+      sourceM1Time,
       candle: null,
       history: history.bars,
       historyTruncated: history.truncated,
@@ -364,6 +375,7 @@ export function normalizeLiveCandle(
     source: "spot",
     provider,
     fetchedAt,
+    sourceM1Time,
     candle: normalized.candle,
     ...(history ? {
       history: history.bars,
