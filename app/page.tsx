@@ -24,6 +24,7 @@ import {
   FuturesFeedBadge,
 } from "@/app/components/panels"
 import LivePrices from "@/app/components/LivePrices"
+import BuildGuard from "@/app/components/BuildGuard"
 import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
 import GoldExtraQuotes from "@/app/components/GoldExtraQuotes"
 import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
@@ -526,6 +527,7 @@ export default async function Page({
 
   return (
     <CurrentQuoteProvider initialData={currentQuotes}>
+      <BuildGuard build={process.env.VERCEL_DEPLOYMENT_ID ?? process.env.VERCEL_GIT_COMMIT_SHA ?? "local"} />
       <LiveCandleProvider initialData={{ "1h": live1h, "4h": live4h }}>
         <LabelGlossaryProvider>
           <div className="ops-shell">
