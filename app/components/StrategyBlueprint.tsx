@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { useMemo, useState } from "react"
 import StrategyBlueprintChart from "@/app/components/StrategyBlueprintChart"
-import type { LiveH1Candle } from "@/app/strategy-blueprint/page"
+import type { StrategyH1Series } from "@/lib/strategyH1"
 
 type LayerId = "htf" | "po3" | "m2" | "venue" | "cost"
 
@@ -242,11 +242,7 @@ function fmtMoney(n: number) {
   }).format(n)
 }
 
-export default function StrategyBlueprint({
-  liveCandles = [],
-}: {
-  liveCandles?: LiveH1Candle[]
-}) {
+export default function StrategyBlueprint({ series }: { series: StrategyH1Series }) {
   const [checked, setChecked] = useState<Record<LayerId, boolean>>({
     htf: true,
     po3: true,
@@ -439,7 +435,7 @@ export default function StrategyBlueprint({
         </section>
 
         {/* Mobile-friendly Live Entry vs Skip Chart */}
-        <StrategyBlueprintChart liveCandles={liveCandles} />
+        <StrategyBlueprintChart series={series} />
 
         {/* Interactive Confluence Checklist + Risk Calculator */}
         <section className="mb-10 grid gap-6 lg:grid-cols-12">

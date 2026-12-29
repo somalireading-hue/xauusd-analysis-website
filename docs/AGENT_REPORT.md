@@ -101,6 +101,7 @@ Canonical constants: `lib/market.ts` (`MARKET_SYMBOL="XAU/USD"`,
 | `/gold-intensity` | `app/gold-intensity/page.tsx` | 4-venue volume/intensity |
 | `/intelligence` | `app/intelligence/page.tsx` | Experimental hierarchy decision-support (in development) |
 | `/ninja-test` | `app/ninja-test/page.tsx` | API Ninjas futures-history status probe (no key rendering) |
+| `/strategy-blueprint` | `app/strategy-blueprint/page.tsx` + `app/components/StrategyBlueprint*.tsx` | Standalone strategy page: live cTrader H1 signal map (`Brk10_Slope_Spread_2R`), Confluence V1 checklist, risk/cost calculator, Kelly simulator, audit table, roadmap |
 
 ## API surface (full tables in reports 01/06/07/11/13)
 
@@ -109,7 +110,9 @@ Next.js (`app/api/**`, all `runtime="nodejs"`, `force-dynamic`):
 `GET /api/quotes` · `GET /api/market-extras` · `GET /api/live-candle` ·
 `GET /api/module2` · `GET /api/gold-intensity/latest` ·
 `POST /api/gold-intensity/ingest` · `POST /api/gold-intensity/sync` ·
-`POST|GET /api/cron/ctrader-sync` · `POST /api/cron/venue-history`.
+`POST|GET /api/cron/ctrader-sync` · `POST /api/cron/venue-history` ·
+`GET /api/strategy-blueprint/series` (no-store live H1+forming series) ·
+`POST|GET /api/cron/rollup-analysis` (M1 → M5/M15/H1/H4 repair).
 
 Python (`service/api/*`): `POST /api/analyze` (+`GET` health) ·
 `GET /api/quotes` · `GET /api/live_candle` · `GET /api/module2`.
@@ -166,6 +169,31 @@ External cron-job.org (manual setup, see report 13): every-minute POST
 DB claims + candle-phase checks prevent duplicate writes despite the
 15-minute scan-sampled cadence (not tick-continuous; missed closes are never
 reconstructed as fills).
+
+### Live H1 path (`/strategy-blueprint`)
+
+Stored H1 history in `public.xauusd_analysis_candles` is written **only** by the
+paginated broker backfill; the per-minute sync writes M1 into
+`public.xauusd_candles` and nothing else. The backfill stalled over the
+2026-12-24 → 12-27 break (H1 stopped at 24 Dec 18:00 while M1 kept writing), so
+any page that read H1 alone looked dead. `lib/strategyH1.ts` fixes the class of
+bug, not just the instance:
+
+1. stored H1 rows (broker, authoritative) **+**
+2. H1 bars rolled up from real stored M1 minutes — a bucket only closes when
+   the hour has elapsed **and** ≥54/60 real minutes exist (per-bar coverage is
+   displayed; sparse hours are dropped, never filled) **+**
+3. the still-forming hour, rendered separately and **never** used for signal
+   evaluation (no repainting).
+
+Stored broker rows always win over a rolled-up duplicate; missing hours are
+reported as `market` (weekend/Christmas closure) or `data` (real gap) in the UI.
+The client polls `GET /api/strategy-blueprint/series` every 20s and immediately
+when the UTC hour rolls, and the countdown is the real time to the next H1
+close — not a decorative timer. `POST|GET /api/cron/rollup-analysis` repairs the
+stored table from M1 (complete buckets only, `ignoreDuplicates`, `CRON_SECRET`
+fail-closed). Point the existing external scheduler at it every 10 minutes;
+`vercel.json` stays daily-only on Hobby.
 
 ## Status & hard constraints (do not rediscover these the hard way)
 
