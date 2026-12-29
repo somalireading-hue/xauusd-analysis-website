@@ -310,7 +310,14 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
   const mins = String(Math.floor(secondsToHourClose / 60)).padStart(2, "0")
   const secs = String(secondsToHourClose % 60).padStart(2, "0")
 
-  const signalFresh = Boolean(signalBar)
+  // Actionable only while the bar right after the signal is actually running:
+  // a Friday-close signal is not "available now" on Monday morning.
+  const nextBarIsRunning = Boolean(
+    signalBar &&
+      data.forming &&
+      Math.round((Date.parse(data.forming.ts) - Date.parse(signalBar.ts)) / 1000) === HOUR_SECONDS,
+  )
+  const signalFresh = Boolean(signalBar && nextBarIsRunning)
   const tickAgeSec = data.health.lastTickAt
     ? Math.max(0, Math.round((nowMs - Date.parse(data.health.lastTickAt)) / 1000))
     : null
@@ -380,7 +387,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
             }`}
           />
           <span className="font-bold tracking-wide">
-            {signalBar
+            {signalFresh && signalBar
               ? `SIGNAL NOW AVAILABLE · ${signalBar.marker?.label} @ $${signalBar.c.toFixed(2)} · enter at next H1 open`
               : lastEntryBar
                 ? `LAST SIGNAL · ${lastEntryBar.marker?.label} @ $${lastEntryBar.c.toFixed(2)} (${lastEntryBar.t} UTC)`
