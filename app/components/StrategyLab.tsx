@@ -1,11 +1,13 @@
 "use client"
 import CopyTableButton from "@/app/components/CopyTableButton"
+import TradeReplayModal from "@/app/components/TradeReplayModal"
 import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
 
 import { useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import type { BacktestTrade, PaperAccountRow, PaperPositionRow, StrategyBacktestRow } from "@/lib/types"
+import type { ReplayTrade } from "@/lib/replayModel"
 import type { SpotBacktestAccountRow, SpotBacktestSuccess } from "@/lib/spotBacktest"
 import {
   DEFAULT_STRATEGY_ID,
@@ -56,6 +58,31 @@ function ProfitFactor({ row }: { row: StrategyBacktestRow }) {
   const summary = row.summary
   if (summary.gross_loss === 0 && summary.gross_profit > 0) return <>∞</>
   return <>{summary.profit_factor == null ? "—" : summary.profit_factor.toFixed(2)}</>
+}
+
+function ReplayCell({
+  disabled,
+  reason,
+  onClick,
+}: {
+  disabled: boolean
+  reason: string
+  onClick: () => void
+}) {
+  return (
+    <td>
+      <button
+        type="button"
+        className="replay-btn"
+        disabled={disabled}
+        title={reason}
+        aria-label={disabled ? reason : "Open the cinematic trade replay"}
+        onClick={onClick}
+      >
+        <span aria-hidden="true">▶</span> Replay
+      </button>
+    </td>
+  )
 }
 
 /** Same numbers the row renders, so a copied table never disagrees with it. */
@@ -112,7 +139,15 @@ function tradeTableRows(trades: BacktestTrade[]): string[][] {
   return [header, ...rows]
 }
 
-function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
+function BacktestTradeRows({
+  trades,
+  interval,
+  onReplay,
+}: {
+  trades: BacktestTrade[]
+  interval: string
+  onReplay?: (trade: ReplayTrade) => void
+}) {
   const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time)))
   return (
     <>
@@ -120,7 +155,7 @@ function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
     <div className="strategy-table-scroll">
       <table className="strategy-table">
         <thead>
-          <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th></tr>
+          <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Replay</th></tr>
         </thead>
         <tbody>
           {ordered.slice(0, 150).map((trade) => (
@@ -132,6 +167,39 @@ function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
               <td><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
               <td className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
               <td className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
+              <ReplayCell
+                disabled={!trade.entry_time}
+                reason={
+                  trade.entry_time
+                    ? trade.status === "open"
+                      ? "Still open — replay runs to the latest closed candle"
+                      : "Replay the closed trade on cached candles"
+                    : "Never activated — no entry candle to replay"
+                }
+                onClick={() =>
+                  onReplay?.({
+                    accountLabel: `A${String(STRATEGIES.find((spec) => spec.id === trade.strategy_id)?.account ?? "?").padStart(2, "0")}`,
+                    strategyName: trade.strategy_name,
+                    dataSymbol: "GC=F",
+                    displaySymbol: "XAU/USD",
+                    interval,
+                    direction: trade.direction,
+                    status: trade.status,
+                    signalTime: trade.signal_time,
+                    entryTime: trade.entry_time,
+                    entryPrice: trade.entry_price,
+                    stopPrice: trade.stop_price,
+                    targetPrice: trade.target_price,
+                    exitTime: trade.exit_time,
+                    exitPrice: trade.exit_price,
+                    stakeUsd: trade.risk_amount,
+                    quantity: trade.quantity,
+                    pnl: trade.pnl ?? trade.unrealized_pnl,
+                    pnlR: trade.pnl_r ?? trade.unrealized_r,
+                    markPrice: trade.mark_price,
+                  })
+                }
+              />
             </tr>
           ))}
         </tbody>
@@ -142,14 +210,20 @@ function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
   )
 }
 
-function PaperPositionRows({ positions }: { positions: PaperPositionRow[] }) {
+function PaperPositionRows({
+  positions,
+  onReplay,
+}: {
+  positions: PaperPositionRow[]
+  onReplay?: (trade: ReplayTrade) => void
+}) {
   return (
     <>
     <CopyTableButton buildRows={() => paperTableRows(positions)} tableName="paper journal" />
     <div className="strategy-table-scroll">
       <table className="strategy-table paper-table">
         <thead>
-          <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th></tr>
+          <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th><th>Replay</th></tr>
         </thead>
         <tbody>
           {positions.slice(0, 150).map((position) => {
@@ -163,6 +237,41 @@ function PaperPositionRows({ positions }: { positions: PaperPositionRow[] }) {
                 <td><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
                 <td className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
                 <td className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
+                <ReplayCell
+                  disabled={position.status === "pending" || position.status === "expired" || position.entry_price == null}
+                  reason={
+                    position.status === "pending"
+                      ? "Activates on next candle"
+                      : position.status === "expired"
+                        ? "Expired before the next candle — never activated"
+                        : position.status === "open"
+                          ? "Still open — replay runs to the latest closed candle"
+                          : "Replay the closed trade on cached candles"
+                  }
+                  onClick={() =>
+                    onReplay?.({
+                      accountLabel,
+                      strategyName: position.strategy_name,
+                      dataSymbol: position.symbol,
+                      displaySymbol: "XAU/USD",
+                      interval: position.interval,
+                      direction: position.direction,
+                      status: position.status === "closed" ? "closed" : "open",
+                      signalTime: position.signal_time,
+                      entryTime: position.entry_time,
+                      entryPrice: position.entry_price,
+                      stopPrice: position.stop_price,
+                      targetPrice: position.target_price,
+                      exitTime: position.exit_time,
+                      exitPrice: position.exit_price,
+                      stakeUsd: position.risk_amount,
+                      quantity: position.quantity,
+                      pnl: position.pnl,
+                      pnlR: position.pnl_r,
+                      markPrice: position.mark_price,
+                    })
+                  }
+                />
               </tr>
             )
           })}
@@ -188,6 +297,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
   const [spotFeedback, setSpotFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [spotResult, setSpotResult] = useState<SpotBacktestSuccess | null>(null)
   const [spotSelectedId, setSpotSelectedId] = useState("")
+  const [replay, setReplay] = useState<ReplayTrade | null>(null)
 
   const accounts = useMemo(() => STRATEGIES.map((spec) => ({
     spec,
@@ -384,7 +494,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
         {tab === "backtest" ? (
           <div role="tabpanel">
             <div className="history-head"><div><strong>A{String(selected.spec.account).padStart(2, "0")} · {selected.spec.name}</strong><span>Hypothetical positions from the cached walk-forward backtest</span></div><span>{selected.row?.trades.length ?? 0} trades</span></div>
-            {selected.row?.trades.length ? <BacktestTradeRows trades={selected.row.trades} /> : <div className="strategy-empty">No activated positions for this account in the cached range. Run a backtest, or choose another account; zero trades is a result, not fabricated history.</div>}
+            {selected.row?.trades.length ? <BacktestTradeRows trades={selected.row.trades} interval={interval} onReplay={setReplay} /> : <div className="strategy-empty">No activated positions for this account in the cached range. Run a backtest, or choose another account; zero trades is a result, not fabricated history.</div>}
           </div>
         ) : tab === "paper" ? (
           <div role="tabpanel">
@@ -401,7 +511,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
                 )
               })}
             </div>
-            {positions.length ? <PaperPositionRows positions={positions} /> : <div className="strategy-empty">No ongoing paper positions yet. They will appear here after new scans; older overwritten signal rows are not presented as executed history.</div>}
+            {positions.length ? <PaperPositionRows positions={positions} onReplay={setReplay} /> : <div className="strategy-empty">No ongoing paper positions yet. They will appear here after new scans; older overwritten signal rows are not presented as executed history.</div>}
           </div>
         ) : (
           <div role="tabpanel">
@@ -444,7 +554,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
                     </tbody>
                   </table>
                 </div>
-                {spotSelectedRow?.trades?.length ? <BacktestTradeRows trades={spotSelectedRow.trades} /> : <div className="strategy-empty">Select an account above to view its hypothetical spot trades. Zero trades is a result, not fabricated history.</div>}
+                {spotSelectedRow?.trades?.length ? <BacktestTradeRows trades={spotSelectedRow.trades} interval={interval} onReplay={setReplay} /> : <div className="strategy-empty">Select an account above to view its hypothetical spot trades. Zero trades is a result, not fabricated history.</div>}
               </>
             ) : (
               <div className="strategy-empty">No spot backtest run yet this session. Results stay on this page only — reloading discards them, and the paper journal is never touched.</div>
@@ -452,6 +562,8 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
           </div>
         )}
       </div>
+
+      {replay ? <TradeReplayModal trade={replay} onClose={() => setReplay(null)} /> : null}
 
       <p className="strategy-disclaimer">Virtual paper accounts only. No brokerage orders are placed. Backtests are hypothetical, include the assumptions above, and do not predict future returns. Rankings use total hypothetical P&amp;L (realized + open), require five closed trades and no analysis errors. The ongoing journal is scan-sampled, not tick-continuous; persistent realized equity and open mark-to-market P&amp;L remain separate.</p>
     </section>

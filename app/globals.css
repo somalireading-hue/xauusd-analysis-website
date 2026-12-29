@@ -2050,6 +2050,10 @@ body {
 .strategy-table td small { display: block; margin-top: 4px; color: #5b6b82; font-size: 7.5px; }
 .strategy-table-note { padding: 8px 12px; color: #5b6b82; font-size: 8px; }
 
+.replay-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid rgba(0, 240, 255, 0.4); border-radius: 6px; background: rgba(0, 240, 255, 0.08); color: #00f0ff; font-family: inherit; font-size: 8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background 120ms ease, border-color 120ms ease; }
+.replay-btn:hover, .replay-btn:focus-visible { background: rgba(0, 240, 255, 0.2); border-color: #00f0ff; outline: none; }
+.replay-btn:disabled { border-color: #263449; background: rgba(18, 24, 38, 0.8); color: #5b6b82; cursor: not-allowed; }
+.replay-btn:disabled:hover { background: rgba(18, 24, 38, 0.8); border-color: #263449; }
 .table-copy-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 13px; border-top: 1px solid rgba(30, 41, 59, 0.55); background: rgba(11, 14, 20, 0.6); }
 .table-copy-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border: 1px solid rgba(0, 240, 255, 0.45); border-radius: 7px; background: rgba(0, 240, 255, 0.1); color: #00f0ff; font-family: inherit; font-size: 9px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background 120ms ease, border-color 120ms ease; }
 .table-copy-btn:hover, .table-copy-btn:focus-visible, .table-copy-btn:active { background: rgba(0, 240, 255, 0.22); border-color: #00f0ff; outline: none; }
