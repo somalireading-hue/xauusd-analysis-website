@@ -310,6 +310,8 @@ export interface ReplayTrade {
   targetPrice: number | null
   exitTime: string | null
   exitPrice: number | null
+  /** Journal's own reason string: TP / SL / target / stop / manual … */
+  exitReason?: string | null
   stakeUsd: number | null
   quantity: number | null
   pnl: number | null
