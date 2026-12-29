@@ -1,4 +1,5 @@
 "use client"
+import CopyTableButton from "@/app/components/CopyTableButton"
 import { LabelInfoTriggerButton } from "@/app/components/LabelInfoPopup"
 import GoldFuturesExplainer from "@/app/components/GoldFuturesExplainer"
 
@@ -57,9 +58,65 @@ function ProfitFactor({ row }: { row: StrategyBacktestRow }) {
   return <>{summary.profit_factor == null ? "—" : summary.profit_factor.toFixed(2)}</>
 }
 
+/** Same numbers the row renders, so a copied table never disagrees with it. */
+function paperMetrics(position: PaperPositionRow) {
+  const openPnl = unrealizedPaperPnl(position)
+  const pnl = position.status === "closed" ? position.pnl : position.status === "open" ? openPnl : null
+  const r =
+    position.pnl_r ??
+    (position.status === "open" && position.entry_price != null && position.quantity != null && position.mark_price != null
+      ? ((position.direction === "bullish" ? 1 : -1) * (position.mark_price - position.entry_price)) / (position.stop_atrs * position.atr)
+      : null)
+  const account = STRATEGIES.find((spec) => spec.id === position.strategy_id)?.account
+  return { pnl, r, accountLabel: `A${String(account ?? "?").padStart(2, "0")}` }
+}
+
+function paperTableRows(positions: PaperPositionRow[]): string[][] {
+  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "R", "P&L"]
+  const rows = positions.slice(0, 150).map((position) => {
+    const { pnl, r, accountLabel } = paperMetrics(position)
+    return [
+      `${accountLabel} · ${position.strategy_name}`,
+      `${dateTime(position.signal_time)} · ${position.direction.toUpperCase()}`,
+      position.status.toUpperCase(),
+      position.entry_price == null
+        ? "Awaiting next candle"
+        : `${number(position.entry_price)} · ${position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}`,
+      position.status === "closed"
+        ? dateTime(position.exit_time)
+        : position.status === "open"
+          ? `${number(position.mark_price)} · ${position.exit_reason ?? "mark-to-market"}`
+          : "— · not activated",
+      r == null ? "—" : `${number(r, 2)}R`,
+      money(pnl),
+    ]
+  })
+  return [header, ...rows]
+}
+
+function tradeTableRows(trades: BacktestTrade[]): string[][] {
+  const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time))).slice(0, 150)
+  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Result", "R", "P&L"]
+  const rows = ordered.map((trade) => [
+    dateTime(trade.signal_time),
+    dateTime(trade.entry_time),
+    trade.direction.toUpperCase(),
+    number(trade.entry_price),
+    number(trade.stop_price),
+    number(trade.target_price),
+    trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`,
+    trade.status === "open" ? "OPEN" : (trade.exit_reason?.toUpperCase() ?? "—"),
+    `${number(trade.pnl_r ?? trade.unrealized_r, 2)}R`,
+    money(trade.pnl ?? trade.unrealized_pnl),
+  ])
+  return [header, ...rows]
+}
+
 function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
   const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time)))
   return (
+    <>
+    <CopyTableButton buildRows={() => tradeTableRows(trades)} tableName="backtest positions" />
     <div className="strategy-table-scroll">
       <table className="strategy-table">
         <thead>
@@ -81,11 +138,14 @@ function BacktestTradeRows({ trades }: { trades: BacktestTrade[] }) {
       </table>
       {ordered.length > 150 ? <p className="strategy-table-note">Showing the latest 150 of {ordered.length} trades.</p> : null}
     </div>
+    </>
   )
 }
 
 function PaperPositionRows({ positions }: { positions: PaperPositionRow[] }) {
   return (
+    <>
+    <CopyTableButton buildRows={() => paperTableRows(positions)} tableName="paper journal" />
     <div className="strategy-table-scroll">
       <table className="strategy-table paper-table">
         <thead>
@@ -93,14 +153,10 @@ function PaperPositionRows({ positions }: { positions: PaperPositionRow[] }) {
         </thead>
         <tbody>
           {positions.slice(0, 150).map((position) => {
-            const openPnl = unrealizedPaperPnl(position)
-            const pnl = position.status === "closed" ? position.pnl : position.status === "open" ? openPnl : null
-            const r = position.pnl_r ?? (position.status === "open" && position.entry_price != null && position.quantity != null && position.mark_price != null
-              ? (position.direction === "bullish" ? 1 : -1) * (position.mark_price - position.entry_price) / (position.stop_atrs * position.atr)
-              : null)
+            const { pnl, r, accountLabel } = paperMetrics(position)
             return (
               <tr key={position.id ?? position.setup_key}>
-                <td><span>A{String(STRATEGIES.find((s) => s.id === position.strategy_id)?.account ?? "?").padStart(2, "0")}</span><small>{position.strategy_name}</small></td>
+                <td><span>{accountLabel}</span><small>{position.strategy_name}</small></td>
                 <td><span>{dateTime(position.signal_time)}</span><small className={position.direction}>{position.direction.toUpperCase()}</small></td>
               <td><span className={`status-pill ${position.status}`}>{position.status.toUpperCase()}</span></td>
                 <td><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}</small></td>
@@ -113,6 +169,7 @@ function PaperPositionRows({ positions }: { positions: PaperPositionRow[] }) {
         </tbody>
       </table>
     </div>
+    </>
   )
 }
 

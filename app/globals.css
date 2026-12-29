@@ -2049,6 +2049,15 @@ body {
 .strategy-table tr:last-child td { border-bottom: 0; }
 .strategy-table td small { display: block; margin-top: 4px; color: #5b6b82; font-size: 7.5px; }
 .strategy-table-note { padding: 8px 12px; color: #5b6b82; font-size: 8px; }
+
+.table-copy-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 13px; border-top: 1px solid rgba(30, 41, 59, 0.55); background: rgba(11, 14, 20, 0.6); }
+.table-copy-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border: 1px solid rgba(0, 240, 255, 0.45); border-radius: 7px; background: rgba(0, 240, 255, 0.1); color: #00f0ff; font-family: inherit; font-size: 9px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background 120ms ease, border-color 120ms ease; }
+.table-copy-btn:hover, .table-copy-btn:focus-visible, .table-copy-btn:active { background: rgba(0, 240, 255, 0.22); border-color: #00f0ff; outline: none; }
+.table-copy-btn.is-ghost { border-color: #263449; background: rgba(18, 24, 38, 0.9); color: #8fa0b8; }
+.table-copy-btn.is-ghost:hover, .table-copy-btn.is-ghost:focus-visible { border-color: #3b82f6; color: #cbd5e1; }
+.table-copy-status { color: #5b6b82; font-size: 8.5px; letter-spacing: 0.06em; text-transform: uppercase; }
+.table-copy-status.ok { color: #2dd4bf; }
+.table-copy-status.error { color: #ff5f7e; }
 .direction-pill, .status-pill { display: inline-block; padding: 2px 5px; border: 1px solid #263449; border-radius: 4px; font-size: 7.5px; font-weight: 700; }
 .direction-pill.bullish { border-color: rgba(45, 212, 191, 0.35); color: #2dd4bf; }
 .direction-pill.bearish { border-color: rgba(255, 95, 126, 0.35); color: #ff5f7e; }
