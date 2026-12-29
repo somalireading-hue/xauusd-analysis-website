@@ -104,6 +104,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const streamRef = useRef<MediaStream | null>(null)
   const lastTickBarRef = useRef<number>(-1)
   const progressRef = useRef<number>(0)
+  const lastPctRef = useRef<number>(-1)
   const loadedRef = useRef<LoadedReplay | null>(null)
   const modeRef = useRef<"cinematic" | "card">("cinematic")
   const downloadingRef = useRef(false)
@@ -237,25 +238,22 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
       }
 
       // Header
-      badge(ctx, `${trade.accountLabel} · ${trade.displaySymbol}`, 40, 74, { size: 22, color: INK })
-      badge(ctx, `${trade.interval.toUpperCase()} · ${trade.direction === "bullish" ? "LONG" : "SHORT"}`, 680, 74, {
+      badge(ctx, `${trade.accountLabel} · ${trade.displaySymbol}`, 20, 74, { size: 24, color: INK })
+      badge(ctx, `${trade.interval.toUpperCase()} · ${trade.direction === "bullish" ? "LONG" : "SHORT"}`, 700, 74, {
         align: "right",
         size: 20,
         color: accent,
       })
 
-      const chartTop = 300
-      const chartBottom = 980
-      const chartLeft = 56
-      const chartRight = 596
+      const chartTop = 268
+      const chartBottom = 1078
+      const chartLeft = 20
+      const chartRight = 700
 
       const range = priceRange(bars, [trade.entryPrice ?? NaN, trade.stopPrice ?? NaN, trade.targetPrice ?? NaN])
       const yOf = (price: number) => chartBottom - ((price - range.min) / (range.max - range.min)) * (chartBottom - chartTop)
 
-      // Price grid + axis
-      ctx.textAlign = "right"
-      ctx.textBaseline = "middle"
-      ctx.font = `500 18px ${FONT}`
+      // Price grid — lines only. The level pills carry the prices that matter.
       for (let i = 0; i <= 4; i += 1) {
         const price = range.min + ((range.max - range.min) * i) / 4
         const y = yOf(price)
@@ -265,8 +263,6 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         ctx.moveTo(chartLeft, y)
         ctx.lineTo(chartRight, y)
         ctx.stroke()
-        ctx.fillStyle = MUTED
-        ctx.fillText(price.toFixed(1), 690, y)
       }
 
       // Entry / stop / target levels
@@ -302,15 +298,26 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         ctx.fillText("SL 1.5×ATR", chartLeft + 6, y + 26)
       }
 
-      const slot = (chartRight - chartLeft) / Math.max(1, bars.length)
-      const bodyW = Math.max(5, Math.min(26, slot * 0.56))
-      const xOf = (index: number) => chartLeft + slot * (index + 0.5)
+      // ---- sliding viewport: newest candle on the right, history marching left ----
+      const VISIBLE_BARS = 32
+      const entryIdx = win.entryIndex ?? 0
+      // Lead context and the entry candle are on screen from the first frame; the
+      // reveal adds the bars after it.
+      const revealed = Math.max(revealedBars(p, bars.length), Math.min(entryIdx + 1, bars.length))
+      const whole = Math.min(bars.length - 1, Math.floor(revealed))
+      const centeredStart = Math.max(0, entryIdx - Math.floor(VISIBLE_BARS / 2))
+      const rightStart = Math.max(0, whole - VISIBLE_BARS + 1)
+      // Intro centres the entry, then the window slides to a right-aligned chase.
+      const settle = phase === "intro" ? 0 : clamp01((p - PHASE_INTRO_END) / ((PHASE_REVEAL_END - PHASE_INTRO_END) * 0.22))
+      const viewStart = centeredStart + (rightStart - centeredStart) * settle
+      const slot = (chartRight - chartLeft) / VISIBLE_BARS
+      const bodyW = Math.max(7, Math.min(34, slot * 0.62))
+      const xOf = (index: number) => chartLeft + slot * (index - viewStart + 0.5)
 
-      // Gap markers (drawn under candles, only inside the revealed span)
-      const revealed = revealedBars(p, bars.length)
+      // Gap markers (drawn under candles, only inside the visible, revealed span)
       for (const gap of win.gaps) {
         const gapIndex = bars.findIndex((bar) => bar.t === gap.beforeMs)
-        if (gapIndex < 0 || gapIndex > revealed) continue
+        if (gapIndex < 0 || gapIndex > whole || gapIndex < Math.floor(viewStart)) continue
         const x = xOf(gapIndex) - slot / 2
         ctx.strokeStyle = "rgba(148, 163, 184, 0.35)"
         ctx.setLineDash([4, 6])
@@ -330,10 +337,9 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
       }
 
       // Candles with interpolated growth
-      const whole = Math.floor(revealed)
       const fraction = revealed - whole
       bars.forEach((bar, index) => {
-        if (index > whole) return
+        if (index > whole || index < Math.floor(viewStart) - 1) return
         const grow = index < whole ? 1 : fraction
         if (grow <= 0) return
         const bull = bar.c >= bar.o
@@ -345,7 +351,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         const closeY = center + (yOf(bar.c) - center) * grow
         ctx.globalAlpha = p >= PHASE_REVEAL_END ? 1 : 0.55 + 0.45 * grow
         ctx.strokeStyle = bull ? BULL : BEAR
-        ctx.lineWidth = 2
+        ctx.lineWidth = 2.5
         ctx.beginPath()
         ctx.moveTo(x, highY)
         ctx.lineTo(x, lowY)
@@ -370,6 +376,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
       const markBar = (index: number | null, color: string) => {
         if (index == null) return
         const x = xOf(index)
+        if (x < chartLeft - 20 || x > chartRight + 20) return
         ctx.strokeStyle = color
         ctx.globalAlpha = 0.22
         ctx.setLineDash([3, 8])
@@ -415,22 +422,24 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         ctx.globalAlpha = 1
       }
 
-      // Axis tags in the price gutter — the unambiguous "we entered here / left here"
-      const clampTagY = (y: number) => Math.min(chartBottom - 24, Math.max(chartTop + 24, y))
+      // Level pills pinned to the left edge: "we entered here / left here".
+      const clampTagY = (y: number) => Math.min(chartBottom - 26, Math.max(chartTop + 26, y))
       const axisTag = (y: number, cap: string, price: number, fill: string) => {
-        const tagW = 96
-        const tagH = 46
-        const x = chartRight + 2
-        roundRect(ctx, x, y - tagH / 2, tagW, tagH, 7)
+        const text = `${cap} ${price.toFixed(2)}`
+        ctx.font = `700 19px ${FONT}`
+        const tagW = ctx.measureText(text).width + 26
+        const tagH = 38
+        const x = chartLeft + 6
+        ctx.globalAlpha = 0.94
+        roundRect(ctx, x, y - tagH / 2, tagW, tagH, 8)
         ctx.fillStyle = fill
         ctx.fill()
-        ctx.textAlign = "center"
-        ctx.textBaseline = "alphabetic"
+        ctx.globalAlpha = 1
         ctx.fillStyle = "#050807"
-        ctx.font = `700 11px ${FONT}`
-        ctx.fillText(cap, x + tagW / 2, y - 7)
-        ctx.font = `700 18px ${FONT}`
-        ctx.fillText(price.toFixed(2), x + tagW / 2, y + 13)
+        ctx.textAlign = "left"
+        ctx.textBaseline = "middle"
+        ctx.fillText(text, x + 13, y + 1)
+        ctx.textBaseline = "alphabetic"
       }
       const entryTagY = entryY != null ? clampTagY(entryY) : null
       let exitTagY: number | null = null
@@ -454,7 +463,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         const pulse = 1 - Math.pow(1 - local, 2)
         for (let ring = 0; ring < 3; ring += 1) {
           const offset = (ring + pulse) / 3
-          const radius = 26 + offset * 190
+          const radius = 30 + offset * 200
           const alpha = 0.55 * (1 - offset)
           if (alpha <= 0.02) continue
           ctx.strokeStyle = accent
@@ -473,8 +482,8 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
           align: "left",
           color: "#050807",
           fill: accent,
-          size: 26,
-          pad: 18,
+          size: 30,
+          pad: 20,
         })
         const stakeLabel = `RISK ${formatUsd(stake, { digits: 0 })} · ${quantity.toFixed(2)} XAU`
         ctx.font = `600 18px ${FONT}`
@@ -483,9 +492,11 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         ctx.fillText(stakeLabel, x, entryY - 176)
       }
 
-      // Live P&L readout (top-right), updates with the revealed candles
-      const lastRevealed = bars[Math.max(0, Math.min(bars.length - 1, Math.floor(revealed) - 1))]
-      const livePrice = phase === "outro" ? finalMark : lastRevealed ? lastRevealed.c : trade.entryPrice ?? 0
+      // Live P&L readout (top-right). Nothing before the entry: an unrealised
+      // number on candles that predate the trade would be an invented claim.
+      const entryRevealed = phase !== "intro" && whole >= entryIdx
+      const liveBar = bars[Math.max(entryIdx, Math.min(whole, bars.length - 1))]
+      const livePrice = phase === "outro" ? finalMark : liveBar ? liveBar.c : trade.entryPrice ?? 0
       const liveMath =
         phase === "outro"
           ? finalMath
@@ -500,22 +511,27 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
       const livePnl = liveMath?.pnl ?? 0
       ctx.textAlign = "right"
       ctx.textBaseline = "alphabetic"
-      ctx.font = `600 16px ${FONT}`
+      ctx.font = `700 15px ${FONT}`
       ctx.fillStyle = MUTED
-      ctx.fillText("LIVE PNL", 680, 138)
-      ctx.font = `700 40px ${FONT}`
-      ctx.fillStyle = livePnl >= 0 ? BULL : BEAR
-      ctx.fillText(formatUsd(livePnl, { sign: true }), 680, 182)
+      ctx.fillText(entryRevealed ? "LIVE PNL" : "AWAITING ENTRY", 700, 132)
+      ctx.font = `700 52px ${FONT}`
+      if (entryRevealed) {
+        ctx.fillStyle = livePnl >= 0 ? BULL : BEAR
+        ctx.fillText(formatUsd(livePnl, { sign: true }), 700, 188)
+      } else {
+        ctx.fillStyle = "rgba(123, 138, 157, 0.5)"
+        ctx.fillText("—", 700, 188)
+      }
 
-      ctx.font = `600 16px ${FONT}`
+      ctx.font = `600 15px ${FONT}`
       ctx.fillStyle = MUTED
-      ctx.fillText("RISK / INVESTED", 680, 226)
-      ctx.font = `600 22px ${FONT}`
+      ctx.fillText("RISK / INVESTED", 700, 232)
+      ctx.font = `700 24px ${FONT}`
       ctx.fillStyle = INK
-      ctx.fillText(`${formatUsd(stake, { digits: 0 })}`, 680, 258)
+      ctx.fillText(`${formatUsd(stake, { digits: 0 })}`, 700, 264)
 
       // Floating return badge near the newest candle
-      if (phase !== "intro" && liveMath) {
+      if (phase !== "intro" && entryRevealed && liveMath) {
         const badgeText =
           liveMath.rMultiple != null ? `${liveMath.rMultiple >= 0 ? "+" : "−"}${Math.abs(liveMath.rMultiple).toFixed(2)}R` : `${liveMath.multiple.toFixed(2)}x`
         const x = Math.min(chartRight - 60, Math.max(chartLeft + 70, xOf(Math.max(0, Math.floor(revealed) - 1))))
@@ -664,7 +680,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
     if (!canvas || !data) return
     const ctx = canvas.getContext("2d")
     if (!ctx) return
-    const dpr = Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, 2)
+    const dpr = Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, 3)
     if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
       canvas.width = Math.round(W * dpr)
       canvas.height = Math.round(H * dpr)
@@ -679,7 +695,13 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
     const elapsed = performance.now() - startedAtRef.current
     const p = clamp01(elapsed / CINEMATIC_MS)
     progressRef.current = p
-    setProgress(p)
+    // The canvas is drawn every frame, but React only needs whole percentages:
+    // re-rendering this modal 60x/s made a mid-range phone drop frames.
+    const pct = Math.round(p * 100)
+    if (pct !== lastPctRef.current) {
+      lastPctRef.current = pct
+      setProgress(p)
+    }
     render()
 
     // soft tick on each newly revealed candle, only when audio is enabled
@@ -715,6 +737,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const start = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
     progressRef.current = 0
+    lastPctRef.current = 0
     setProgress(0)
     lastTickBarRef.current = -1
     setPlaying(true)
@@ -920,6 +943,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         rafRef.current = null
         setPlaying(false)
         progressRef.current = 1
+        lastPctRef.current = 100
         setProgress(1)
         render()
       } else {
@@ -946,7 +970,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         if (event.target === event.currentTarget && !recording) onClose()
       }}
     >
-      <div className="flex items-center justify-between gap-3 px-4 py-3 font-mono text-[11px] uppercase tracking-widest text-[#7b8a9d]">
+      <div className="flex items-center justify-between gap-3 px-3 py-2 font-mono text-[11px] uppercase tracking-widest text-[#7b8a9d]">
         <span className="truncate">
           REPLAY · {trade.accountLabel} · {trade.displaySymbol} · {trade.interval.toUpperCase()} · {phaseLabel}
         </span>
@@ -960,7 +984,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 items-center justify-center px-3 pb-2">
+      <div className="flex min-h-0 flex-1 items-center justify-center">
         <div className="relative h-full max-h-full" style={{ aspectRatio: "9 / 16" }}>
           <canvas
             ref={canvasRef}
@@ -987,7 +1011,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         </div>
       </div>
 
-      <div className="border-t border-[#1e293b] bg-[#080b10]/95 px-3 py-3">
+      <div className="border-t border-[#1e293b] bg-[#080b10]/95 px-2 py-2">
         <div className="mx-auto flex max-w-3xl flex-col gap-2">
           <div className="h-1 w-full overflow-hidden rounded-full bg-[#12202c]">
             <div
@@ -996,13 +1020,13 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
               <button
                 type="button"
-                onClick={start}
+                onClick={() => (mode === "card" ? switchMode("cinematic") : start())}
                 disabled={loading || Boolean(error)}
-                className="rounded-md border border-[#263449] bg-[#121826] px-2.5 py-1.5 text-[#cbd5e1] hover:border-[#00f0ff]/60 hover:text-white disabled:opacity-40"
+                className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#00f0ff]/60 hover:text-white disabled:opacity-40"
               >
                 ⟲ Restart
               </button>
@@ -1010,14 +1034,14 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
                 type="button"
                 onClick={togglePlay}
                 disabled={loading || Boolean(error) || mode === "card"}
-                className="rounded-md border border-[#263449] bg-[#121826] px-2.5 py-1.5 text-[#cbd5e1] hover:border-[#00f0ff]/60 hover:text-white disabled:opacity-40"
+                className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#00f0ff]/60 hover:text-white disabled:opacity-40"
               >
                 {playing ? "❚❚ Pause" : "▶ Play"}
               </button>
               <button
                 type="button"
                 onClick={() => void toggleAudio()}
-                className={`rounded-md border px-2.5 py-1.5 ${
+                className={`rounded-md border px-2 py-1 ${
                   audioOn
                     ? "border-[#22c55e]/60 bg-[#22c55e]/10 text-[#22c55e]"
                     : "border-[#263449] bg-[#121826] text-[#7b8a9d] hover:text-white"
@@ -1036,7 +1060,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
                     type="button"
                     onClick={() => switchMode(option)}
                     disabled={recording}
-                    className={`px-2.5 py-1.5 ${
+                    className={`px-2 py-1 ${
                       mode === option ? "bg-[#00f0ff]/15 text-[#00f0ff]" : "bg-[#121826] text-[#7b8a9d] hover:text-white"
                     }`}
                   >
@@ -1048,7 +1072,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
                 type="button"
                 onClick={() => void (mode === "card" ? exportPng() : exportVideo())}
                 disabled={loading || Boolean(error) || recording}
-                className="rounded-md border border-[#00f0ff]/50 bg-[#00f0ff]/10 px-2.5 py-1.5 text-[#00f0ff] hover:bg-[#00f0ff]/20 disabled:opacity-40"
+                className="rounded-md border border-[#00f0ff]/50 bg-[#00f0ff]/10 px-2 py-1 text-[#00f0ff] hover:bg-[#00f0ff]/20 disabled:opacity-40"
               >
                 ⤓ {mode === "card" ? "PNG" : recording ? "Recording…" : "Download"}
               </button>

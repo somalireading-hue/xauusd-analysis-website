@@ -2050,6 +2050,8 @@ body {
 .strategy-table td small { display: block; margin-top: 4px; color: #5b6b82; font-size: 7.5px; }
 .strategy-table-note { padding: 8px 12px; color: #5b6b82; font-size: 8px; }
 
+.accounts-toggle { display: flex; width: 100%; align-items: center; gap: 8px; margin: 10px 0; padding: 10px 12px; border: 1px solid rgba(0, 240, 255, 0.28); border-radius: 8px; background: rgba(0, 240, 255, 0.05); color: #8fb3c9; font-family: inherit; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.accounts-toggle:hover, .accounts-toggle:focus-visible { background: rgba(0, 240, 255, 0.12); border-color: rgba(0, 240, 255, 0.6); color: #00f0ff; outline: none; }
 .replay-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid rgba(0, 240, 255, 0.4); border-radius: 6px; background: rgba(0, 240, 255, 0.08); color: #00f0ff; font-family: inherit; font-size: 8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background 120ms ease, border-color 120ms ease; }
 .replay-btn:hover, .replay-btn:focus-visible { background: rgba(0, 240, 255, 0.2); border-color: #00f0ff; outline: none; }
 .replay-btn:disabled { border-color: #263449; background: rgba(18, 24, 38, 0.8); color: #5b6b82; cursor: not-allowed; }

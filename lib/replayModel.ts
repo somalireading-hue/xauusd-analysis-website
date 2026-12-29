@@ -276,6 +276,18 @@ export const REPLAY_INTERVAL_MS: Record<string, number> = {
   "4h": 14_400_000,
 }
 
+/**
+ * The replay only draws the two closed intervals the journal trades. Anything
+ * else returns null so the route can refuse rather than serve 1H bars for a 5m
+ * trade and draw candles the trade never saw.
+ */
+export function replayIntervalOf(value: string | null | undefined): "1h" | "4h" | null {
+  const raw = (value ?? "").trim().toLowerCase()
+  if (raw === "4h") return "4h"
+  if (raw === "1h" || raw === "") return "1h"
+  return null
+}
+
 export function intervalMsOf(interval: string): number {
   return REPLAY_INTERVAL_MS[interval] ?? REPLAY_INTERVAL_MS["1h"]
 }
