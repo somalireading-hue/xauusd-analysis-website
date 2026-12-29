@@ -130,9 +130,14 @@ def build_signals(
         occurrence, _, row_index, row = recent_bos[-1]
         scan_direction = _bos_direction(row)
         scan_event_id = f"SCAN:{occurrence}:{scan_direction or 'unresolved'}"
+        # Age of the occurrence in closed bars. The light may stay lit for the
+        # whole lookback window, but a trade may not: strategy_rules refuses a
+        # setup whose lit lights are older than SIGNAL_FRESH_BARS.
+        scan_age_bars = int(max(0, len(df) - 1 - occurrence))
         signals.append(
             {
                 "type": "SCAN",
+                "age_bars": scan_age_bars,
                 "message": f"BOS/CHOCH {scan_direction or 'direction unresolved'} in the last {lookback} bars",
                 "direction": scan_direction,
                 "confluence": dict(flags),
@@ -148,6 +153,7 @@ def build_signals(
         occurrence, _, row_index, row = recent_liq[-1]
         sweep_direction = _liquidity_direction(row)
         sweep_event_id = f"SWEEP:{occurrence}:{sweep_direction or 'unresolved'}"
+        sweep_age_bars = int(max(0, len(df) - 1 - occurrence))
         try:
             level = float(row["Level"])
             message = f"Liquidity zone swept near {level:.2f}"
@@ -156,6 +162,7 @@ def build_signals(
         signals.append(
             {
                 "type": "SWEEP",
+                "age_bars": sweep_age_bars,
                 "message": message,
                 "direction": sweep_direction,
                 "confluence": dict(flags),
@@ -180,6 +187,7 @@ def build_signals(
         signals.append(
             {
                 "type": "SIGNAL",
+                "age_bars": 0,
                 "message": "3-way confluence: microstructure + liquidity + waves all agree",
                 "direction": scan_direction,
                 "confluence": dict(flags),
@@ -192,6 +200,7 @@ def build_signals(
         signals.append(
             {
                 "type": "SIGNAL",
+                "age_bars": 0,
                 "message": f"Wave exhaustion — {exhaustion.get('reason', 'momentum fading')}",
                 "direction": wave_direction,
                 "confluence": dict(flags),

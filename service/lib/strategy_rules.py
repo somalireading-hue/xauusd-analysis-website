@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,13 @@ TARGET_R = 2.0
 SLIPPAGE_PCT = 0.0002  # 0.02% adverse slippage on each fill
 MIN_RANK_TRADES = 5
 DEFAULT_STRATEGY_ID = "full-momentum"
+
+# A confluence light stays lit for the whole scanner lookback (20 closed bars),
+# so "3/3 confluence" can describe a structure break that happened half a day
+# ago. On H1 that produced 9 re-entries off one break on 2026-12-22 (see
+# docs/ENGINE_INVESTIGATION.md). A light may only justify a NEW trade while the
+# event behind it is this fresh; anything older is display context, not a trade.
+SIGNAL_FRESH_BARS = max(0, min(20, int(os.environ.get("SIGNAL_FRESH_BARS", "2"))))
 
 STRATEGIES: tuple[dict[str, Any], ...] = (
     {
@@ -137,6 +145,7 @@ ASSERTIONS = {
     "candle_policy": "candle-open timestamps; only fully elapsed intervals are used",
     "missing_next_candle": "pending setup expires without a position",
     "mark_to_market": "closed-candle close; adverse entry slippage is marked immediately",
+    "signal_freshness_bars": SIGNAL_FRESH_BARS,
 }
 
 
@@ -237,10 +246,17 @@ def signal_context(analysis: dict[str, Any], signal_time=None) -> dict[str, Any]
         for flag, row_type in direction_keys.items()
     }
     directions: dict[str, str] = {}
+    ages: dict[str, int] = {}
     for flag, row_type in direction_keys.items():
         row = by_type.get(row_type)
         if flags[flag] and row and row.get("direction") in ("bullish", "bearish"):
             directions[flag] = row["direction"]
+        if flags[flag] and row:
+            try:
+                ages[flag] = max(0, int(row.get("age_bars") or 0))
+            except (TypeError, ValueError):
+                ages[flag] = 0
+    stale_flags = sorted(flag for flag, age in ages.items() if age > SIGNAL_FRESH_BARS)
     active_directions = list(directions.values())
     unresolved_active = any(flags[flag] and flag not in directions for flag in flags)
     common_direction = None
@@ -277,6 +293,8 @@ def signal_context(analysis: dict[str, Any], signal_time=None) -> dict[str, Any]
         "directions": directions,
         "common_direction": common_direction,
         "baseline_direction": baseline_direction,
+        "ages": ages,
+        "stale_flags": stale_flags,
         "event_ids": event_ids,
         "identity_valid": identity_valid,
         "fingerprint": fingerprint,
@@ -318,6 +336,14 @@ def evaluate_strategies(analysis: dict[str, Any], df: pd.DataFrame) -> list[dict
             valid = False
             reason = "Active signal directions disagree"
 
+        if valid and signals["stale_flags"]:
+            valid = False
+            reason = (
+                "Confluence light(s) older than "
+                f"{SIGNAL_FRESH_BARS} bars: "
+                + ", ".join(f"{flag.upper()} {signals['ages'][flag]}b" for flag in signals["stale_flags"])
+            )
+
         expected_momentum = "BULLISH" if direction == "bullish" else "BEARISH"
         if valid and spec["momentum"] and momentum != expected_momentum:
             valid = False
@@ -355,6 +381,9 @@ def evaluate_strategies(analysis: dict[str, Any], df: pd.DataFrame) -> list[dict
                 "signal_fingerprint": signals["fingerprint"],
                 "confluence": signals["flags"],
                 "confluence_score": score,
+                "confluence_ages": signals["ages"],
+                "stale_flags": signals["stale_flags"],
+                "fresh_bars": SIGNAL_FRESH_BARS,
                 "momentum": momentum,
                 "rsi": _rounded_or_none(indicators["rsi"], 4),
                 "ema20": _rounded_or_none(indicators["ema20"], 4),
