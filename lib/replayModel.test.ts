@@ -9,6 +9,7 @@ import {
   formatHoldDuration,
   formatPct,
   formatUsd,
+  finalTradeMath,
   intervalMsOf,
   phaseAt,
   phaseProgress,
@@ -161,4 +162,102 @@ test("interval map covers the desk's timeframes", () => {
   assert.equal(intervalMsOf("1h"), HOUR)
   assert.equal(intervalMsOf("4h"), 4 * HOUR)
   assert.equal(intervalMsOf("nonsense"), HOUR)
+})
+
+test("the closing card uses the journal's own pnl, not a fee-free recompute", () => {
+  // Paper row: 3606.72 -> 3618.28 would be +$44.16 fee-free; the journal says 44.19.
+  const math = finalTradeMath({
+    direction: "bullish",
+    entryPrice: 3606.72,
+    exitPrice: 3618.28,
+    markPrice: null,
+    quantity: 3.82,
+    stakeUsd: 99,
+    pnl: 44.19,
+    pnlR: 0.46,
+  })
+  assert.ok(math)
+  assert.equal(math.pnl, 44.19)
+  assert.equal(math.rMultiple, 0.46)
+  assert.ok(Math.abs(math.pct - 44.6363) < 0.001)
+  assert.equal(math.markPrice, 3618.28)
+})
+
+test("a stored pnl with no exit price still marks the exit level", () => {
+  const math = finalTradeMath({
+    direction: "bullish",
+    entryPrice: 3600,
+    exitPrice: null,
+    markPrice: null,
+    quantity: 2,
+    stakeUsd: 100,
+    pnl: 40,
+    pnlR: 1.2,
+  })
+  assert.ok(math)
+  assert.equal(math.pnl, 40)
+  assert.equal(math.markPrice, 3620)
+  assert.equal(math.multiple, 1.4)
+})
+
+test("a short backs its exit price out of the pnl with the right sign", () => {
+  const math = finalTradeMath({
+    direction: "bearish",
+    entryPrice: 3600,
+    exitPrice: null,
+    markPrice: null,
+    quantity: 2,
+    stakeUsd: 100,
+    pnl: -60,
+    pnlR: null,
+  })
+  assert.ok(math)
+  assert.equal(math.markPrice, 3630)
+  assert.equal(math.pnl, -60)
+})
+
+test("an open replay settles on the exit price, never on the entry", () => {
+  // Regression: passing entryPrice as the mark made every closed trade read $0.00.
+  const math = finalTradeMath({
+    direction: "bullish",
+    entryPrice: 3606.72,
+    exitPrice: 3664.45,
+    markPrice: 3660,
+    quantity: 3.82,
+    stakeUsd: 99,
+    pnl: null,
+    pnlR: null,
+  })
+  assert.ok(math)
+  assert.ok(math.pnl > 200, `expected a real profit, got ${math.pnl}`)
+  assert.equal(math.markPrice, 3664.45)
+})
+
+test("closing math refuses rows that cannot be priced", () => {
+  assert.equal(
+    finalTradeMath({
+      direction: "bullish",
+      entryPrice: null,
+      exitPrice: 3600,
+      markPrice: null,
+      quantity: 1,
+      stakeUsd: 100,
+      pnl: 10,
+      pnlR: 1,
+    }),
+    null,
+  )
+  assert.equal(
+    finalTradeMath({
+      direction: "bullish",
+      entryPrice: 3600,
+      exitPrice: 3610,
+      markPrice: null,
+      quantity: 0,
+      stakeUsd: 100,
+      pnl: 10,
+      pnlR: 1,
+    }),
+    null,
+  )
 })

@@ -9,6 +9,7 @@ import {
   clamp01,
   computeTradeMath,
   easeInOutQuad,
+  finalTradeMath,
   easeOutCubic,
   formatHoldDuration,
   formatPct,
@@ -106,6 +107,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const loadedRef = useRef<LoadedReplay | null>(null)
   const modeRef = useRef<"cinematic" | "card">("cinematic")
   const downloadingRef = useRef(false)
+  const closedRef = useRef(false)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -135,20 +137,34 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const entryMs = trade.entryTime ? Date.parse(trade.entryTime) : trade.signalTime ? Date.parse(trade.signalTime) : null
   const exitMs = trade.exitTime ? Date.parse(trade.exitTime) : null
   const holdMs = entryMs ? Math.max(0, (exitMs ?? Date.now()) - entryMs) : 0
-  const finalMark = trade.exitPrice ?? trade.markPrice ?? trade.entryPrice ?? 0
-
+  // Stored pnl / pnl_r win; otherwise derive from the exit price, and when only
+  // money is stored back the exit price out of it. Never settle on the entry.
   const finalMath = useMemo(
     () =>
-      computeTradeMath({
+      finalTradeMath({
         direction: trade.direction,
-        entryPrice: trade.entryPrice ?? Number.NaN,
-        markPrice: trade.pnl != null && trade.quantity ? trade.entryPrice ?? 0 : finalMark,
+        entryPrice: trade.entryPrice,
+        exitPrice: trade.exitPrice,
+        markPrice: trade.markPrice,
         quantity,
         stakeUsd: stake,
+        pnl: trade.pnl,
+        pnlR: trade.pnlR,
         riskPerUnit: trade.entryPrice && trade.stopPrice ? Math.abs(trade.entryPrice - trade.stopPrice) : null,
       }),
-    [finalMark, quantity, stake, trade.direction, trade.entryPrice, trade.pnl, trade.quantity, trade.stopPrice],
+    [
+      quantity,
+      stake,
+      trade.direction,
+      trade.entryPrice,
+      trade.exitPrice,
+      trade.markPrice,
+      trade.pnl,
+      trade.pnlR,
+      trade.stopPrice,
+    ],
   )
+  const finalMark = finalMath?.markPrice ?? trade.exitPrice ?? trade.markPrice ?? trade.entryPrice ?? 0
 
   /* ----------------------------- data load ------------------------------ */
 
@@ -416,14 +432,21 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         ctx.font = `700 18px ${FONT}`
         ctx.fillText(price.toFixed(2), x + tagW / 2, y + 13)
       }
-      if (entryY != null) axisTag(clampTagY(entryY), "ENTRY", trade.entryPrice ?? 0, accent)
-      if (exitVisible && exitY != null && exitLevel != null) {
-        let tagY = clampTagY(exitY)
-        if (entryY != null && Math.abs(tagY - clampTagY(entryY)) < 50) {
-          tagY = clampTagY(clampTagY(entryY) + (exitY >= entryY ? 50 : -50))
+      const entryTagY = entryY != null ? clampTagY(entryY) : null
+      let exitTagY: number | null = null
+      if (exitY != null) {
+        exitTagY = clampTagY(exitY)
+        if (entryY != null && entryTagY != null && Math.abs(exitTagY - entryTagY) < 50) {
+          exitTagY = clampTagY(entryTagY + (exitY >= entryY ? 50 : -50))
         }
-        axisTag(tagY, trade.status === "open" ? "MARK" : "EXIT", exitLevel, resultColor)
       }
+      const drawLevelTags = () => {
+        if (entryTagY != null) axisTag(entryTagY, "ENTRY", trade.entryPrice ?? 0, accent)
+        if (exitVisible && exitTagY != null && exitLevel != null) {
+          axisTag(exitTagY, trade.status === "open" ? "MARK" : "EXIT", exitLevel, resultColor)
+        }
+      }
+      drawLevelTags()
 
       // Phase 1: pulsing rings on the entry candle, BUY/SELL pill, stake label
       if (phase === "intro" && win.entryIndex != null && entryY != null) {
@@ -546,6 +569,28 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         const t = easeOutCubic(local)
         ctx.fillStyle = `rgba(5, 8, 7, ${0.72 * t})`
         ctx.fillRect(0, 0, W, H)
+        // Re-state entry and exit over the dim: the summary frame must say where
+        // the trade started and finished without the reader hunting for it.
+        ctx.globalAlpha = 1
+        if (entryY != null && entryY >= chartTop && entryY <= chartBottom) {
+          ctx.strokeStyle = accent
+          ctx.lineWidth = 1.5
+          ctx.beginPath()
+          ctx.moveTo(chartLeft, entryY)
+          ctx.lineTo(chartRight, entryY)
+          ctx.stroke()
+        }
+        if (exitVisible && exitY != null && exitLevel != null && exitY >= chartTop && exitY <= chartBottom) {
+          ctx.strokeStyle = resultColor
+          ctx.setLineDash([9, 7])
+          ctx.lineWidth = 1.5
+          ctx.beginPath()
+          ctx.moveTo(chartLeft, exitY)
+          ctx.lineTo(chartRight, exitY)
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+        drawLevelTags()
         ctx.globalAlpha = t
         const centerY = 520
         ctx.textAlign = "center"
@@ -795,6 +840,12 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop())
         streamRef.current = null
+        // Closing the modal mid-take must not drop a truncated file on the user.
+        if (closedRef.current) {
+          chunksRef.current = []
+          downloadingRef.current = false
+          return
+        }
         const blob = new Blob(chunksRef.current, { type: mime })
         const ext = mime.includes("mp4") ? "mp4" : "webm"
         downloadBlob(blob, `replay-${trade.accountLabel}-${(trade.entryTime ?? "trade").slice(0, 10)}.${ext}`)
@@ -840,6 +891,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   // Single cleanup point for rAF, audio and recorder tracks.
   useEffect(
     () => () => {
+      closedRef.current = true
       if (rafRef.current) cancelAnimationFrame(rafRef.current)
       rafRef.current = null
       const recorder = recorderRef.current

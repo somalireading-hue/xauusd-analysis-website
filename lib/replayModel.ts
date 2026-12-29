@@ -131,6 +131,59 @@ export function computeTradeMath(input: {
   return { priceMove, pnl, pct, multiple, rMultiple, stakeUsd }
 }
 
+/**
+ * Closing maths that agrees with the journal row it came from.
+ *
+ * The stored `pnl` / `pnl_r` win when present: the paper journal applies costs
+ * and slippage the bar replay cannot see, and a fee-free replay must never
+ * print a different number than the row the user clicked. When only a price is
+ * stored we derive the money from it, and when only money is stored we back the
+ * closing price out of it so the chart can still mark the exit level.
+ */
+export function finalTradeMath(input: {
+  direction: ReplayDirection
+  entryPrice: number | null
+  exitPrice: number | null
+  markPrice: number | null
+  quantity: number | null
+  stakeUsd: number | null
+  pnl: number | null
+  pnlR: number | null
+  riskPerUnit?: number | null
+}): (TradeMath & { markPrice: number }) | null {
+  const { direction, entryPrice, quantity, stakeUsd } = input
+  const finite = (value: number | null | undefined): value is number =>
+    typeof value === "number" && Number.isFinite(value)
+
+  const units = finite(quantity) && quantity > 0 ? quantity : null
+  const stake = finite(stakeUsd) && stakeUsd > 0 ? stakeUsd : null
+  const entry = finite(entryPrice) ? entryPrice : null
+  if (entry == null || units == null || stake == null) return null
+
+  const sign = direction === "bullish" ? 1 : -1
+  let mark: number | null = null
+  if (finite(input.exitPrice)) mark = input.exitPrice
+  else if (finite(input.markPrice)) mark = input.markPrice
+  else if (finite(input.pnl)) mark = entry + input.pnl / (sign * units)
+  else mark = entry
+
+  const fromPrices = computeTradeMath({
+    direction,
+    entryPrice: entry,
+    markPrice: mark,
+    quantity: units,
+    stakeUsd: stake,
+    riskPerUnit: input.riskPerUnit ?? null,
+  })
+  if (!fromPrices) return null
+
+  const pnl = finite(input.pnl) ? input.pnl : fromPrices.pnl
+  const pct = (pnl / stake) * 100
+  const multiple = (stake + pnl) / stake
+  const rMultiple = finite(input.pnlR) ? input.pnlR : fromPrices.rMultiple
+  return { priceMove: fromPrices.priceMove, pnl, pct, multiple, rMultiple, stakeUsd: stake, markPrice: mark }
+}
+
 /** "1d 12h", "3h 05m", "12m" — the hold duration on the badge. */
 export function formatHoldDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0m"

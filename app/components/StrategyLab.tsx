@@ -194,8 +194,8 @@ function BacktestTradeRows({
                     exitPrice: trade.exit_price,
                     stakeUsd: trade.risk_amount,
                     quantity: trade.quantity,
-                    pnl: trade.pnl,
-                    pnlR: trade.pnl_r,
+                    pnl: trade.pnl ?? trade.unrealized_pnl,
+                    pnlR: trade.pnl_r ?? trade.unrealized_r,
                     markPrice: trade.mark_price,
                   })
                 }
