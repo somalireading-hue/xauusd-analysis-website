@@ -14,6 +14,7 @@ import {
   phaseAt,
   phaseProgress,
   priceRange,
+  replayIntervalOf,
   revealedBars,
   type ReplayBar,
 } from "./replayModel"
@@ -260,4 +261,14 @@ test("closing math refuses rows that cannot be priced", () => {
     }),
     null,
   )
+})
+
+test("only 1H and 4H can be replayed; anything else is refused", () => {
+  assert.equal(replayIntervalOf(null), "1h")
+  assert.equal(replayIntervalOf(""), "1h")
+  assert.equal(replayIntervalOf("1H"), "1h")
+  assert.equal(replayIntervalOf("4h"), "4h")
+  assert.equal(replayIntervalOf("4H"), "4h")
+  assert.equal(replayIntervalOf("5m"), null)
+  assert.equal(replayIntervalOf("1d"), null)
 })

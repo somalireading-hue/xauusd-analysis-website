@@ -104,6 +104,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const streamRef = useRef<MediaStream | null>(null)
   const lastTickBarRef = useRef<number>(-1)
   const progressRef = useRef<number>(0)
+  const lastPctRef = useRef<number>(-1)
   const loadedRef = useRef<LoadedReplay | null>(null)
   const modeRef = useRef<"cinematic" | "card">("cinematic")
   const downloadingRef = useRef(false)
@@ -679,7 +680,13 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
     const elapsed = performance.now() - startedAtRef.current
     const p = clamp01(elapsed / CINEMATIC_MS)
     progressRef.current = p
-    setProgress(p)
+    // The canvas is drawn every frame, but React only needs whole percentages:
+    // re-rendering this modal 60x/s made a mid-range phone drop frames.
+    const pct = Math.round(p * 100)
+    if (pct !== lastPctRef.current) {
+      lastPctRef.current = pct
+      setProgress(p)
+    }
     render()
 
     // soft tick on each newly revealed candle, only when audio is enabled
@@ -715,6 +722,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const start = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
     progressRef.current = 0
+    lastPctRef.current = 0
     setProgress(0)
     lastTickBarRef.current = -1
     setPlaying(true)
@@ -920,6 +928,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         rafRef.current = null
         setPlaying(false)
         progressRef.current = 1
+        lastPctRef.current = 100
         setProgress(1)
         render()
       } else {
@@ -1000,7 +1009,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
               <button
                 type="button"
-                onClick={start}
+                onClick={() => (mode === "card" ? switchMode("cinematic") : start())}
                 disabled={loading || Boolean(error)}
                 className="rounded-md border border-[#263449] bg-[#121826] px-2.5 py-1.5 text-[#cbd5e1] hover:border-[#00f0ff]/60 hover:text-white disabled:opacity-40"
               >

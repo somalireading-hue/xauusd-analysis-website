@@ -3,7 +3,7 @@ import { NextResponse } from "next/server"
 import { readCtraderSpotClosedBars } from "@/lib/ctraderSpot"
 import { readFuturesCandles } from "@/lib/candle-store"
 import { getAnonClient } from "@/lib/supabase"
-import { intervalMsOf, type ReplayBar } from "@/lib/replayModel"
+import { intervalMsOf, replayIntervalOf, type ReplayBar } from "@/lib/replayModel"
 
 /**
  * GET /api/trade-replay?symbol=GC=F&interval=1h&entry=…&exit=…
@@ -82,8 +82,20 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url)
   const symbol = (url.searchParams.get("symbol") || "GC=F").trim()
-  const requestedInterval = (url.searchParams.get("interval") || "1h").toLowerCase()
-  const interval = requestedInterval === "4h" ? "4h" : "1h"
+  const requestedInterval = url.searchParams.get("interval")
+  const interval = replayIntervalOf(requestedInterval)
+  if (!interval) {
+    // Silently serving 1H bars for a 5m trade would draw candles that never
+    // existed around that trade's entry — refuse instead of faking the window.
+    return json(
+      {
+        ok: false,
+        error: `Unsupported replay interval "${requestedInterval}" — the replay only draws closed 1H and 4H bars.`,
+        interval: null,
+      },
+      400,
+    )
+  }
   const entryMs = parseMs(url.searchParams.get("entry"))
   const exitMs = parseMs(url.searchParams.get("exit"))
   const intervalMs = intervalMsOf(interval)
