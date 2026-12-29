@@ -298,6 +298,10 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
   const [spotResult, setSpotResult] = useState<SpotBacktestSuccess | null>(null)
   const [spotSelectedId, setSpotSelectedId] = useState("")
   const [replay, setReplay] = useState<ReplayTrade | null>(null)
+  // The nine accounts are a reference board, not the daily view: collapsed by
+  // default, opened when someone wants the per-account detail.
+  const [accountsOpen, setAccountsOpen] = useState(false)
+  const [paperAccountsOpen, setPaperAccountsOpen] = useState(false)
 
   const accounts = useMemo(() => STRATEGIES.map((spec) => ({
     spec,
@@ -453,6 +457,16 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
         )}
       </div>
 
+      <button
+        type="button"
+        className="accounts-toggle"
+        aria-expanded={accountsOpen}
+        onClick={() => setAccountsOpen((open) => !open)}
+      >
+        <span aria-hidden="true">{accountsOpen ? "▾" : "▸"}</span>{" "}
+        {accountsOpen ? "Hide the nine accounts" : `Show the nine accounts (A01–A09 · ${ranked.length})`}
+      </button>
+      {accountsOpen ? (
       <div className="strategy-grid">
         {ranked.map(({ spec, row }, index) => {
           const summary = row?.summary
@@ -483,6 +497,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
           )
         })}
       </div>
+      ) : null}
 
       <div className="strategy-history">
         <div className="strategy-tabs" id="strategy-lab-spot" role="tablist" aria-label="Position history">
@@ -499,6 +514,16 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
         ) : tab === "paper" ? (
           <div role="tabpanel">
             <div className="history-head"><div><strong>Ongoing virtual paper journal</strong><span>Scan-sampled setups; pending rows activate only on the immediate next candle</span></div><span>{openPaper} open · {pendingPaper} pending · {expiredPaper} expired</span></div>
+            <button
+              type="button"
+              className="accounts-toggle"
+              aria-expanded={paperAccountsOpen}
+              onClick={() => setPaperAccountsOpen((open) => !open)}
+            >
+              <span aria-hidden="true">{paperAccountsOpen ? "▾" : "▸"}</span>{" "}
+              {paperAccountsOpen ? "Hide the nine paper accounts" : `Show the nine paper accounts (A01–A09 · ${paperSummaries.length})`}
+            </button>
+            {paperAccountsOpen ? (
             <div className="paper-account-grid" aria-label="Persistent paper account equity">
               {paperSummaries.map(({ spec, account, openPnl }) => {
                 const realized = account ? account.realized_equity - STARTING_EQUITY : null
@@ -511,6 +536,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
                 )
               })}
             </div>
+            ) : null}
             {positions.length ? <PaperPositionRows positions={positions} onReplay={setReplay} /> : <div className="strategy-empty">No ongoing paper positions yet. They will appear here after new scans; older overwritten signal rows are not presented as executed history.</div>}
           </div>
         ) : (
