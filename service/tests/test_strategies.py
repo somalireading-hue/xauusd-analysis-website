@@ -500,3 +500,74 @@ def test_conflicting_directions_are_not_full_agreement():
     assert all(row["agreement"] is False for row in rows)
     setups = evaluate_strategies({"signals": rows, "momentum": {"state": "BEARISH"}}, df)
     assert all(not row["valid"] for row in setups if row["strategy_id"] != "direction-baseline")
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-22 regression: one structure break + one sweep stayed inside the
+# 20-bar lookback for ~12 hours while the exhaustion leg flickered on/off.
+# Every flicker produced a "new" fingerprint, so nine accounts re-entered the
+# same already-consumed break (journal: 9 losses, -9.3R in one session).
+# A lit light older than SIGNAL_FRESH_BARS must never justify a new trade.
+# ---------------------------------------------------------------------------
+
+
+def _confluence_rows(flags, direction="bearish", scan_age=0, sweep_age=0):
+    rows = []
+    for row_type, age in (("SCAN", scan_age), ("SWEEP", sweep_age), ("SIGNAL", 0)):
+        if not flags[row_type.lower()]:
+            continue
+        rows.append(
+            {
+                "type": row_type,
+                "direction": direction,
+                "message": row_type.lower(),
+                "confluence": dict(flags),
+                "age_bars": age,
+            }
+        )
+    return rows
+
+
+def test_stale_confluence_light_cannot_open_a_new_trade():
+    from lib.strategy_rules import SIGNAL_FRESH_BARS
+
+    df = _frame()
+    fresh = {"scan": True, "sweep": True, "signal": True}
+    analysis = {"signals": _confluence_rows(fresh, scan_age=0, sweep_age=0), "momentum": {"state": "BEARISH"}}
+    fresh_setups = {row["strategy_id"]: row for row in evaluate_strategies(_current_analysis(analysis, df), df)}
+    assert fresh_setups[DEFAULT_STRATEGY_ID]["valid"] is True
+    assert fresh_setups[DEFAULT_STRATEGY_ID]["stale_flags"] == []
+
+    ages = sorted({0, SIGNAL_FRESH_BARS + 1, 20})
+    for age in ages[1:]:
+        aged = {
+            "signals": _confluence_rows(fresh, scan_age=age, sweep_age=0),
+            "momentum": {"state": "BEARISH"},
+        }
+        setups = {row["strategy_id"]: row for row in evaluate_strategies(_current_analysis(aged, df), df)}
+        for strategy_id, setup in setups.items():
+            assert setup["valid"] is False, f"{strategy_id} traded a {age}-bar-old light"
+            assert "older than" in setup["reason"]
+            assert "SCAN" in setup["reason"]
+        assert setups[DEFAULT_STRATEGY_ID]["fresh_bars"] == SIGNAL_FRESH_BARS
+
+
+def test_flickering_exhaustion_cannot_resell_the_same_break():
+    """The exact 12/22 sequence: 3/3 at 05:00, signal leg blinks, then 2/3."""
+    df = _frame()
+    full = {"scan": True, "sweep": True, "signal": True}
+    degraded = {"scan": True, "sweep": True, "signal": False}
+
+    trades = []
+    # The break is consumed while fresh; afterwards only its age grows.
+    for scan_age in (0, 3, 7, 11):
+        flags = full if scan_age % 2 else degraded
+        analysis = {
+            "signals": _confluence_rows(flags, scan_age=scan_age if flags["scan"] else 0),
+            "momentum": {"state": "BEARISH"},
+        }
+        setups = {row["strategy_id"]: row for row in evaluate_strategies(_current_analysis(analysis, df), df)}
+        trades.append(sum(1 for setup in setups.values() if setup["valid"]))
+
+    assert trades[0] >= 1, "a fresh 3/3 print must still trade"
+    assert trades[1:] == [0, 0, 0], f"stale lights re-armed trades: {trades}"

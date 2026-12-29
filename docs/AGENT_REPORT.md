@@ -197,6 +197,10 @@ fail-closed). Point the existing external scheduler at it every 10 minutes;
 
 ## Status & hard constraints (do not rediscover these the hard way)
 
+0. **3-way confluence engine bug, fixed 2026-12-29** (see
+   `docs/ENGINE_INVESTIGATION.md`): lights are 20-bar lookback state, so one break + one sweep were
+   re-traded 7 times on 22 Dec (10 of 14 journal losses). Lights now carry `age_bars` and a setup
+   requires every lit light to be ≤ `SIGNAL_FRESH_BARS` (default 2) old.
 1. **Research no-promotion verdict stands** (`docs/QUANT_AUDIT.md`): no causal
    SMC config is promoted for live use; operational SMC is not represented as
    validated trading advice. Research engine (`service/lib/backtest.py` +
