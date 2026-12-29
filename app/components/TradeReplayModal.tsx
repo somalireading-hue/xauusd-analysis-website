@@ -228,7 +228,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         color: accent,
       })
 
-      const chartTop = 210
+      const chartTop = 300
       const chartBottom = 980
       const chartLeft = 56
       const chartRight = 596
@@ -345,16 +345,84 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         ctx.globalAlpha = 1
       })
 
-      // Entry line + marker
+      // ---- entry / exit levels: full-width lines, axis tags, bar guides ----
+      const exitLevel = finalMark > 0 ? finalMark : null
+      const exitY = exitLevel != null ? yOf(exitLevel) : null
+      const exitVisible = win.exitIndex != null && revealed >= win.exitIndex
+      const resultColor = isProfit ? BULL : BEAR
+
+      const markBar = (index: number | null, color: string) => {
+        if (index == null) return
+        const x = xOf(index)
+        ctx.strokeStyle = color
+        ctx.globalAlpha = 0.22
+        ctx.setLineDash([3, 8])
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(x, chartTop)
+        ctx.lineTo(x, chartBottom)
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.globalAlpha = 1
+        ctx.fillStyle = color
+        ctx.beginPath()
+        ctx.moveTo(x, chartBottom + 6)
+        ctx.lineTo(x - 7, chartBottom + 18)
+        ctx.lineTo(x + 7, chartBottom + 18)
+        ctx.closePath()
+        ctx.fill()
+      }
+
+      markBar(win.entryIndex, accent)
+      if (exitVisible) markBar(win.exitIndex, resultColor)
+
       if (entryY != null && entryY >= chartTop && entryY <= chartBottom) {
         ctx.strokeStyle = accent
-        ctx.lineWidth = 1.5
-        ctx.setLineDash([6, 6])
+        ctx.globalAlpha = 0.92
+        ctx.lineWidth = 2
         ctx.beginPath()
         ctx.moveTo(chartLeft, entryY)
         ctx.lineTo(chartRight, entryY)
         ctx.stroke()
+        ctx.globalAlpha = 1
+      }
+      if (exitVisible && exitY != null && exitY >= chartTop && exitY <= chartBottom) {
+        ctx.strokeStyle = resultColor
+        ctx.globalAlpha = 0.92
+        ctx.setLineDash([9, 7])
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.moveTo(chartLeft, exitY)
+        ctx.lineTo(chartRight, exitY)
+        ctx.stroke()
         ctx.setLineDash([])
+        ctx.globalAlpha = 1
+      }
+
+      // Axis tags in the price gutter — the unambiguous "we entered here / left here"
+      const clampTagY = (y: number) => Math.min(chartBottom - 24, Math.max(chartTop + 24, y))
+      const axisTag = (y: number, cap: string, price: number, fill: string) => {
+        const tagW = 96
+        const tagH = 46
+        const x = chartRight + 2
+        roundRect(ctx, x, y - tagH / 2, tagW, tagH, 7)
+        ctx.fillStyle = fill
+        ctx.fill()
+        ctx.textAlign = "center"
+        ctx.textBaseline = "alphabetic"
+        ctx.fillStyle = "#050807"
+        ctx.font = `700 11px ${FONT}`
+        ctx.fillText(cap, x + tagW / 2, y - 7)
+        ctx.font = `700 18px ${FONT}`
+        ctx.fillText(price.toFixed(2), x + tagW / 2, y + 13)
+      }
+      if (entryY != null) axisTag(clampTagY(entryY), "ENTRY", trade.entryPrice ?? 0, accent)
+      if (exitVisible && exitY != null && exitLevel != null) {
+        let tagY = clampTagY(exitY)
+        if (entryY != null && Math.abs(tagY - clampTagY(entryY)) < 50) {
+          tagY = clampTagY(clampTagY(entryY) + (exitY >= entryY ? 50 : -50))
+        }
+        axisTag(tagY, trade.status === "open" ? "MARK" : "EXIT", exitLevel, resultColor)
       }
 
       // Phase 1: pulsing rings on the entry candle, BUY/SELL pill, stake label
@@ -443,10 +511,34 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
       ctx.fillText(`HOLD ${formatHoldDuration(holdMs)}`, chartLeft, chartBottom + 46)
       ctx.textAlign = "right"
       ctx.fillText(`${data.source} · ${bars.length} bars`, chartRight, chartBottom + 46)
-      if (!win.contiguous) {
+
+      const showResult = exitVisible || p >= PHASE_REVEAL_END
+      if (trade.entryPrice && showResult) {
         ctx.textAlign = "left"
+        ctx.font = `700 17px ${FONT}`
+        ctx.fillStyle = accent
+        const entryTxt = `ENTRY ${trade.entryPrice.toFixed(2)}`
+        ctx.fillText(entryTxt, chartLeft, chartBottom + 78)
+        const wEntry = ctx.measureText(entryTxt).width
+        ctx.fillStyle = MUTED
+        ctx.font = `600 17px ${FONT}`
+        ctx.fillText("→", chartLeft + wEntry + 12, chartBottom + 78)
+        ctx.fillStyle = resultColor
+        ctx.font = `700 17px ${FONT}`
+        const exitTxt = `${trade.status === "open" ? "MARK" : "EXIT"} ${(exitLevel ?? trade.entryPrice).toFixed(2)}`
+        ctx.fillText(exitTxt, chartLeft + wEntry + 40, chartBottom + 78)
+        const exitEnd = chartLeft + wEntry + 40 + ctx.measureText(exitTxt).width
+        if (!win.contiguous) {
+          ctx.textAlign = "left"
+          ctx.font = `600 15px ${FONT}`
+          ctx.fillStyle = "rgba(245, 197, 66, 0.85)"
+          ctx.fillText(`${win.gaps.length} gap${win.gaps.length > 1 ? "s" : ""} skipped`, exitEnd + 22, chartBottom + 78)
+        }
+      } else if (!win.contiguous) {
+        ctx.textAlign = "left"
+        ctx.font = `600 15px ${FONT}`
         ctx.fillStyle = "rgba(245, 197, 66, 0.85)"
-        ctx.fillText(`${win.gaps.length} gap${win.gaps.length > 1 ? "s" : ""} skipped`, chartLeft, chartBottom + 76)
+        ctx.fillText(`${win.gaps.length} gap${win.gaps.length > 1 ? "s" : ""} skipped`, chartLeft, chartBottom + 78)
       }
 
       // Phase 3: dim + final readout
@@ -495,6 +587,20 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
           W / 2,
           centerY + 302,
         )
+        if (trade.entryPrice) {
+          ctx.font = `700 20px ${FONT}`
+          ctx.fillStyle = accent
+          const entryLabel = `ENTRY ${trade.entryPrice.toFixed(2)}`
+          const exitLabel = `${trade.status === "open" ? "MARK" : "EXIT"} ${(exitLevel ?? trade.entryPrice).toFixed(2)}`
+          ctx.textAlign = "right"
+          ctx.fillText(entryLabel, W / 2 - 26, centerY + 352)
+          ctx.textAlign = "center"
+          ctx.fillStyle = MUTED
+          ctx.fillText("→", W / 2, centerY + 352)
+          ctx.textAlign = "left"
+          ctx.fillStyle = resultColor
+          ctx.fillText(exitLabel, W / 2 + 26, centerY + 352)
+        }
         ctx.globalAlpha = 1
       }
 
