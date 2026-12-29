@@ -1,0 +1,264 @@
+/**
+ * Trade replay model — pure, framework-free, unit-tested.
+ *
+ * Everything the cinematic canvas needs to know *before* it draws: which bars
+ * belong in the window, where the gaps are, what the money actually did, and
+ * how far through the three animation phases a given progress value is.
+ *
+ * Kept out of the React/canvas layer so the maths can be proven without a DOM.
+ */
+
+export type ReplayDirection = "bullish" | "bearish"
+
+export interface ReplayBar {
+  /** Bar open time, ms UTC. */
+  t: number
+  o: number
+  h: number
+  l: number
+  c: number
+}
+
+export interface ReplayWindow {
+  bars: ReplayBar[]
+  /** Bars shown before entry so the entry candle has context. */
+  leadBars: number
+  /** Index (into `bars`) of the entry candle, or null if entry is outside. */
+  entryIndex: number | null
+  /** Index of the exit candle (or last bar while open). */
+  exitIndex: number | null
+  /** Missing-timestamp runs inside the window, in bars. */
+  gaps: Array<{ afterMs: number; beforeMs: number; missingBars: number }>
+  /** True when every expected bar timestamp is present. */
+  contiguous: boolean
+}
+
+export interface TradeMath {
+  /** Price move in the trade's favour, in quote currency per unit. */
+  priceMove: number
+  pnl: number
+  pct: number
+  multiple: number
+  rMultiple: number | null
+  stakeUsd: number
+}
+
+export const MIN_LEAD_BARS = 12
+
+/**
+ * Slice `[entry - leadBars, exit (or last)]` out of a candle series and report
+ * gaps. Missing timestamps are skipped, never interpolated or fabricated.
+ */
+export function buildReplayWindow(
+  bars: ReplayBar[],
+  opts: { entryMs: number | null; exitMs: number | null; intervalMs: number; leadBars?: number },
+): ReplayWindow {
+  const leadBars = Math.max(MIN_LEAD_BARS, Math.floor(opts.leadBars ?? MIN_LEAD_BARS))
+  const clean = [...bars]
+    .filter((bar) => Number.isFinite(bar.t) && [bar.o, bar.h, bar.l, bar.c].every((v) => Number.isFinite(v) && v > 0))
+    .sort((a, b) => a.t - b.t)
+    .filter((bar, i, arr) => i === 0 || bar.t !== arr[i - 1].t)
+
+  if (!clean.length) {
+    return { bars: [], leadBars, entryIndex: null, exitIndex: null, gaps: [], contiguous: false }
+  }
+
+  const lastMs = clean[clean.length - 1].t
+  const entryMs = opts.entryMs ?? clean[0].t
+  const exitMs = Math.min(opts.exitMs ?? lastMs, lastMs)
+
+  let entryIndex = clean.findIndex((bar) => bar.t >= entryMs)
+  if (entryIndex === -1) entryIndex = clean.length - 1
+  let exitIndex = clean.findIndex((bar) => bar.t >= exitMs)
+  if (exitIndex === -1) exitIndex = clean.length - 1
+  if (exitIndex < entryIndex) exitIndex = entryIndex
+
+  const start = Math.max(0, entryIndex - leadBars)
+  const end = Math.min(clean.length - 1, Math.max(exitIndex, entryIndex))
+  const window = clean.slice(start, end + 1)
+
+  const gaps: ReplayWindow["gaps"] = []
+  for (let i = 1; i < window.length; i += 1) {
+    const expected = window[i - 1].t + opts.intervalMs
+    if (window[i].t > expected + 1) {
+      gaps.push({
+        afterMs: window[i - 1].t,
+        beforeMs: window[i].t,
+        missingBars: Math.max(1, Math.round((window[i].t - expected) / opts.intervalMs)),
+      })
+    }
+  }
+
+  return {
+    bars: window,
+    leadBars,
+    entryIndex: entryIndex - start,
+    exitIndex: exitIndex - start,
+    gaps,
+    contiguous: gaps.length === 0,
+  }
+}
+
+/**
+ * pnl = (direction === 'BULLISH' ? price - entry : entry - price) * units
+ * pct = (pnl / stakeUsd) * 100 · multiple = (stakeUsd + pnl) / stakeUsd
+ */
+export function computeTradeMath(input: {
+  direction: ReplayDirection
+  entryPrice: number
+  markPrice: number
+  quantity: number
+  stakeUsd: number
+  riskPerUnit?: number | null
+}): TradeMath | null {
+  const { direction, entryPrice, markPrice, quantity, stakeUsd } = input
+  if (
+    ![entryPrice, markPrice, quantity, stakeUsd].every((v) => Number.isFinite(v)) ||
+    quantity <= 0 ||
+    stakeUsd <= 0
+  ) {
+    return null
+  }
+  const priceMove = (direction === "bullish" ? 1 : -1) * (markPrice - entryPrice) * quantity
+  const pnl = priceMove
+  const pct = (pnl / stakeUsd) * 100
+  const multiple = (stakeUsd + pnl) / stakeUsd
+  const riskPerUnit = input.riskPerUnit ?? null
+  const rMultiple =
+    riskPerUnit && Number.isFinite(riskPerUnit) && riskPerUnit > 0
+      ? ((direction === "bullish" ? 1 : -1) * (markPrice - entryPrice)) / riskPerUnit
+      : null
+  return { priceMove, pnl, pct, multiple, rMultiple, stakeUsd }
+}
+
+/** "1d 12h", "3h 05m", "12m" — the hold duration on the badge. */
+export function formatHoldDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0m"
+  const minutes = Math.floor(ms / 60_000)
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  const mins = minutes % 60
+  if (days > 0) return `${days}d ${String(hours).padStart(2, "0")}h`
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`
+  return `${mins}m`
+}
+
+export function formatUsd(value: number, opts: { sign?: boolean; digits?: number } = {}): string {
+  if (!Number.isFinite(value)) return "—"
+  const digits = opts.digits ?? 2
+  const abs = Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  const negative = value < 0
+  const sign = negative ? "−" : opts.sign && value > 0 ? "+" : ""
+  return `${sign}$${abs}`
+}
+
+export function formatPct(value: number, opts: { sign?: boolean; digits?: number } = {}): string {
+  if (!Number.isFinite(value)) return "—"
+  const digits = opts.digits ?? 2
+  const sign = value < 0 ? "−" : opts.sign && value > 0 ? "+" : ""
+  return `${sign}${Math.abs(value).toFixed(digits)}%`
+}
+
+export type ReplayPhase = "intro" | "reveal" | "outro"
+
+export const PHASE_INTRO_END = 0.18
+export const PHASE_REVEAL_END = 0.85
+
+export function phaseAt(progress: number): ReplayPhase {
+  const p = clamp01(progress)
+  if (p < PHASE_INTRO_END) return "intro"
+  if (p < PHASE_REVEAL_END) return "reveal"
+  return "outro"
+}
+
+/** Local 0..1 progress inside the current phase. */
+export function phaseProgress(progress: number): number {
+  const p = clamp01(progress)
+  if (p < PHASE_INTRO_END) return p / PHASE_INTRO_END
+  if (p < PHASE_REVEAL_END) return (p - PHASE_INTRO_END) / (PHASE_REVEAL_END - PHASE_INTRO_END)
+  return (p - PHASE_REVEAL_END) / (1 - PHASE_REVEAL_END)
+}
+
+/** How many bars have been revealed, fractional, for interpolated growth. */
+export function revealedBars(progress: number, total: number): number {
+  const p = clamp01(progress)
+  if (p <= PHASE_INTRO_END) return 0
+  if (p >= PHASE_REVEAL_END) return total
+  const local = (p - PHASE_INTRO_END) / (PHASE_REVEAL_END - PHASE_INTRO_END)
+  // Ease so the first bars land quickly and the last ones breathe.
+  return Math.min(total, total * (1 - Math.pow(1 - local, 1.8)))
+}
+
+export function clamp01(value: number): number {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
+}
+
+export function easeOutCubic(t: number): number {
+  const x = clamp01(t)
+  return 1 - Math.pow(1 - x, 3)
+}
+
+export function easeInOutQuad(t: number): number {
+  const x = clamp01(t)
+  return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2
+}
+
+/** Y-axis auto-fit with padding, ignoring non-finite values. */
+export function priceRange(bars: ReplayBar[], extra: number[] = []): { min: number; max: number } {
+  const values = [
+    ...bars.flatMap((bar) => [bar.l, bar.h]),
+    ...extra.filter((v) => Number.isFinite(v)),
+  ].filter((v) => Number.isFinite(v))
+  if (!values.length) return { min: 0, max: 1 }
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const pad = Math.max((max - min) * 0.08, 0.0001)
+  return { min: min - pad, max: max + pad }
+}
+
+export const REPLAY_INTERVAL_MS: Record<string, number> = {
+  "5m": 300_000,
+  "15m": 900_000,
+  "1h": 3_600_000,
+  "4h": 14_400_000,
+}
+
+export function intervalMsOf(interval: string): number {
+  return REPLAY_INTERVAL_MS[interval] ?? REPLAY_INTERVAL_MS["1h"]
+}
+
+/** One trade handed to the replay modal. Built by StrategyLab from a journal row. */
+export interface ReplayTrade {
+  accountLabel: string
+  strategyName: string
+  /** Symbol to READ candles for (futures cache symbol, e.g. GC=F). */
+  dataSymbol: string
+  /** Symbol to SHOW, e.g. XAU/USD. */
+  displaySymbol: string
+  interval: string
+  direction: ReplayDirection
+  status: "open" | "closed"
+  signalTime: string | null
+  entryTime: string | null
+  entryPrice: number | null
+  stopPrice: number | null
+  targetPrice: number | null
+  exitTime: string | null
+  exitPrice: number | null
+  stakeUsd: number | null
+  quantity: number | null
+  pnl: number | null
+  pnlR: number | null
+  markPrice: number | null
+}
+
+export interface ReplayPayload {
+  ok: boolean
+  symbol?: string
+  source?: string
+  interval?: string
+  intervalMs?: number
+  bars?: ReplayBar[]
+  notes?: string[]
+  error?: string
+}

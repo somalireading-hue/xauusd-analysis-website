@@ -1,0 +1,164 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import {
+  PHASE_INTRO_END,
+  PHASE_REVEAL_END,
+  buildReplayWindow,
+  computeTradeMath,
+  formatHoldDuration,
+  formatPct,
+  formatUsd,
+  intervalMsOf,
+  phaseAt,
+  phaseProgress,
+  priceRange,
+  revealedBars,
+  type ReplayBar,
+} from "./replayModel"
+
+const HOUR = 3_600_000
+const T0 = Date.parse("2026-12-22T00:00:00Z")
+
+function series(count: number, startMs = T0, stepMs = HOUR, from = 3600): ReplayBar[] {
+  return Array.from({ length: count }, (_, i) => ({
+    t: startMs + i * stepMs,
+    o: from + i,
+    h: from + i + 1.5,
+    l: from + i - 1.5,
+    c: from + i + 0.5,
+  }))
+}
+
+test("window keeps 12 lead bars before entry and stops at exit", () => {
+  const bars = series(60)
+  const win = buildReplayWindow(bars, {
+    entryMs: T0 + 30 * HOUR,
+    exitMs: T0 + 36 * HOUR,
+    intervalMs: HOUR,
+  })
+  assert.equal(win.bars.length, 12 + 7)
+  assert.equal(win.bars[0].t, T0 + 18 * HOUR)
+  assert.equal(win.entryIndex, 12)
+  assert.equal(win.exitIndex, 18)
+  assert.equal(win.contiguous, true)
+  assert.deepEqual(win.gaps, [])
+})
+
+test("open trades end on the latest bar instead of a missing exit", () => {
+  const bars = series(40)
+  const win = buildReplayWindow(bars, { entryMs: T0 + 20 * HOUR, exitMs: null, intervalMs: HOUR })
+  assert.equal(win.bars[win.bars.length - 1].t, T0 + 39 * HOUR)
+  assert.equal(win.exitIndex, win.bars.length - 1)
+})
+
+test("missing bars are skipped and reported, never interpolated", () => {
+  const bars = [...series(20), ...series(10, T0 + 26 * HOUR, HOUR, 3700)]
+  const win = buildReplayWindow(bars, { entryMs: T0 + 5 * HOUR, exitMs: T0 + 30 * HOUR, intervalMs: HOUR })
+  assert.equal(win.contiguous, false)
+  assert.equal(win.gaps.length, 1)
+  assert.equal(win.gaps[0].missingBars, 6)
+  // No fabricated candles: the gap is visible as a timestamp jump.
+  assert.equal(win.bars.some((bar) => bar.t === T0 + 21 * HOUR), false)
+})
+
+test("duplicate and invalid bars are dropped", () => {
+  const bars = [...series(5), ...series(5), { t: T0 + 6 * HOUR, o: 0, h: 0, l: 0, c: 0 }]
+  const win = buildReplayWindow(bars, { entryMs: T0 + 2 * HOUR, exitMs: T0 + 4 * HOUR, intervalMs: HOUR })
+  assert.equal(win.bars.length, 5)
+})
+
+test("empty series is reported instead of throwing", () => {
+  const win = buildReplayWindow([], { entryMs: T0, exitMs: null, intervalMs: HOUR })
+  assert.equal(win.bars.length, 0)
+  assert.equal(win.entryIndex, null)
+})
+
+test("long math: pnl, pct and multiple", () => {
+  const math = computeTradeMath({
+    direction: "bullish",
+    entryPrice: 3600,
+    markPrice: 3640,
+    quantity: 2.5,
+    stakeUsd: 100,
+    riskPerUnit: 40,
+  })
+  assert.ok(math)
+  assert.equal(math.pnl, 100) // 40 * 2.5
+  assert.equal(math.pct, 100)
+  assert.equal(math.multiple, 2)
+  assert.equal(math.rMultiple, 1)
+})
+
+test("short math profits when price falls", () => {
+  const math = computeTradeMath({
+    direction: "bearish",
+    entryPrice: 3648.07,
+    markPrice: 3602,
+    quantity: 2.32,
+    stakeUsd: 100,
+  })
+  assert.ok(math)
+  assert.ok(Math.abs(math.pnl - 106.9) < 0.05)
+  assert.ok(math.multiple > 2)
+  assert.equal(math.rMultiple, null)
+})
+
+test("bad inputs return null rather than NaN on screen", () => {
+  assert.equal(computeTradeMath({ direction: "bullish", entryPrice: NaN, markPrice: 1, quantity: 1, stakeUsd: 1 }), null)
+  assert.equal(computeTradeMath({ direction: "bullish", entryPrice: 1, markPrice: 1, quantity: 0, stakeUsd: 1 }), null)
+  assert.equal(computeTradeMath({ direction: "bullish", entryPrice: 1, markPrice: 1, quantity: 1, stakeUsd: 0 }), null)
+})
+
+test("hold duration formatting", () => {
+  assert.equal(formatHoldDuration(36 * HOUR), "1d 12h")
+  assert.equal(formatHoldDuration(3 * HOUR + 5 * 60_000), "3h 05m")
+  assert.equal(formatHoldDuration(12 * 60_000), "12m")
+  assert.equal(formatHoldDuration(-5), "0m")
+})
+
+test("money and percent formatting use the desk's sign conventions", () => {
+  assert.equal(formatUsd(107.01, { sign: true }), "+$107.01")
+  assert.equal(formatUsd(-101.9), "−$101.90")
+  assert.equal(formatPct(2.4, { sign: true }), "+2.40%")
+  assert.equal(formatPct(-1.03), "−1.03%")
+  assert.equal(formatUsd(Number.NaN), "—")
+})
+
+test("phases split at 0.18 and 0.85", () => {
+  assert.equal(phaseAt(0), "intro")
+  assert.equal(phaseAt(PHASE_INTRO_END - 0.001), "intro")
+  assert.equal(phaseAt(PHASE_INTRO_END), "reveal")
+  assert.equal(phaseAt(PHASE_REVEAL_END - 0.001), "reveal")
+  assert.equal(phaseAt(PHASE_REVEAL_END), "outro")
+  assert.equal(phaseAt(1), "outro")
+  assert.equal(phaseProgress(PHASE_INTRO_END), 0)
+  assert.ok(Math.abs(phaseProgress(1) - 1) < 1e-9)
+})
+
+test("revealed bar count is monotonic and lands on totals", () => {
+  assert.equal(revealedBars(0, 20), 0)
+  assert.equal(revealedBars(PHASE_INTRO_END, 20), 0)
+  assert.equal(revealedBars(1, 20), 20)
+  let previous = -1
+  for (let p = 0; p <= 1; p += 0.05) {
+    const count = revealedBars(p, 20)
+    assert.ok(count >= previous, "reveal must never go backwards")
+    previous = count
+  }
+})
+
+test("price range pads the axis and survives a flat market", () => {
+  const bars = series(5)
+  const range = priceRange(bars, [3600, 3700])
+  assert.ok(range.min < 3599)
+  assert.ok(range.max > 3701)
+  const flat = priceRange([{ t: 1, o: 10, h: 10, l: 10, c: 10 }])
+  assert.ok(flat.max > flat.min)
+})
+
+test("interval map covers the desk's timeframes", () => {
+  assert.equal(intervalMsOf("1h"), HOUR)
+  assert.equal(intervalMsOf("4h"), 4 * HOUR)
+  assert.equal(intervalMsOf("nonsense"), HOUR)
+})
