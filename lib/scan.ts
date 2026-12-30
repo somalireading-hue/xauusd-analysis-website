@@ -5,6 +5,7 @@ import type { CandleRow, StrategySetup } from "./types"
 import { hasCompatibleCandleIdentity, validateCachedCandles } from "./candle-quality"
 import { readSpotCandles } from "./candle-store"
 import { CTRADER_SPOT_PROVIDER, CTRADER_SPOT_SOURCE, readCtraderSpotCandles } from "./ctraderSpot"
+import { ensureSpotCandlesFresh, type SpotFreshnessVerdict } from "./spotFreshness"
 import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation"
@@ -603,6 +604,7 @@ export async function runSpotInterval(
   interval: string,
   force = false,
   adminKey?: string,
+  freshness?: SpotFreshnessVerdict | null,
 ): Promise<RunResult> {
   const started = Date.now()
   const runId = randomUUID()
@@ -648,6 +650,17 @@ export async function runSpotInterval(
       }
     }
     claimed = true
+
+    // Freshness gate: catch up missing spot candles from the broker before
+    // analyzing. If the stored history is still stale while the live M1
+    // feed proves the market is open, fail the scan and create no signals —
+    // never report "ok" on gapped data.
+    const spotFreshness = freshness ?? (await ensureSpotCandlesFresh(supabase)).verdict
+    if (spotFreshness.state === "stale") {
+      return fail(
+        `spot candles stale after automatic catch-up: ${spotFreshness.reason}; scan failed, no signals created`,
+      )
+    }
 
     // PRIMARY spot source: cTrader database history (Edge-synced from the
     // cTrader API). Twelve Data is never fetched for spot candles here.
@@ -847,6 +860,8 @@ export interface RunOptions {
   adminKey?: string
   /** Select the storage identity explicitly. GC=F remains the backward-compatible default. */
   market?: "futures" | "spot"
+  /** Internal: freshness verdict computed once by runAllScans and shared by both spot intervals. */
+  spotFreshness?: SpotFreshnessVerdict | null
 }
 
 export async function runScan(supabase: any, options: RunOptions = {}): Promise<RunResult[]> {
@@ -859,7 +874,7 @@ export async function runScan(supabase: any, options: RunOptions = {}): Promise<
     }))
   }
   return Promise.all(INTERVALS.map((interval) => market === "spot"
-    ? runSpotInterval(supabase, interval, options.force ?? false, options.adminKey)
+    ? runSpotInterval(supabase, interval, options.force ?? false, options.adminKey, options.spotFreshness)
     : runFuturesInterval(supabase, interval, options.force ?? false, options.adminKey)))
 }
 
@@ -871,9 +886,18 @@ export async function runSpotScan(supabase: any, options: Omit<RunOptions, "mark
 /** Refresh both independent dashboard snapshots without changing runScan's
  *  backward-compatible futures default. */
 export async function runAllScans(supabase: any, options: Omit<RunOptions, "market"> = {}): Promise<RunResult[]> {
+  const futuresPromise = runScan(supabase, { ...options, market: "futures" })
+  // Catch up missing spot candles before the spot scans run (even when a
+  // scan claim later skips): the verdict then gates both spot intervals.
+  let spotFreshness: SpotFreshnessVerdict | null | undefined
+  try {
+    spotFreshness = (await ensureSpotCandlesFresh(supabase)).verdict
+  } catch {
+    spotFreshness = undefined // each spot interval retries inline and fails honestly
+  }
   const [futures, spot] = await Promise.all([
-    runScan(supabase, { ...options, market: "futures" }),
-    runScan(supabase, { ...options, market: "spot" }),
+    futuresPromise,
+    runScan(supabase, { ...options, market: "spot", spotFreshness }),
   ])
   return [
     ...futures.map((result) => ({

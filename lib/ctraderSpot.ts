@@ -180,6 +180,37 @@ async function runQuery(builder: any): Promise<{ data: any; error: any }> {
 }
 
 /**
+ * Read up to `limit` rows in PostgREST-safe pages. Supabase caps a single
+ * response at the project's max-rows setting (1,000 by default), so a plain
+ * `.limit(3000)` silently returns only the newest 1,000 rows — older
+ * complete hours that exist in the database then never reach the chart
+ * tail (or the rollup). Pages are inclusive `.range()` windows fetched
+ * until `limit` rows are collected or a short page ends the result.
+ */
+export async function fetchRowsInPages<T>(
+  fetchPage: (from: number, to: number) => Promise<{ data: any; error: any }>,
+  limit: number,
+  errorMessage: string,
+  nonArrayMessage: string,
+  pageSize = 1000,
+): Promise<{ rows: T[]; error: string | null }> {
+  const rows: T[] = []
+  let from = 0
+  while (rows.length < limit) {
+    const to = Math.min(from + pageSize, limit) - 1
+    const { data, error } = await fetchPage(from, to)
+    if (error) return { rows: [], error: error.message ?? errorMessage }
+    if (data == null) break
+    if (!Array.isArray(data)) return { rows: [], error: nonArrayMessage }
+    if (data.length === 0) break
+    rows.push(...(data as T[]))
+    if (data.length < to - from + 1) break
+    from = to + 1
+  }
+  return { rows, error: null }
+}
+
+/**
  * Newest stored environment for a period (demo today; live if backfilled).
  * Never mixes environments in one series.
  */
@@ -201,14 +232,20 @@ export async function readCtraderAnalysisBars(
 ): Promise<{ bars: SpotBar[]; environment: string | null; error: string | null }> {
   const environment = await pickCtraderEnvironment(supabase, period)
   if (!environment) return { bars: [], environment: null, error: null }
-  const { data, error } = await runQuery(
-    supabase.from("xauusd_analysis_candles").select("ts,o,h,l,c,activity,fetched_at")
-      .eq("source", CTRADER_SPOT_SOURCE).eq("environment", environment)
-      .eq("symbol", CTRADER_STORED_SYMBOL).eq("period", period)
-      .order("ts", { ascending: false }).limit(limit),
+  const paged = await fetchRowsInPages<AnalysisRow>(
+    (from, to) =>
+      runQuery(
+        supabase.from("xauusd_analysis_candles").select("ts,o,h,l,c,activity,fetched_at")
+          .eq("source", CTRADER_SPOT_SOURCE).eq("environment", environment)
+          .eq("symbol", CTRADER_STORED_SYMBOL).eq("period", period)
+          .order("ts", { ascending: false }).range(from, to),
+      ),
+    limit,
+    "cTrader history query failed",
+    "cTrader history returned a non-array result",
   )
-  if (error) return { bars: [], environment, error: error.message ?? "cTrader history query failed" }
-  if (!Array.isArray(data)) return { bars: [], environment, error: "cTrader history returned a non-array result" }
+  if (paged.error) return { bars: [], environment, error: paged.error }
+  const data = paged.rows
   const bars: SpotBar[] = []
   for (const row of data as AnalysisRow[]) {
     const time = Math.floor(Date.parse(String(row?.ts ?? "")) / 1000)
@@ -227,12 +264,18 @@ export async function readCtraderM1Bars(
   supabase: any,
   limit: number,
 ): Promise<{ bars: SpotBar[]; error: string | null }> {
-  const { data, error } = await runQuery(
-    supabase.from("xauusd_candles").select("ts,o,h,l,c,volume,fetched_at")
-      .order("ts", { ascending: false }).limit(limit),
+  const paged = await fetchRowsInPages(
+    (from, to) =>
+      runQuery(
+        supabase.from("xauusd_candles").select("ts,o,h,l,c,volume,fetched_at")
+          .order("ts", { ascending: false }).range(from, to),
+      ),
+    limit,
+    "cTrader M1 query failed",
+    "cTrader M1 returned a non-array result",
   )
-  if (error) return { bars: [], error: error.message ?? "cTrader M1 query failed" }
-  if (!Array.isArray(data)) return { bars: [], error: "cTrader M1 returned a non-array result" }
+  if (paged.error) return { bars: [], error: paged.error }
+  const data = paged.rows
   const bars: SpotBar[] = []
   for (const row of data as Array<{ ts: string; o: number; h: number; l: number; c: number; volume: number | null; fetched_at?: string }>) {
     const time = Math.floor(Date.parse(String(row?.ts ?? "")) / 1000)

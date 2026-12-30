@@ -151,13 +151,15 @@ test("quote service failure returns two honest unavailable cards without throwin
 })
 
 function fakeM1Db(rows: Array<{ ts: string; c: number }>) {
+  let page: Array<{ ts: string; c: number }> | null = null
   const builder: any = {
     select() { return builder },
     order() { return builder },
     limit() { return builder },
+    range(from: number, to: number) { page = rows.slice(from, to + 1); return builder },
     then(onFulfilled: any) {
       return Promise.resolve({
-        data: rows.map((row) => ({ ts: row.ts, o: row.c, h: row.c, l: row.c, c: row.c, volume: 1 })),
+        data: (page ?? rows).map((row) => ({ ts: row.ts, o: row.c, h: row.c, l: row.c, c: row.c, volume: 1 })),
         error: null,
       }).then(onFulfilled)
     },

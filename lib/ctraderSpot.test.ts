@@ -4,6 +4,7 @@ import test from "node:test"
 import {
   aggregateM1Buckets,
   buildUtcIntervalBars,
+  fetchRowsInPages,
   mergeSpotBars,
   readCtraderSpotCandles,
   type SpotBar,
@@ -70,10 +71,13 @@ function mockDb(analysisRows: any[], m1Rows: any[] = []) {
     tables,
     from(table: string) {
       tables.push(table)
+      const all = table === "xauusd_analysis_candles" ? analysisRows : table === "xauusd_candles" ? m1Rows : []
+      let page: any[] | null = null
       const chain: any = {
         select: () => chain, eq: () => chain, order: () => chain, limit: () => chain,
+        range: (from: number, to: number) => { page = all.slice(from, to + 1); return chain },
         then: (resolve: any, reject: any) => Promise.resolve({
-          data: table === "xauusd_analysis_candles" ? analysisRows : table === "xauusd_candles" ? m1Rows : [],
+          data: page ?? all,
           error: null,
         }).then(resolve, reject),
       }
@@ -124,4 +128,34 @@ test("empty cTrader history reads as empty, never fabricated rows", async () => 
   assert.equal(read.error, null)
   assert.deepEqual(read.candles, [])
   assert.equal(read.environment, null)
+})
+
+test("fetchRowsInPages reads past the 1000-row single-response cap", async () => {
+  const table = Array.from({ length: 2500 }, (_, i) => i)
+  const calls: Array<[number, number]> = []
+  const fetchPage = async (from: number, to: number) => {
+    calls.push([from, to])
+    return { data: table.slice(from, to + 1), error: null }
+  }
+  const { rows, error } = await fetchRowsInPages(fetchPage, 3000, "boom", "non-array")
+  assert.equal(error, null)
+  assert.equal(rows.length, 2500)
+  assert.equal(rows[0], 0)
+  assert.equal(rows[2499], 2499)
+  assert.deepEqual(calls, [[0, 999], [1000, 1999], [2000, 2999]])
+})
+
+test("fetchRowsInPages stops at the requested limit and propagates errors", async () => {
+  const table = Array.from({ length: 5000 }, (_, i) => i)
+  const fetchPage = async (from: number, to: number) => ({ data: table.slice(from, to + 1), error: null })
+  const limited = await fetchRowsInPages(fetchPage, 1500, "boom", "non-array")
+  assert.equal(limited.rows.length, 1500)
+  const failing = await fetchRowsInPages(
+    async () => ({ data: null, error: { message: "db down" } }),
+    10,
+    "boom",
+    "non-array",
+  )
+  assert.equal(failing.error, "db down")
+  assert.deepEqual(failing.rows, [])
 })

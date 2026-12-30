@@ -9,6 +9,7 @@ function mockDashboardClient(rows: Record<string, any[]> = {}) {
   return {
     filters,
     from(table: string) {
+      let page: any[] | null = null
       const chain: any = {
         select: () => chain,
         eq: (column: string, value: unknown) => {
@@ -17,9 +18,10 @@ function mockDashboardClient(rows: Record<string, any[]> = {}) {
         },
         order: () => chain,
         limit: () => chain,
+        range: (from: number, to: number) => { page = (rows[table] ?? []).slice(from, to + 1); return chain },
         maybeSingle: () => Promise.resolve({ data: rows[table]?.[0] ?? null, error: null }),
         then: (resolve: any, reject: any) =>
-          Promise.resolve({ data: rows[table] ?? [], error: null }).then(resolve, reject),
+          Promise.resolve({ data: page ?? (rows[table] ?? []), error: null }).then(resolve, reject),
       }
       return chain
     },

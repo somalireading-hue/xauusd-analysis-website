@@ -18,10 +18,15 @@ function mockDb(count: number) {
     tables,
     from(table: string) {
       tables.push(table)
+      let page: any[] | null = null
       const chain: any = {
         select: () => chain, eq: () => chain, order: () => chain, limit: () => chain,
+        range: (from: number, to: number) => {
+          page = (table === "xauusd_analysis_candles" ? rows : []).slice(from, to + 1)
+          return chain
+        },
         then: (resolve: any, reject: any) => Promise.resolve({
-          data: table === "xauusd_analysis_candles" ? rows : [],
+          data: page ?? (table === "xauusd_analysis_candles" ? rows : []),
           error: null,
         }).then(resolve, reject),
       }

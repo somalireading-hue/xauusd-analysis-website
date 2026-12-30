@@ -24,6 +24,7 @@ function mockSupabase(analysisRows: any[] = [], m1Rows: any[] = [], claimStatus 
   const rpcCalls: Array<{ name: string; args: any }> = []
 
   function builder(table: string, result: any = { data: null, error: null }) {
+    let page: any[] | null = null
     const chain: any = {
       select: () => chain,
       in: () => chain,
@@ -33,6 +34,10 @@ function mockSupabase(analysisRows: any[] = [], m1Rows: any[] = [], claimStatus 
       },
       order: () => chain,
       limit: () => chain,
+      range: (from: number, to: number) => {
+        page = Array.isArray(result?.data) ? result.data.slice(from, to + 1) : result?.data
+        return chain
+      },
       maybeSingle: () => Promise.resolve(result),
       delete: () => {
         writes.push({ table, operation: "delete" })
@@ -47,7 +52,7 @@ function mockSupabase(analysisRows: any[] = [], m1Rows: any[] = [], claimStatus 
         return Promise.resolve({ data: null, error: null })
       },
       then: (onFulfilled: any, onRejected: any) =>
-        Promise.resolve(result).then(onFulfilled, onRejected),
+        Promise.resolve(page != null && result && typeof result === "object" ? { ...result, data: page } : result).then(onFulfilled, onRejected),
     }
     return chain
   }
