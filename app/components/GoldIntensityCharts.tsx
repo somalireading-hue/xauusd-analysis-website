@@ -368,7 +368,7 @@ export default function GoldIntensityCharts({
         </div>
         <div className="gi-chart-canvas" ref={sizeRef} />
         {!hasSizeData ? (
-          <div className="gi-chart-note">No average-size data — Yahoo GC=F bars carry volume, not trade count (see readout 03). Current UTC day is held back until verified.</div>
+          <div className="gi-chart-note">No average-size data — Yahoo GC=F bars carry volume, not trade count (see readout 03). Only fully closed 5-minute bars are published.</div>
         ) : null}
       </div>
     </div>

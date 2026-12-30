@@ -22,11 +22,16 @@ Regimes derived causally: `ACCUMULATION | MANIPULATION | DISTRIBUTION | NEUTRAL`
 | Layer | File | Role |
 |---|---|---|
 | Math | `lib/gold-intensity/math.ts` (902) | `computeGoldVenueBars`, bucketing (`floorTo5mBucket`), session/overlap helpers (`formatEatTime`, `isLondonNyOverlap`), GLD oz/share |
-| Providers | `lib/gold-intensity/providers.ts` (501) | HTTP-pull adapters, 4s timeouts, graceful per-venue degradation; spot via Python service (`getPythonServiceUrl`), never futures-as-spot |
+| Providers | `lib/gold-intensity/providers.ts` | HTTP-pull adapters, 4s timeouts, graceful per-venue degradation; spot uses the shared cTrader M5 + complete-M1-tail reader before other fallbacks, never futures-as-spot |
 | Store | `lib/gold-intensity/store.ts` (415) | Read: `fetchLatestGoldVenueBars` (Supabase **only**, zero upstream calls). Write: `ingestGoldVenueBars` (fetch closed 5m → seed baselines → compute → upsert `gold_venue_bars_5m` → prune) |
 | Types | `lib/gold-intensity/types.ts` (161) | `SizeMode: EXACT_PRINT\|BAR_PROXY`, `GoldRegime`, row/response types |
 | Routes | `POST /api/gold-intensity/ingest` (cron secret, cron-job.org q5min) · `POST /api/gold-intensity/sync` (admin key, manual) · `GET /api/gold-intensity/latest?limit=` (anon read) | Thin wrappers over store |
 | UI | `app/components/GoldIntensityPanel.tsx` (418) + `GoldIntensityCharts.tsx` (345) + `app/gold-intensity/page.tsx` | Timezone-aware (UTC/EAT) charts; also mounted shortened on `/` (`fetchLatestGoldVenueBars(…,120)`) |
+
+**Synchronization rule:** spot ingestion reuses `readCtraderM5Bars`, so recent
+complete M1 minutes can refresh the stored M5 tail. Read and write paths publish
+only fully elapsed 5m buckets; the forming bucket stays hidden, while closed
+same-day buckets are eligible immediately.
 
 **PR #13 regression to preserve:** absent COMEX trade count ⇒ futures trade
 count **and** avg trade size stay `null` (spot ticks stay separate). Any

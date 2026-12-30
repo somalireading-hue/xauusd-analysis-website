@@ -123,19 +123,22 @@ export function startOfUtcDayMs(ts: Date | string | number): number {
 }
 
 /**
- * Verified-bars cutoff: only 5m buckets strictly before the current UTC day
- * count as verified/publishable. The current UTC day's bars are held back
- * until the next UTC midnight, when they become prior-day closed bars that
- * can be verified (OHLC/grid/volume checks) before entering the panel.
+ * Verified-bars cutoff: the start of the current 5m bucket. Earlier buckets
+ * have elapsed and can be published; the bucket containing `nowMs` is still
+ * forming and remains held back. This keeps same-day closed prices current
+ * without weakening the closed-candle requirement.
  */
 export function verifiedCutoffMs(nowMs: number = Date.now()): number {
-  return startOfUtcDayMs(nowMs)
+  const ms = toDate(nowMs).getTime()
+  return Number.isFinite(ms) ? Math.floor(ms / INTERVAL_MS) * INTERVAL_MS : NaN
 }
 
-/** True when a bucket timestamp is strictly before the verified cutoff. */
+/** True only for an aligned 5m bucket whose full interval has elapsed. */
 export function isVerifiedBucket(bucketTs: Date | string | number, nowMs: number = Date.now()): boolean {
   const ms = toDate(bucketTs).getTime()
-  return Number.isFinite(ms) && ms < verifiedCutoffMs(nowMs)
+  const now = toDate(nowMs).getTime()
+  return Number.isFinite(ms) && Number.isFinite(now) &&
+    ms % INTERVAL_MS === 0 && ms + INTERVAL_MS <= now
 }
 
 /** Extract UTC date key ("YYYY-MM-DD") for grouping distinct trading days. */
@@ -721,8 +724,8 @@ export interface ComputeBarsOptions {
   dtMinutes?: number
   epsilon?: number
   /**
-   * When set, raw bars on/after the current UTC day (relative to this time)
-   * are dropped unverified — see `verifiedCutoffMs`. Omit to compute every
+   * When set, raw bars whose 5m interval has not fully elapsed are dropped
+   * unverified — see `verifiedCutoffMs`. Omit to compute every
    * bar supplied (pure-math callers/tests).
    */
   nowMs?: number
@@ -744,7 +747,7 @@ export function computeGoldVenueBars(
   const epsilon = options.epsilon ?? DEFAULT_EPSILON
 
   // Deduplicate & sort raw bars ascending by floored 5m UTC bucket.
-  // When `nowMs` is set, drop the current UTC day's bars (unverified holdback).
+  // When `nowMs` is set, drop only buckets that are still forming.
   const cutoffMs = options.nowMs !== undefined ? verifiedCutoffMs(options.nowMs) : null
   const rawMap = new Map<string, RawVenueBar>()
   for (const bar of rawBars) {
