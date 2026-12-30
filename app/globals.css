@@ -4949,3 +4949,105 @@ h3 .label-tip-plain.m2-h3-tip,
 .m2-combo-config-grid strong { color: #e2e8f0; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
 .m2-combo-pager { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-top: 10px; }
 .m2-combo-pager span { color: #94a3b8; font-size: 12px; text-align: center; }
+
+/* ---- Strategy Lab v2: one timeframe, compact, phone cards ---- */
+.strategy-lab { scroll-margin-top: 104px; }
+.lab-tf-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 12px;
+}
+.lab-tf-switch { display: inline-flex; border: 1px solid #2b3c55; border-radius: 10px; overflow: hidden; }
+.lab-tf-switch button {
+  min-height: 44px;
+  padding: 10px 26px;
+  border: 0;
+  background: rgba(9, 13, 22, 0.8);
+  color: #b6c4d8;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+.lab-tf-switch button.active { background: rgba(34, 211, 238, 0.2); color: #7df3ff; }
+.lab-accts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding: 0 12px 4px;
+}
+.lab-acct {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #243043;
+  border-radius: 8px;
+  background: rgba(15, 21, 34, 0.72);
+}
+.lab-acct > span { display: block; overflow: hidden; color: #b6c4d8; font-size: 10px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.lab-acct > strong { display: block; margin-top: 4px; font-size: 13px; }
+.lab-acct > small { display: block; margin-top: 3px; color: #9db1c9; font-size: 9.5px; line-height: 1.45; }
+.lab-showall { margin: 4px 12px 12px; padding: 9px 14px; font-size: 10.5px; }
+
+/* Larger, brighter text inside the Lab (spot is the main focus). */
+.strategy-lab .strategy-table td { color: #dbe6f4; font-size: 11.5px; line-height: 1.5; }
+.strategy-lab .strategy-table td small { color: #a9bcd4; font-size: 10px; line-height: 1.5; }
+.strategy-lab .strategy-table th { color: #9db1c9; font-size: 10px; }
+.strategy-lab .history-head span { color: #a9bcd4; font-size: 10.5px; }
+.strategy-lab .history-head strong { font-size: 12.5px; }
+.strategy-lab .lab-subhead { font-size: 11.5px; color: #eef4fc; }
+.strategy-lab .lab-note { color: #9db1c9; font-size: 10.5px; }
+.strategy-lab .strategy-empty { color: #b6c4d8; font-size: 11.5px; }
+.strategy-lab .backtest-meta { color: #9db1c9; font-size: 10px; }
+.strategy-lab .lab-stat small { color: #a9bcd4; font-size: 9.5px; }
+.strategy-lab .lab-stat-label { color: #8ea2bd; font-size: 8.5px; }
+.strategy-lab .lab-stat-value { font-size: 16px; }
+.strategy-lab .lab-metric > span { color: #8ea2bd; font-size: 9px; }
+.strategy-lab .lab-metric strong { font-size: 15px; }
+.strategy-lab .strategy-disclaimer { color: #8ea2bd; font-size: 10px; }
+.strategy-lab .lab-rules-body p { color: #b6c4d8; font-size: 12px; }
+.strategy-lab .lab-rule-list span { color: #a9bcd4; font-size: 10.5px; }
+.strategy-lab .lab-rule-list small { color: #8ea2bd; font-size: 9.5px; }
+
+@media (max-width: 900px) {
+  .lab-accts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .strategy-lab { scroll-margin-top: 168px; padding: 12px; }
+  .lab-statusbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lab-accts { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 10px 4px; }
+  .lab-acct > strong { font-size: 14px; }
+  .lab-tf-switch { width: 100%; }
+  .lab-tf-switch button { flex: 1; }
+  .lab-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 10px; }
+  .lab-controls { margin: 10px; }
+  .lab-section .strategy-table-scroll { overflow: visible; }
+  /* Tables become stacked cards on phones: nothing is cut off. */
+  .strategy-lab .strategy-table { min-width: 0; }
+  .strategy-lab .strategy-table thead { display: none; }
+  .strategy-lab .strategy-table tr { display: block; margin: 10px; border: 1px solid #243043; border-radius: 10px; background: rgba(15, 21, 34, 0.72); overflow: hidden; }
+  .strategy-lab .strategy-table td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 7px 12px;
+    border-bottom: 1px solid #16202f;
+    text-align: right;
+  }
+  .strategy-lab .strategy-table td:last-child { border-bottom: 0; }
+  .strategy-lab .strategy-table td::before {
+    content: attr(data-label);
+    flex: none;
+    color: #8ea2bd;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    text-align: left;
+  }
+  .strategy-lab .strategy-table td > span { text-align: right; }
+  .strategy-lab .strategy-table td small { display: block; text-align: right; }
+}

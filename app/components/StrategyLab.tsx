@@ -26,15 +26,14 @@ import { unrealizedPaperPnl } from "@/lib/paper"
 import { AdminKeyCancelledError, fetchWithStrategyAdmin } from "@/lib/admin-client"
 
 /**
- * Strategy Lab — XAU/USD spot only.
+ * Strategy Lab — XAU/USD spot only, one timeframe at a time.
  *
- * Layout, top to bottom: (1) status bar with price, last candle, last/next
- * scan and stale/failed warnings; (2) forward test — spot paper accounts,
- * open and closed trades, and why the latest setups were rejected;
- * (3) spot backtest — interval switch, date range, one Run button, saved
- * immutable results with equity curve, trade list and replay;
- * (4) rules in a collapsed section. No GC=F UI, backtests or journal rows
- * appear here; GC=F data remains in the database for reference only.
+ * Layout: (1) compact status bar; (2) a single 1H/4H switch that drives the
+ * whole page; (3) forward test — compact accounts, open trades, recent
+ * closed trades (show all), latest rejection reasons; (4) spot backtest —
+ * date range, one Run button, saved results with equity curve and recent
+ * trades (show all); (5) rules collapsed. No GC=F UI anywhere in the Lab;
+ * GC=F data remains in the database for reference only.
  */
 
 interface Props {
@@ -45,6 +44,9 @@ interface Props {
 }
 
 type LabInterval = "1h" | "4h"
+
+const RECENT_CLOSED = 5
+const RECENT_BT_TRADES = 10
 
 const money = (value: number | null | undefined, digits = 2) =>
   value == null || !Number.isFinite(value)
@@ -114,10 +116,10 @@ function BestExitCells({ trade }: { trade: BacktestTrade | PaperPositionRow }) {
   const numericR = trade.best_r != null && trade.best_exit_never_in_profit !== true
   return (
     <>
-      <td><span>{time}</span>{trade.best_exit_never_in_profit === true ? <small>hindsight</small> : null}</td>
-      <td>{price}</td>
-      <td className={numericPnl ? (trade.best_pnl! >= 0 ? "positive" : "negative") : undefined}>{pnl}</td>
-      <td className={numericR ? (trade.best_r! >= 0 ? "positive" : "negative") : undefined}>{r}</td>
+      <td data-label="Best exit time"><span>{time}</span>{trade.best_exit_never_in_profit === true ? <small>hindsight</small> : null}</td>
+      <td data-label="Best exit price">{price}</td>
+      <td data-label="Best P&L" className={numericPnl ? (trade.best_pnl! >= 0 ? "positive" : "negative") : undefined}>{pnl}</td>
+      <td data-label="Best R" className={numericR ? (trade.best_r! >= 0 ? "positive" : "negative") : undefined}>{r}</td>
     </>
   )
 }
@@ -132,7 +134,7 @@ function ReplayCell({
   onClick: () => void
 }) {
   return (
-    <td>
+    <td data-label="Replay">
       <button
         type="button"
         className="replay-btn"
@@ -226,15 +228,15 @@ function BacktestTradeRows({
             <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Replay</th></tr>
           </thead>
           <tbody>
-            {ordered.slice(0, 150).map((trade) => (
+            {ordered.map((trade) => (
               <tr key={trade.setup_key}>
-                <td><span>{dateTime(trade.signal_time)}</span><small>→ {dateTime(trade.entry_time)}</small></td>
-                <td><span className={`direction-pill ${trade.direction}`}>{trade.direction.toUpperCase()}</span></td>
-                <td><span>{number(trade.entry_price)}</span><small>S {number(trade.stop_price)} · T {number(trade.target_price)}</small></td>
-                <td><span>{trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`}</span><small>{trade.exit_reason ?? `${number(trade.quantity, 6)} XAU`}</small></td>
-                <td><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
-                <td className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
-                <td className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
+                <td data-label="Signal → entry"><span>{dateTime(trade.signal_time)}</span><small>→ {dateTime(trade.entry_time)}</small></td>
+                <td data-label="Side"><span className={`direction-pill ${trade.direction}`}>{trade.direction.toUpperCase()}</span></td>
+                <td data-label="Entry / levels"><span>{number(trade.entry_price)}</span><small>S {number(trade.stop_price)} · T {number(trade.target_price)}</small></td>
+                <td data-label="Exit"><span>{trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`}</span><small>{trade.exit_reason ?? `${number(trade.quantity, 6)} XAU`}</small></td>
+                <td data-label="Result"><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
+                <td data-label="R" className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
+                <td data-label="P&L" className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
                 <BestExitCells trade={trade} />
                 <ReplayCell
                   disabled={!trade.entry_time || !replayEnabled}
@@ -282,7 +284,6 @@ function BacktestTradeRows({
             ))}
           </tbody>
         </table>
-        {ordered.length > 150 ? <p className="strategy-table-note">Showing the latest 150 of {ordered.length} trades.</p> : null}
       </div>
     </>
   )
@@ -304,17 +305,17 @@ function PaperPositionRows({
             <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Replay</th></tr>
           </thead>
           <tbody>
-            {positions.slice(0, 150).map((position) => {
+            {positions.map((position) => {
               const { pnl, r, accountLabel } = paperMetrics(position)
               return (
                 <tr key={position.id ?? position.setup_key}>
-                  <td><span>{accountLabel}</span><small>{position.strategy_name}</small></td>
-                  <td><span>{dateTime(position.signal_time)}</span><small className={position.direction}>{position.direction.toUpperCase()}</small></td>
-                  <td><span className={`status-pill ${position.status}`}>{position.status.toUpperCase()}</span></td>
-                  <td><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}</small></td>
-                  <td><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
-                  <td className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
-                  <td className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
+                  <td data-label="Account"><span>{accountLabel}</span><small>{position.strategy_name}</small></td>
+                  <td data-label="Signal"><span>{dateTime(position.signal_time)}</span><small className={position.direction}>{position.direction.toUpperCase()}</small></td>
+                  <td data-label="Status"><span className={`status-pill ${position.status}`}>{position.status.toUpperCase()}</span></td>
+                  <td data-label="Entry / levels"><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}</small></td>
+                  <td data-label="Exit / mark"><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
+                  <td data-label="R" className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
+                  <td data-label="P&L" className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
                   <BestExitCells trade={position} />
                   <ReplayCell
                     disabled={position.status === "pending" || position.status === "expired" || position.entry_price == null}
@@ -411,14 +412,15 @@ function EquityCurve({ trades }: { trades: BacktestTrade[] }) {
 
 export default function StrategyLab({ lab, configured, preview = false }: Props) {
   const router = useRouter()
-  const [btInterval, setBtInterval] = useState<LabInterval>("1h")
+  const [tf, setTf] = useState<LabInterval>("1h")
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [spotResult, setSpotResult] = useState<SpotBacktestSuccess | null>(null)
   const [selectedId, setSelectedId] = useState(STRATEGIES[0].id)
-  const [setupsInterval, setSetupsInterval] = useState<LabInterval>("1h")
+  const [showAllClosed, setShowAllClosed] = useState(false)
+  const [showAllBt, setShowAllBt] = useState(false)
   const [replay, setReplay] = useState<ReplayTrade | null>(null)
 
   // Deep link: /#strategy-lab-spot scrolls to the Lab.
@@ -428,27 +430,37 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
     }
   }, [])
 
+  function switchTimeframe(iv: LabInterval) {
+    setTf(iv)
+    setSpotResult(null)
+    setShowAllClosed(false)
+    setShowAllBt(false)
+  }
+
+  const scan = lab.scans.find((s) => s.interval === tf)
   const openPositions = useMemo(
-    () => lab.positions.filter((p) => p.status === "open" || p.status === "pending"),
-    [lab.positions],
+    () => lab.positions.filter((p) => p.interval === tf && (p.status === "open" || p.status === "pending")),
+    [lab.positions, tf],
   )
   const closedPositions = useMemo(
-    () => lab.positions.filter((p) => p.status === "closed"),
-    [lab.positions],
+    () =>
+      lab.positions
+        .filter((p) => p.interval === tf && p.status === "closed")
+        .sort((a, b) => String(b.signal_time).localeCompare(String(a.signal_time))),
+    [lab.positions, tf],
   )
-  const expiredCount = lab.positions.filter((p) => p.status === "expired").length
-
-  const setupsScan = lab.scans.find((scan) => scan.interval === setupsInterval)
+  const closedShown = showAllClosed ? closedPositions : closedPositions.slice(0, RECENT_CLOSED)
+  const expiredCount = lab.positions.filter((p) => p.interval === tf && p.status === "expired").length
 
   // Displayed backtest rows: a just-finished run wins; otherwise the latest
-  // saved run for the selected interval (already on another device too).
+  // saved run for the selected timeframe (already on another device too).
   const displayRows = useMemo<StrategyBacktestRow[]>(() => {
-    if (spotResult && spotResult.interval === btInterval) {
+    if (spotResult && spotResult.interval === tf) {
       return spotResult.backtests.map((row) =>
         ({
           ...(row as unknown as StrategyBacktestRow),
           symbol: "XAU/USD",
-          interval: btInterval,
+          interval: tf,
           source: "spot",
           provider: "ctrader",
           candle_count: spotResult.candleCount,
@@ -458,8 +470,8 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         }) as StrategyBacktestRow,
       )
     }
-    return lab.backtestRuns[btInterval]
-  }, [spotResult, btInterval, lab.backtestRuns])
+    return lab.backtestRuns[tf]
+  }, [spotResult, tf, lab.backtestRuns])
 
   const selectedRow = displayRows.find((row) => row.strategy_id === selectedId) ?? displayRows[0]
   const selectedClosed = selectedRow?.summary.closed_trades ?? 0
@@ -467,13 +479,21 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
   const replayEnabledForSelected = Boolean(
     spotResult || selectedRow?.assumptions?.provider === "ctrader",
   )
-  const range = lab.candleRanges[btInterval]
+  const range = lab.candleRanges[tf]
+  const selectedTradesSorted = useMemo(
+    () =>
+      selectedRow
+        ? [...selectedRow.trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time)))
+        : [],
+    [selectedRow],
+  )
+  const btTradesShown = showAllBt ? selectedTradesSorted : selectedTradesSorted.slice(0, RECENT_BT_TRADES)
 
   async function runSpotBacktest() {
     if (busy) return
     setBusy(true)
     setFeedback(null)
-    const payload: Record<string, string> = { interval: btInterval }
+    const payload: Record<string, string> = { interval: tf }
     if (fromDate) payload.from = `${fromDate}T00:00:00.000Z`
     if (toDate) {
       const end = new Date(`${toDate}T00:00:00.000Z`)
@@ -574,18 +594,18 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
             {lab.lastM1At ? ` · 1m tail ${timeOfDay(lab.lastM1At)} UTC` : ""}
           </small>
         </div>
-        {(["1h", "4h"] as const).map((iv) => {
-          const scan = lab.scans.find((s) => s.interval === iv)
-          return (
-            <div className="lab-stat" key={iv}>
-              <span className="lab-stat-label">{iv.toUpperCase()} scan</span>
-              <strong className="lab-stat-value">
-                {scan ? (scan.status === "ok" ? timeOfDay(scan.finishedAt) : `${scan.status}${scan.error ? `: ${scan.error}` : ""}`) : "no scan yet"}
-              </strong>
-              <small>{scan ? `next ~${timeOfDay(nextScanAt(scan))} UTC (expected)` : "—"}</small>
-            </div>
-          )
-        })}
+        <div className="lab-stat">
+          <span className="lab-stat-label">{tf.toUpperCase()} last scan</span>
+          <strong className="lab-stat-value">
+            {scan ? (scan.status === "ok" ? timeOfDay(scan.finishedAt) : `${scan.status}${scan.error ? `: ${scan.error}` : ""}`) : "no scan yet"}
+          </strong>
+          <small>{scan ? `next ~${timeOfDay(nextScanAt(scan))} UTC (expected)` : "—"}</small>
+        </div>
+        <div className="lab-stat">
+          <span className="lab-stat-label">Available candles</span>
+          <strong className="lab-stat-value">{range.count} · {tf.toUpperCase()}</strong>
+          <small>{dateTime(range.first)} → {dateTime(range.last)} UTC</small>
+        </div>
       </div>
       {lab.warnings.length ? (
         <div className="lab-warnings" role="alert">
@@ -593,122 +613,115 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         </div>
       ) : null}
 
-      {/* 2 — Forward test */}
+      {/* 2 — One timeframe for the whole page */}
+      <div className="lab-tf-row">
+        <div className="lab-tf-switch" role="tablist" aria-label="Timeframe">
+          {(["1h", "4h"] as const).map((iv) => (
+            <button
+              key={iv}
+              type="button"
+              role="tab"
+              aria-selected={tf === iv}
+              className={tf === iv ? "active" : ""}
+              onClick={() => switchTimeframe(iv)}
+            >
+              {iv.toUpperCase()}
+            </button>
+          ))}
+        </div>
+        <span className="lab-note">
+          One timeframe at a time — accounts, journal, rejections and backtest below all follow this switch.
+        </span>
+      </div>
+
+      {/* 3 — Forward test */}
       <div className="lab-section">
         <div className="history-head">
           <div>
-            <strong>Forward test — XAU/USD spot paper journal</strong>
+            <strong>Forward test — {tf.toUpperCase()} spot paper journal</strong>
             <span>Live scan-sampled setups on cTrader spot candles; pending rows activate only on the immediate next candle.</span>
           </div>
           <span>{openPositions.filter((p) => p.status === "open").length} open · {openPositions.filter((p) => p.status === "pending").length} pending · {closedPositions.length} closed{expiredCount ? ` · ${expiredCount} expired` : ""}</span>
         </div>
 
-        <h4 className="lab-subhead">Accounts</h4>
-        {(["1h", "4h"] as const).map((iv) => (
-          <div key={iv}>
-            <p className="lab-interval-label">{iv.toUpperCase()} accounts</p>
-            <div className="paper-account-grid" aria-label={`${iv} paper account equity`}>
-              {STRATEGIES.map((spec) => {
-                const account = lab.accounts.find((row) => row.strategy_id === spec.id && row.interval === iv)
-                const openPnl = lab.positions
-                  .filter((p) => p.strategy_id === spec.id && p.interval === iv && p.status === "open")
-                  .reduce((sum, p) => sum + unrealizedPaperPnl(p), 0)
-                const realized = account ? account.realized_equity - STARTING_EQUITY : null
-                return (
-                  <div className="paper-account-card" key={`${iv}-${spec.id}`}>
-                    <span>A{String(spec.account).padStart(2, "0")} · {spec.name}</span>
-                    <strong className={(realized ?? 0) >= 0 ? "positive" : "negative"}>{account ? money(realized) : "—"} realized</strong>
-                    <small>{account ? `${money(openPnl)} open · ${account.closed_trades} closed` : "No persistent account state yet"}</small>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        ))}
+        <h4 className="lab-subhead">Accounts ({tf.toUpperCase()})</h4>
+        <div className="lab-accts" aria-label={`${tf} paper account equity`}>
+          {STRATEGIES.map((spec) => {
+            const account = lab.accounts.find((row) => row.strategy_id === spec.id && row.interval === tf)
+            const openPnl = lab.positions
+              .filter((p) => p.strategy_id === spec.id && p.interval === tf && p.status === "open")
+              .reduce((sum, p) => sum + unrealizedPaperPnl(p), 0)
+            const realized = account ? account.realized_equity - STARTING_EQUITY : null
+            return (
+              <div className="lab-acct" key={spec.id} title={`${spec.name} — ${spec.description}`}>
+                <span>A{String(spec.account).padStart(2, "0")} · {spec.name}</span>
+                <strong className={(realized ?? 0) >= 0 ? "positive" : "negative"}>{account ? money(realized) : "—"}</strong>
+                <small>{account ? `${money(openPnl)} open · ${account.closed_trades} closed` : "no account state yet"}</small>
+              </div>
+            )
+          })}
+        </div>
 
         <h4 className="lab-subhead">Open trades</h4>
         {openPositions.length ? (
           <PaperPositionRows positions={openPositions} onReplay={setReplay} />
         ) : (
-          <div className="strategy-empty">No open XAU/USD spot positions right now. New setups appear here after the next scan — zero open trades is a result, not missing data.</div>
+          <div className="strategy-empty">No open {tf.toUpperCase()} XAU/USD spot positions right now. New setups appear here after the next scan — zero open trades is a result, not missing data.</div>
         )}
 
-        <h4 className="lab-subhead">Closed trades</h4>
+        <h4 className="lab-subhead">Closed trades (recent)</h4>
         {closedPositions.length ? (
-          <PaperPositionRows positions={closedPositions} onReplay={setReplay} />
+          <>
+            <PaperPositionRows positions={closedShown} onReplay={setReplay} />
+            {closedPositions.length > RECENT_CLOSED ? (
+              <button type="button" className="strategy-card-select lab-showall" onClick={() => setShowAllClosed((v) => !v)}>
+                {showAllClosed ? "Show less" : `Show all ${closedPositions.length} closed trades`}
+              </button>
+            ) : null}
+          </>
         ) : (
-          <div className="strategy-empty">No closed XAU/USD spot trades yet. The journal only records setups from live scans going forward — history is never invented.</div>
+          <div className="strategy-empty">No closed {tf.toUpperCase()} XAU/USD spot trades yet. The journal only records setups from live scans going forward — history is never invented.</div>
         )}
 
         <h4 className="lab-subhead">Why the latest setups were rejected</h4>
-        <div className="lab-controls">
-          <div className="lab-seg" role="tablist" aria-label="Setup interval">
-            {(["1h", "4h"] as const).map((iv) => (
-              <button
-                key={iv}
-                type="button"
-                role="tab"
-                aria-selected={setupsInterval === iv}
-                className={setupsInterval === iv ? "active" : ""}
-                onClick={() => setSetupsInterval(iv)}
-              >
-                {iv.toUpperCase()}
-              </button>
-            ))}
-          </div>
-          <span className="lab-note">
-            {setupsScan
-              ? `Latest ${setupsInterval.toUpperCase()} scan finished ${timeOfDay(setupsScan.finishedAt)} UTC (${setupsScan.status}) · signal bar ${dateTime(setupsScan.setups[0]?.signal_time)} UTC`
-              : `No ${setupsInterval.toUpperCase()} scan recorded yet`}
-          </span>
-        </div>
-        {setupsScan?.setups.length ? (
+        <p className="lab-note" style={{ margin: "0 14px 8px" }}>
+          {scan
+            ? `Latest ${tf.toUpperCase()} scan finished ${timeOfDay(scan.finishedAt)} UTC (${scan.status}) · signal bar ${dateTime(scan.setups[0]?.signal_time)} UTC`
+            : `No ${tf.toUpperCase()} scan recorded yet`}
+        </p>
+        {scan?.setups.length ? (
           <div className="strategy-table-scroll">
             <table className="strategy-table">
               <thead><tr><th>Account</th><th>Strategy</th><th>Direction</th><th>Result</th><th>Reason</th></tr></thead>
               <tbody>
-                {setupsScan.setups.map((setup) => (
+                {scan.setups.map((setup) => (
                   <tr key={setup.setup_key}>
-                    <td>A{String(setup.account).padStart(2, "0")}</td>
-                    <td>{setup.strategy_name}</td>
-                    <td>{setup.direction ? <span className={`direction-pill ${setup.direction}`}>{setup.direction.toUpperCase()}</span> : "—"}</td>
-                    <td>{setup.valid ? <span className="lab-valid">VALID</span> : <span className="lab-invalid">REJECTED</span>}</td>
-                    <td>{setup.valid ? "All checks passed — recorded in the journal above" : setup.reason}</td>
+                    <td data-label="Account">A{String(setup.account).padStart(2, "0")}</td>
+                    <td data-label="Strategy">{setup.strategy_name}</td>
+                    <td data-label="Direction">{setup.direction ? <span className={`direction-pill ${setup.direction}`}>{setup.direction.toUpperCase()}</span> : "—"}</td>
+                    <td data-label="Result">{setup.valid ? <span className="lab-valid">VALID</span> : <span className="lab-invalid">REJECTED</span>}</td>
+                    <td data-label="Reason">{setup.valid ? "All checks passed — recorded in the journal above" : setup.reason}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          <div className="strategy-empty">No setups stored for this interval yet. They are recorded by every scan from now on.</div>
+          <div className="strategy-empty">No setups stored for this timeframe yet. They are recorded by every scan from now on.</div>
         )}
       </div>
 
-      {/* 3 — Backtest */}
+      {/* 4 — Backtest */}
       <div className="lab-section">
         <div className="history-head">
           <div>
-            <strong>Backtest — XAU/USD spot (cTrader)</strong>
+            <strong>Backtest — {tf.toUpperCase()} XAU/USD spot (cTrader)</strong>
             <span>Hypothetical walk-forward run of the same 9 rules over saved cTrader spot candles. Every run is stored immutably with its trades, range, rules and candles; re-running identical data returns the saved run.</span>
           </div>
           <span>{displayRows.length ? `${displayRows[0]?.candle_count ?? 0} candles` : "not run yet"}</span>
         </div>
 
         <div className="lab-controls">
-          <div className="lab-seg" role="tablist" aria-label="Backtest interval">
-            {(["1h", "4h"] as const).map((iv) => (
-              <button
-                key={iv}
-                type="button"
-                role="tab"
-                aria-selected={btInterval === iv}
-                className={btInterval === iv ? "active" : ""}
-                onClick={() => { setBtInterval(iv); setSpotResult(null); setSelectedId(STRATEGIES[0].id) }}
-              >
-                {iv.toUpperCase()}
-              </button>
-            ))}
-          </div>
           <label className="lab-date">
             <span>From</span>
             <input
@@ -730,7 +743,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
             />
           </label>
           <button type="button" className="backtest-button" onClick={runSpotBacktest} disabled={busy}>
-            {busy ? "Running backtest…" : `Run ${btInterval.toUpperCase()} backtest`}
+            {busy ? "Running backtest…" : `Run ${tf.toUpperCase()} backtest`}
           </button>
         </div>
         {busy ? (
@@ -749,7 +762,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
           <>
             <div className="backtest-meta">
               <span>Run {dateTime(displayRows[0]?.run_at)} UTC</span>
-              <span>{displayRows[0]?.candle_count ?? 0} candles · {btInterval.toUpperCase()}</span>
+              <span>{displayRows[0]?.candle_count ?? 0} candles · {tf.toUpperCase()}</span>
               <span>{dateTime(displayRows[0]?.first_candle)} → {dateTime(displayRows[0]?.last_candle)} UTC</span>
               <span>provider: cTrader (database)</span>
               {spotResult && !spotResult.saved ? <span className="lab-unsaved">Not saved — admin key required to save</span> : null}
@@ -766,15 +779,15 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
                     const enough = (summary?.closed_trades ?? 0) >= MIN_RANK_TRADES
                     return (
                       <tr key={spec.id} className={selectedId === spec.id ? "is-selected" : ""}>
-                        <td>A{String(spec.account).padStart(2, "0")} · {spec.name}</td>
-                        <td>{row ? `${summary?.closed_trades ?? 0} / ${summary?.open_trades ?? 0}` : "—"}</td>
-                        <td className={(summary?.net_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.net_pnl) : "—"}</td>
-                        <td className={(summary?.open_unrealized_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.open_unrealized_pnl) : "—"}</td>
-                        <td className={total >= 0 ? "positive" : "negative"}>{row ? money(total) : "—"}</td>
-                        <td>{row ? `${number(summary?.win_rate)}%` : "—"}</td>
-                        <td>{row ? (summary?.gross_loss === 0 && (summary?.gross_profit ?? 0) > 0 ? "∞" : summary?.profit_factor == null ? "—" : summary.profit_factor.toFixed(2)) : "—"}</td>
-                        <td>{row ? `${number(summary?.max_drawdown_pct)}%` : "—"}</td>
-                        <td>
+                        <td data-label="Account">A{String(spec.account).padStart(2, "0")} · {spec.name}</td>
+                        <td data-label="Closed / open">{row ? `${summary?.closed_trades ?? 0} / ${summary?.open_trades ?? 0}` : "—"}</td>
+                        <td data-label="Net P&L" className={(summary?.net_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.net_pnl) : "—"}</td>
+                        <td data-label="Open P&L" className={(summary?.open_unrealized_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.open_unrealized_pnl) : "—"}</td>
+                        <td data-label="Total P&L" className={total >= 0 ? "positive" : "negative"}>{row ? money(total) : "—"}</td>
+                        <td data-label="Win rate">{row ? `${number(summary?.win_rate)}%` : "—"}</td>
+                        <td data-label="Profit factor">{row ? (summary?.gross_loss === 0 && (summary?.gross_profit ?? 0) > 0 ? "∞" : summary?.profit_factor == null ? "—" : summary.profit_factor.toFixed(2)) : "—"}</td>
+                        <td data-label="Max DD">{row ? `${number(summary?.max_drawdown_pct)}%` : "—"}</td>
+                        <td data-label="Trades">
                           {row ? (
                             <span className="lab-trades-cell">
                               <button type="button" className="strategy-card-select" onClick={() => setSelectedId(spec.id)}>Trades</button>
@@ -830,13 +843,20 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
                 </div>
                 <EquityCurve trades={selectedRow.trades} />
                 {selectedRow.trades.length ? (
-                  <BacktestTradeRows
-                    trades={selectedRow.trades}
-                    interval={btInterval}
-                    replayEnabled={replayEnabledForSelected}
-                    replayReason="Replay unavailable: this saved run has no cTrader provider evidence"
-                    onReplay={setReplay}
-                  />
+                  <>
+                    <BacktestTradeRows
+                      trades={btTradesShown}
+                      interval={tf}
+                      replayEnabled={replayEnabledForSelected}
+                      replayReason="Replay unavailable: this saved run has no cTrader provider evidence"
+                      onReplay={setReplay}
+                    />
+                    {selectedTradesSorted.length > RECENT_BT_TRADES ? (
+                      <button type="button" className="strategy-card-select lab-showall" onClick={() => setShowAllBt((v) => !v)}>
+                        {showAllBt ? "Show less" : `Show all ${selectedTradesSorted.length} trades`}
+                      </button>
+                    ) : null}
+                  </>
                 ) : (
                   <div className="strategy-empty">No activated positions for this account in the saved range. Zero trades is a result, not fabricated history.</div>
                 )}
@@ -845,12 +865,12 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
           </>
         ) : (
           <div className="strategy-empty">
-            No saved {btInterval.toUpperCase()} spot backtest yet. Press Run — the result is computed from cTrader candles in the database and saved permanently (trades, range, rules and candles used), so it survives refresh and shows on any device.
+            No saved {tf.toUpperCase()} spot backtest yet. Press Run — the result is computed from cTrader candles in the database and saved permanently (trades, range, rules and candles used), so it survives refresh and shows on any device.
           </div>
         )}
       </div>
 
-      {/* 4 — Rules & explanations (collapsed) */}
+      {/* 5 — Rules & explanations (collapsed) */}
       <details className="lab-rules">
         <summary>Rules &amp; explanations</summary>
         <div className="lab-rules-body">
