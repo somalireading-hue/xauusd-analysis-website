@@ -54,6 +54,33 @@ const dateTime = (value: string | null | undefined) => {
   }).format(date)
 }
 
+function bestExitTableValues(trade: BacktestTrade | PaperPositionRow): string[] {
+  const never = trade.best_exit_never_in_profit === true
+  const time = never
+    ? "Never in profit"
+    : trade.best_exit_time
+      ? `${dateTime(trade.best_exit_time)} UTC`
+      : "—"
+  const price = never ? "—" : number(trade.best_exit_price)
+  const pnl = never ? "Never in profit" : money(trade.best_pnl)
+  const r = never || trade.best_r == null ? "—" : `${number(trade.best_r, 2)}R`
+  return [time, price, pnl, r]
+}
+
+function BestExitCells({ trade }: { trade: BacktestTrade | PaperPositionRow }) {
+  const [time, price, pnl, r] = bestExitTableValues(trade)
+  const numericPnl = !String(pnl).includes("Never") && trade.best_pnl != null
+  const numericR = trade.best_r != null && trade.best_exit_never_in_profit !== true
+  return (
+    <>
+      <td><span>{time}</span>{trade.best_exit_never_in_profit === true ? <small>hindsight</small> : null}</td>
+      <td>{price}</td>
+      <td className={numericPnl ? (trade.best_pnl! >= 0 ? "positive" : "negative") : undefined}>{pnl}</td>
+      <td className={numericR ? (trade.best_r! >= 0 ? "positive" : "negative") : undefined}>{r}</td>
+    </>
+  )
+}
+
 function ProfitFactor({ row }: { row: StrategyBacktestRow }) {
   const summary = row.summary
   if (summary.gross_loss === 0 && summary.gross_profit > 0) return <>∞</>
@@ -99,7 +126,7 @@ function paperMetrics(position: PaperPositionRow) {
 }
 
 function paperTableRows(positions: PaperPositionRow[]): string[][] {
-  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "R", "P&L"]
+  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R"]
   const rows = positions.slice(0, 150).map((position) => {
     const { pnl, r, accountLabel } = paperMetrics(position)
     return [
@@ -116,6 +143,7 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
           : "— · not activated",
       r == null ? "—" : `${number(r, 2)}R`,
       money(pnl),
+      ...bestExitTableValues(position),
     ]
   })
   return [header, ...rows]
@@ -123,7 +151,7 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
 
 function tradeTableRows(trades: BacktestTrade[]): string[][] {
   const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time))).slice(0, 150)
-  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Result", "R", "P&L"]
+  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Result", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R"]
   const rows = ordered.map((trade) => [
     dateTime(trade.signal_time),
     dateTime(trade.entry_time),
@@ -135,6 +163,7 @@ function tradeTableRows(trades: BacktestTrade[]): string[][] {
     trade.status === "open" ? "OPEN" : (trade.exit_reason?.toUpperCase() ?? "—"),
     `${number(trade.pnl_r ?? trade.unrealized_r, 2)}R`,
     money(trade.pnl ?? trade.unrealized_pnl),
+    ...bestExitTableValues(trade),
   ])
   return [header, ...rows]
 }
@@ -153,9 +182,9 @@ function BacktestTradeRows({
     <>
     <CopyTableButton buildRows={() => tradeTableRows(trades)} tableName="backtest positions" />
     <div className="strategy-table-scroll">
-      <table className="strategy-table">
+      <table className="strategy-table trade-table">
         <thead>
-          <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Replay</th></tr>
+          <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Replay</th></tr>
         </thead>
         <tbody>
           {ordered.slice(0, 150).map((trade) => (
@@ -167,6 +196,7 @@ function BacktestTradeRows({
               <td><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
               <td className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
               <td className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
+              <BestExitCells trade={trade} />
               <ReplayCell
                 disabled={!trade.entry_time}
                 reason={
@@ -192,11 +222,18 @@ function BacktestTradeRows({
                     targetPrice: trade.target_price,
                     exitTime: trade.exit_time,
                     exitPrice: trade.exit_price,
+                    exitReason: trade.exit_reason,
                     stakeUsd: trade.risk_amount,
                     quantity: trade.quantity,
                     pnl: trade.pnl ?? trade.unrealized_pnl,
                     pnlR: trade.pnl_r ?? trade.unrealized_r,
                     markPrice: trade.mark_price,
+                    bestExitTime: trade.best_exit_time,
+                    bestExitPrice: trade.best_exit_price,
+                    bestPnl: trade.best_pnl,
+                    bestR: trade.best_r,
+                    bestExitAfterEntryMs: trade.best_exit_after_entry_ms,
+                    bestExitNeverInProfit: trade.best_exit_never_in_profit,
                   })
                 }
               />
@@ -221,9 +258,9 @@ function PaperPositionRows({
     <>
     <CopyTableButton buildRows={() => paperTableRows(positions)} tableName="paper journal" />
     <div className="strategy-table-scroll">
-      <table className="strategy-table paper-table">
+      <table className="strategy-table paper-table trade-table">
         <thead>
-          <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th><th>Replay</th></tr>
+          <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Replay</th></tr>
         </thead>
         <tbody>
           {positions.slice(0, 150).map((position) => {
@@ -237,6 +274,7 @@ function PaperPositionRows({
                 <td><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
                 <td className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
                 <td className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
+                <BestExitCells trade={position} />
                 <ReplayCell
                   disabled={position.status === "pending" || position.status === "expired" || position.entry_price == null}
                   reason={
@@ -264,11 +302,18 @@ function PaperPositionRows({
                       targetPrice: position.target_price,
                       exitTime: position.exit_time,
                       exitPrice: position.exit_price,
+                      exitReason: position.exit_reason,
                       stakeUsd: position.risk_amount,
                       quantity: position.quantity,
                       pnl: position.pnl,
                       pnlR: position.pnl_r,
                       markPrice: position.mark_price,
+                      bestExitTime: position.best_exit_time,
+                      bestExitPrice: position.best_exit_price,
+                      bestPnl: position.best_pnl,
+                      bestR: position.best_r,
+                      bestExitAfterEntryMs: position.best_exit_after_entry_ms,
+                      bestExitNeverInProfit: position.best_exit_never_in_profit,
                     })
                   }
                 />

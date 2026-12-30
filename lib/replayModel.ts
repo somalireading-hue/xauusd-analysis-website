@@ -43,6 +43,33 @@ export interface TradeMath {
   stakeUsd: number
 }
 
+/**
+ * The best hypothetical exit found inside a losing trade's actual lifetime.
+ * `timeMs` is the opening time of the source bar (UTC); lower-timeframe bars do
+ * not pretend to know an intrabar timestamp that the OHLC feed does not contain.
+ */
+export interface BestExit {
+  timeMs: number
+  time: string
+  price: number
+  pnl: number
+  r: number | null
+  afterEntryMs: number
+  /** Index in the same bar array passed to analyzeBestExit. */
+  barIndex: number
+}
+
+export interface BestExitAnalysis {
+  bestExit: BestExit | null
+  /** True only when a valid search found no strictly profitable extreme. */
+  neverInProfit: boolean
+  /** Whether at least one eligible bar was valid and the search completed. */
+  searched: boolean
+  resolution: string
+  /** Coarse bars cannot order the exit bar's wick against the stop. */
+  exitBarExcluded: boolean
+}
+
 export const MIN_LEAD_BARS = 12
 
 /**
@@ -129,6 +156,125 @@ export function computeTradeMath(input: {
       ? ((direction === "bullish" ? 1 : -1) * (markPrice - entryPrice)) / riskPerUnit
       : null
   return { priceMove, pnl, pct, multiple, rMultiple, stakeUsd }
+}
+
+/**
+ * Find the most favourable hypothetical exit for a losing trade.
+ *
+ * The search is deliberately bounded by the resolved entry and exit bars, not
+ * by the end of the feed. A short uses the lowest low and a long the highest
+ * high. Only a strictly positive P&L is a best exit; an extreme that merely
+ * breaks even is reported as `Never in profit`.
+ *
+ * On 1H/4H (and other coarse) bars the exit bar is excluded: its high/low does
+ * not say whether the favourable extreme happened before or after the stop.
+ * Lower-timeframe series retain the exit bar, as requested, while all times
+ * remain the bar-open UTC times supplied by the feed.
+ */
+export function analyzeBestExit(input: {
+  bars: ReplayBar[]
+  entryIndex: number
+  exitIndex: number
+  entryPrice: number
+  direction: ReplayDirection
+  quantity: number
+  stakeUsd: number
+  riskPerUnit?: number | null
+  entryTimeMs?: number | null
+  /** Recorded exit time; when supplied, bars after it are never considered. */
+  exitTimeMs?: number | null
+  resolution?: string
+}): BestExitAnalysis {
+  const resolution = (input.resolution || "1h").toLowerCase()
+  const lowerTimeframe = resolution === "1m" || resolution === "5m" || resolution === "15m"
+  const empty = (): BestExitAnalysis => ({
+    bestExit: null,
+    neverInProfit: false,
+    searched: false,
+    resolution,
+    exitBarExcluded: !lowerTimeframe,
+  })
+  if (
+    !input.bars.length ||
+    !Number.isInteger(input.entryIndex) ||
+    !Number.isInteger(input.exitIndex) ||
+    input.entryIndex < 0 ||
+    input.exitIndex < input.entryIndex ||
+    input.exitIndex >= input.bars.length ||
+    (input.direction !== "bullish" && input.direction !== "bearish") ||
+    ![input.entryPrice, input.quantity, input.stakeUsd].every((value) => Number.isFinite(value) && value > 0) ||
+    input.riskPerUnit == null || !Number.isFinite(input.riskPerUnit) || input.riskPerUnit <= 0
+  ) {
+    return empty()
+  }
+
+  const entryMs = input.entryTimeMs ?? input.bars[input.entryIndex]?.t
+  const exitBar = input.bars[input.exitIndex]
+  const exitMs = input.exitTimeMs ?? exitBar?.t
+  if (!Number.isFinite(entryMs) || !Number.isFinite(exitMs) || exitMs < entryMs || !exitBar) return empty()
+  // When a recorded boundary is supplied, it must resolve to that exact bar.
+  // Using the first bar at/after an off-grid timestamp would credit the whole
+  // candle, including price from before the recorded entry or exit.
+  if (input.entryTimeMs != null && input.bars[input.entryIndex]?.t !== entryMs) return empty()
+  if (input.exitTimeMs != null && exitBar.t !== exitMs) return empty()
+  const exitBarExcluded = !lowerTimeframe
+  let best: BestExit | null = null
+  let candidates = 0
+  let eligibleBars = 0
+  let invalidEligibleBar = false
+
+  for (let index = input.entryIndex; index <= input.exitIndex; index += 1) {
+    // In particular, do not let a coarse exit bar's wick credit a profit that
+    // may have occurred after the recorded stop.
+    if (exitBarExcluded && index === input.exitIndex) continue
+    const bar = input.bars[index]
+    if (!bar || bar.t < entryMs || bar.t > exitMs) continue
+    eligibleBars += 1
+    const prices = [bar.o, bar.h, bar.l, bar.c]
+    const validBar = Number.isFinite(bar.t) &&
+      prices.every((value) => Number.isFinite(value) && value > 0) &&
+      bar.h >= Math.max(bar.o, bar.c, bar.l) && bar.l <= Math.min(bar.o, bar.c, bar.h)
+    if (!validBar) {
+      invalidEligibleBar = true
+      continue
+    }
+    const extreme = input.direction === "bearish" ? bar.l : bar.h
+    const math = computeTradeMath({
+      direction: input.direction,
+      entryPrice: input.entryPrice,
+      markPrice: extreme,
+      quantity: input.quantity,
+      stakeUsd: input.stakeUsd,
+      riskPerUnit: input.riskPerUnit ?? null,
+    })
+    if (!math) {
+      invalidEligibleBar = true
+      continue
+    }
+    if (math.pnl <= 0) continue
+    candidates += 1
+    // Strictly greater keeps the earliest bar when two bars tie for the same
+    // favourable extreme; no later bar can rewrite the earlier evidence.
+    if (best && math.pnl <= best.pnl) continue
+    best = {
+      timeMs: bar.t,
+      time: new Date(bar.t).toISOString(),
+      price: extreme,
+      pnl: math.pnl,
+      r: math.rMultiple,
+      afterEntryMs: Math.max(0, bar.t - entryMs),
+      barIndex: index,
+    }
+  }
+
+  const searched = eligibleBars > 0 && !invalidEligibleBar
+  return {
+    bestExit: searched ? best : null,
+    neverInProfit: searched && candidates === 0,
+    searched,
+    resolution,
+    exitBarExcluded,
+  }
 }
 
 /**
@@ -270,6 +416,7 @@ export function priceRange(bars: ReplayBar[], extra: number[] = []): { min: numb
 }
 
 export const REPLAY_INTERVAL_MS: Record<string, number> = {
+  "1m": 60_000,
   "5m": 300_000,
   "15m": 900_000,
   "1h": 3_600_000,
@@ -310,11 +457,20 @@ export interface ReplayTrade {
   targetPrice: number | null
   exitTime: string | null
   exitPrice: number | null
+  /** Journal's own reason string: TP / SL / target / stop / manual … */
+  exitReason?: string | null
   stakeUsd: number | null
   quantity: number | null
   pnl: number | null
   pnlR: number | null
   markPrice: number | null
+  /** Optional persisted hindsight fields; the replay recomputes from raw bars. */
+  bestExitTime?: string | null
+  bestExitPrice?: number | null
+  bestPnl?: number | null
+  bestR?: number | null
+  bestExitAfterEntryMs?: number | null
+  bestExitNeverInProfit?: boolean | null
 }
 
 export interface ReplayPayload {

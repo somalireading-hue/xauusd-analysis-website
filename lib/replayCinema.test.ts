@@ -1,0 +1,182 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import { H, W, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, viewAt } from "./replayCinema"
+import { buildScene, mulberry32, pnlAt, type Scene } from "./replayScene"
+import type { ReplayBar } from "./replayModel"
+
+const HOUR = 3_600_000
+const T0 = Date.parse("2026-12-22T00:00:00Z")
+
+/** A trending short: 18 bars from entry to exit, a realistic candle shape. */
+function fixture(): { scene: Scene; entry: number; exit: number } {
+  const rng = mulberry32(11)
+  const bars: ReplayBar[] = []
+  let price = 3600
+  for (let i = 0; i < 44; i += 1) {
+    const drift = i < 10 ? 0.6 : i < 22 ? -1.2 : -2.2
+    const open = price
+    const close = open + drift + (rng() - 0.5) * 6
+    bars.push({ t: T0 + i * HOUR, o: open, h: Math.max(open, close) + rng() * 3, l: Math.min(open, close) - rng() * 3, c: close })
+    price = close
+  }
+  const entryIndex = 22
+  const exitIndex = 40
+  const scene = buildScene({
+    symbol: "XAU/USD",
+    accountLabel: "A05",
+    interval: "1h",
+    resolution: "1m",
+    direction: "bearish",
+    bars,
+    entryIndex,
+    entryPrice: bars[entryIndex].o,
+    entryTimeMs: bars[entryIndex].t,
+    stopPrice: bars[entryIndex].o + 22,
+    targetPrice: bars[entryIndex].o - 44,
+    quantity: 4.62,
+    stakeUsd: 102,
+    status: "closed",
+    exitTimeMs: bars[exitIndex].t,
+    exitPrice: bars[exitIndex].c,
+    exitReason: "TP",
+    callout: "2/3 momentum + bearish BOS: short",
+    update: "new SCAN: bearish BOS",
+  })
+  assert.equal(scene.exit.index, exitIndex)
+  return { scene, entry: scene.entryIndex, exit: scene.exit.index }
+}
+
+test("the vertical fit is taken from the candles in view, so they fill ~half the stage", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  for (const t of [5.2, 6.0, 7.0, 9.0, 11.0, 13.0, 15.5]) {
+    const ink = measureFrame(frame, t)
+    assert.ok(ink.inkHeightFrac >= 0.45, `t=${t} candles cover ${(ink.inkHeightFrac * 100).toFixed(0)}% of the stage`)
+    assert.ok(ink.inkHeightFrac <= 0.60, `t=${t} candles cover ${(ink.inkHeightFrac * 100).toFixed(0)}% of the stage`)
+  }
+})
+
+test("12-20 candles are on screen and bodies stay 18-30 px wide", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  for (const t of [7.0, 9.0, 11.0, 13.0, 15.0]) {
+    const ink = measureFrame(frame, t)
+    assert.ok(ink.candlesOnScreen >= 6, `only ${ink.candlesOnScreen} candles drew at t=${t}`)
+    assert.ok(ink.barsInView >= 12 && ink.barsInView <= 20, `t=${t} has ${ink.barsInView.toFixed(1)} bars in view`)
+    assert.ok(ink.bodyWidthPx >= 18 && ink.bodyWidthPx <= 30, `t=${t} body is ${ink.bodyWidthPx.toFixed(0)} px`)
+  }
+})
+
+test("the newest candle is followed near the centre of the frame", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  for (const t of [10, 12, 14, 16]) {
+    const view = viewAt(frame, t)
+    const play = playAt(frame, t)
+    const p = project(view, play.index, play.price, { w: W, h: H })
+    assert.ok(p.x > W * 0.4 && p.x < W * 0.8, `newest candle sits at x=${p.x.toFixed(0)} at t=${t}`)
+  }
+})
+
+test("P&L counts continuously with the live price and never jumps between bars", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  const dt = 1 / 60
+  let previous = pnlAt(scene.entryPrice, playAt(frame, 5.2).price, scene.quantity, scene.direction)
+  let worst = 0
+  for (let t = 5.2; t < 16.5; t += dt) {
+    const play = playAt(frame, t)
+    const pnl = pnlAt(scene.entryPrice, play.price, scene.quantity, scene.direction)
+    worst = Math.max(worst, Math.abs(pnl - previous))
+    previous = pnl
+  }
+  // 60 fps: a step per bar would be tens of dollars; a continuous price is cents.
+  assert.ok(worst < 2.5, `largest one-frame P&L step was ${worst.toFixed(3)}`)
+})
+
+test("R comes from the same price as the dollar P&L", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  const risk = Math.abs(scene.entryPrice - (scene.stopPrice as number))
+  for (const t of [7, 10, 13, 15]) {
+    const play = playAt(frame, t)
+    const pnl = pnlAt(scene.entryPrice, play.price, scene.quantity, scene.direction)
+    const r = ((play.price - scene.entryPrice) / risk) * -1
+    // Dollar P&L and R must be two views of the same live-price move.
+    assert.ok(Math.abs(r - pnl / (risk * scene.quantity)) < 1e-9)
+    assert.equal(Math.sign(pnl), Math.sign(r))
+  }
+})
+
+test("nothing trades before the entry, and the result freezes at the recorded exit", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  assert.ok(playAt(frame, 4.0).index < scene.entryIndex)
+  const frozen = pnlAt(scene.entryPrice, playAt(frame, 17).price, scene.quantity, scene.direction)
+  const later = pnlAt(scene.entryPrice, playAt(frame, 21).price, scene.quantity, scene.direction)
+  assert.ok(Math.abs(frozen - scene.finalPnl) < 0.01)
+  assert.equal(frozen, later)
+})
+
+test("the entry marker is projected on the entry candle at the entry price", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  for (const t of [6.8, 9.0, 12.0, 15.0]) {
+    const view = viewAt(frame, t)
+    const pin = project(view, frame.entryIndex, scene.entryPrice, { w: W, h: H })
+    // In this fixture the recorded entry is the entry candle's open, so the
+    // pin must land on that exact candle and price.
+    const open = project(view, frame.entryIndex, scene.bars[frame.entryIndex].o, { w: W, h: H })
+    assert.equal(open.x, pin.x)
+    assert.equal(open.y, pin.y)
+    assert.ok(Number.isFinite(pin.y))
+  }
+})
+
+test("the on-screen stage keeps the available box ratio for wide and tall layouts", () => {
+  for (const [boxW, boxH] of [[1080, 1920], [390, 844], [1440, 650], [1080, 600], [1080, 648], [1080, 1200]]) {
+    const stage = stageFor(boxW, boxH)
+    assert.ok(Math.abs(stage.w / stage.h - boxW / boxH) < 1e-9)
+    assert.ok(stage.w > 0 && stage.h > 0)
+    assert.ok(stage.w >= W - 1e-9)
+    assert.ok(stage.h >= H - 1e-9)
+  }
+})
+
+test("price-tag layout keeps every tag inside the rail and out of its neighbours", () => {
+  const laidOut = layoutPriceTags([
+    { id: "a", desiredY: 100, height: 40 },
+    { id: "b", desiredY: 105, height: 50 },
+    { id: "c", desiredY: 110, height: 60 },
+    { id: "d", desiredY: 900, height: 54 },
+  ], 20, 1000, 8)
+  for (let i = 0; i < laidOut.length; i += 1) {
+    assert.ok(laidOut[i].y >= 20)
+    assert.ok(laidOut[i].y + laidOut[i].height <= 1000)
+    if (i > 0) assert.ok(laidOut[i].y >= laidOut[i - 1].y + laidOut[i - 1].height + 8)
+  }
+})
+
+test("the gold marker waits for its candle wick and the payoff sentence uses UTC", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 101, l: 99, c: 100 },
+    { t: T0 + HOUR, o: 100, h: 102, l: 90, c: 95 },
+    { t: T0 + 2 * HOUR, o: 95, h: 96, l: 80, c: 90 },
+  ]
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars, entryIndex: 0, entryPrice: 100, entryTimeMs: T0,
+    stopPrice: 110, targetPrice: 90, quantity: 2, stakeUsd: 100, status: "closed",
+    exitTimeMs: bars[2].t, exitPrice: 105, exitReason: "SL", callout: "loss",
+  })
+  assert.equal(scene.bestExit?.barIndex, 1)
+  const frame = prepare(scene)
+  const start = frame.formStart[1]
+  assert.equal(bestExitReached(frame, start, playAt(frame, start)), false)
+  assert.equal(bestExitReached(frame, start + frame.formDur[1] + 0.01, playAt(frame, start + frame.formDur[1] + 0.01)), true)
+  assert.equal(bestExitSentence(scene), "Best exit: +$20.00 at 90.00, 01:00 UTC (hindsight)")
+  scene.bestExit = null
+  scene.bestExitNeverInProfit = true
+  assert.equal(bestExitSentence(scene), "Best exit: Never in profit (hindsight)")
+})

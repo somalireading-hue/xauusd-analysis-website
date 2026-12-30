@@ -45,13 +45,13 @@ function fixturePayload(): MarketExtrasPayload {
   })
 }
 
-test("renders LBMA benchmark card ($/oz, AM & PM, fix date, delayed label, no fake QUOTE time) and GLD ETF card ($ per share, QUOTE time)", () => {
+test("renders separate fetch and price/fix times on LBMA and GLD cards", () => {
   const html = renderToStaticMarkup(<GoldExtraQuotesView data={fixturePayload()} refreshFailed={false} />)
   assert.ok(html.includes('aria-label="Benchmark and ETF gold prices"'))
   assert.ok(html.includes('aria-label="LBMA Gold Price benchmark"'))
   assert.ok(html.includes('aria-label="GLD gold ETF price"'))
 
-  // Benchmark slice isolated so we verify it never shows a fake intraday QUOTE timestamp.
+  // Benchmark slice isolated so we verify a scheduled fix, never a fake intraday QUOTE timestamp.
   const bmStart = html.indexOf('aria-label="LBMA Gold Price benchmark"')
   const bmEnd = html.indexOf("</article>", bmStart)
   const bmHtml = html.slice(bmStart, bmEnd)
@@ -62,7 +62,10 @@ test("renders LBMA benchmark card ($/oz, AM & PM, fix date, delayed label, no fa
   assert.ok(bmHtml.includes("PM $3,581.75"))
   assert.ok(bmHtml.includes("USD/oz"))
   assert.ok(bmHtml.includes("DAILY BENCHMARK · NOT A LIVE TICK"))
-  assert.ok(bmHtml.includes("FIX DATE 23 Dec 2026"))
+  assert.ok(bmHtml.includes("FETCHED LAST"))
+  assert.ok(bmHtml.includes("24 Dec 2026 · 21:23:40 UTC"))
+  assert.ok(bmHtml.includes("PRICE FIX"))
+  assert.ok(bmHtml.includes("23 Dec 2026 · 15:00:00 UTC"))
   assert.ok(bmHtml.includes("Via World Gold Council · LBMA / ICE (IBA)"))
   assert.ok(!bmHtml.includes("QUOTE "), "benchmark card must never imply a live tick time")
 
@@ -75,7 +78,10 @@ test("renders LBMA benchmark card ($/oz, AM & PM, fix date, delayed label, no fa
   assert.ok(etfHtml.includes("$332.44"))
   assert.ok(etfHtml.includes("SPDR Gold Shares"))
   assert.ok(etfHtml.includes("PER SHARE · NOT PER OZ"))
-  assert.ok(etfHtml.includes("QUOTE 18:00:00 UTC"))
+  assert.ok(etfHtml.includes("FETCHED LAST"))
+  assert.ok(etfHtml.includes("24 Dec 2026 · 21:23:15 UTC"))
+  assert.ok(etfHtml.includes("PRICE TIME"))
+  assert.ok(etfHtml.includes("24 Dec 2026 · 18:00:00 UTC"))
   assert.ok(etfHtml.includes("Yahoo Finance · NYSEArca"))
 
   // Clear unit explanation so nobody mistakes GLD's share price for an oz price gap.
@@ -84,13 +90,25 @@ test("renders LBMA benchmark card ($/oz, AM & PM, fix date, delayed label, no fa
   assert.ok(html.includes("SPOT · FUTURES · BENCHMARK · ETF"))
 })
 
+test("a missing provider price time stays explicitly unknown", () => {
+  const payload = fixturePayload()
+  payload.etf.quotedAt = null
+  const html = renderToStaticMarkup(<GoldExtraQuotesView data={payload} refreshFailed={false} />)
+  const etfStart = html.indexOf('aria-label="GLD gold ETF price"')
+  const etfHtml = html.slice(etfStart, html.indexOf("</article>", etfStart))
+  assert.ok(etfHtml.includes("PRICE TIME"))
+  assert.ok(etfHtml.includes("NOT SUPPLIED"))
+  assert.equal((etfHtml.match(/24 Dec 2026 · 21:23:15 UTC/g) ?? []).length, 1, "fetch time must not be reused as price time")
+})
+
 test("unavailable benchmark or GLD renders UNAVAILABLE without borrowing spot prices, and flags refresh failure", () => {
   const failed = fixturePayload()
   failed.etf = { ...failed.etf, price: null, error: "GLD feed down" }
   failed.benchmark = { ...failed.benchmark, price: null, session: null, sessionLabel: null, fixDate: null, amPrice: null, pmPrice: null, error: "LBMA feed down" }
   failed.ok = false
   const html = renderToStaticMarkup(<GoldExtraQuotesView data={failed} refreshFailed />)
-  assert.equal((html.match(/UNAVAILABLE/g) ?? []).length, 2)
+  // One unavailable price value and one unavailable price-time row per card.
+  assert.equal((html.match(/UNAVAILABLE/g) ?? []).length, 4)
   assert.ok(html.includes("REFRESH FAILED · LAST CHECK SHOWN"))
   assert.ok(!html.includes("$3,636.50") && !html.includes("$3,581.75") && !html.includes("$332.44"))
 })

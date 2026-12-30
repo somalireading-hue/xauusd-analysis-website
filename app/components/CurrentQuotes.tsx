@@ -6,6 +6,7 @@ import {
   type CurrentQuote,
   type CurrentQuotesPayload,
 } from "@/lib/quoteModel"
+import { utcDateTime } from "@/lib/quoteTimes"
 
 const REFRESH_MS = 60_000
 
@@ -30,13 +31,41 @@ export function utcClock(value: string): string {
   return `${hours}:${minutes}:${seconds} UTC`
 }
 
-function quoteClock(value: string, checkedAt: string): string {
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime())) return "TIME UNKNOWN"
-  const time = utcClock(value).replace(":00 UTC", " UTC")
-  return value.slice(0, 10) === checkedAt.slice(0, 10)
-    ? time
-    : `${value.slice(5, 10)} ${time}`
+interface QuoteTimeDetailsProps {
+  checkedAt: string
+  priceAt?: string | null
+  priceLabel?: string
+  priceText?: string
+  unavailable?: boolean
+  priceTitle?: string
+}
+
+/** Keep retrieval and provider price time visibly separate on every card. */
+export function QuoteTimeDetails({
+  checkedAt,
+  priceAt = null,
+  priceLabel = "PRICE TIME",
+  priceText,
+  unavailable = false,
+  priceTitle,
+}: QuoteTimeDetailsProps) {
+  const resolvedPriceText = unavailable
+    ? "UNAVAILABLE"
+    : priceText ?? (priceAt ? utcDateTime(priceAt) : "NOT SUPPLIED")
+  return (
+    <div className="current-quote-time quote-time-details">
+      <div>
+        <span className="quote-time-label">FETCHED LAST</span>
+        <time dateTime={checkedAt}>{utcDateTime(checkedAt)}</time>
+      </div>
+      <div title={priceTitle}>
+        <span className="quote-time-label">{priceLabel}</span>
+        {!unavailable && priceAt
+          ? <time dateTime={priceAt}>{resolvedPriceText}</time>
+          : <span className="quote-time-unknown">{resolvedPriceText}</span>}
+      </div>
+    </div>
+  )
 }
 
 function priceLabel(quote: CurrentQuote): string {
@@ -74,13 +103,12 @@ function QuoteCard({ quote }: { quote: CurrentQuote }) {
           </>
         )}
       </div>
-      <div
-        className="current-quote-time"
-        title={quote.quotedAt ? `Provider quote time: ${quote.quotedAt}` : "Provider quote time not supplied"}
-      >
-        CHECKED {utcClock(quote.checkedAt)}
-        {quote.quotedAt ? ` · QUOTE ${quoteClock(quote.quotedAt, quote.checkedAt)}` : ""}
-      </div>
+      <QuoteTimeDetails
+        checkedAt={quote.checkedAt}
+        priceAt={quote.quotedAt}
+        unavailable={unavailable}
+        priceTitle={quote.quotedAt ? `Provider quote time: ${quote.quotedAt}` : "Provider quote time not supplied"}
+      />
     </article>
   )
 }

@@ -132,7 +132,17 @@ export interface StrategySetup {
   rules?: StrategySpec
 }
 
-export interface BacktestTrade {
+/** Optional hindsight fields persisted inside backtest JSON or journal rows. */
+export interface BestExitFields {
+  best_exit_time?: string | null
+  best_exit_price?: number | null
+  best_pnl?: number | null
+  best_r?: number | null
+  best_exit_after_entry_ms?: number | null
+  best_exit_never_in_profit?: boolean | null
+}
+
+export interface BacktestTrade extends BestExitFields {
   strategy_id: string
   strategy_name: string
   setup_key: string
@@ -215,7 +225,7 @@ export interface StrategyBacktestRow {
   error?: string | null
 }
 
-export interface PaperPositionRow {
+export interface PaperPositionRow extends BestExitFields {
   id?: number
   symbol: string
   interval: string

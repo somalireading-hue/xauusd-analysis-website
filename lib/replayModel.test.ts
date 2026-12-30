@@ -4,6 +4,7 @@ import test from "node:test"
 import {
   PHASE_INTRO_END,
   PHASE_REVEAL_END,
+  analyzeBestExit,
   buildReplayWindow,
   computeTradeMath,
   formatHoldDuration,
@@ -160,6 +161,7 @@ test("price range pads the axis and survives a flat market", () => {
 })
 
 test("interval map covers the desk's timeframes", () => {
+  assert.equal(intervalMsOf("1m"), 60_000)
   assert.equal(intervalMsOf("1h"), HOUR)
   assert.equal(intervalMsOf("4h"), 4 * HOUR)
   assert.equal(intervalMsOf("nonsense"), HOUR)
@@ -271,4 +273,132 @@ test("only 1H and 4H can be replayed; anything else is refused", () => {
   assert.equal(replayIntervalOf("4H"), "4h")
   assert.equal(replayIntervalOf("5m"), null)
   assert.equal(replayIntervalOf("1d"), null)
+})
+
+test("best exit for a short uses the lowest low inside the resolved trade only", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 110, l: 50, c: 100 }, // context is outside the trade
+    { t: T0 + HOUR, o: 100, h: 101, l: 99, c: 100 },
+    { t: T0 + 2 * HOUR, o: 100, h: 102, l: 90, c: 95 },
+    { t: T0 + 3 * HOUR, o: 95, h: 96, l: 80, c: 90 }, // coarse exit wick is excluded
+    { t: T0 + 4 * HOUR, o: 90, h: 91, l: 70, c: 80 }, // after exit is excluded
+  ]
+  const result = analyzeBestExit({
+    bars, entryIndex: 1, exitIndex: 3, entryPrice: 100, direction: "bearish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, entryTimeMs: bars[1].t, resolution: "1h",
+  })
+  assert.equal(result.exitBarExcluded, true)
+  assert.equal(result.searched, true)
+  assert.equal(result.neverInProfit, false)
+  assert.equal(result.bestExit?.barIndex, 2)
+  assert.equal(result.bestExit?.price, 90)
+  assert.equal(result.bestExit?.pnl, 20)
+  assert.equal(result.bestExit?.r, 1)
+  assert.equal(result.bestExit?.afterEntryMs, HOUR)
+  assert.equal(result.bestExit?.time, new Date(bars[2].t).toISOString())
+})
+
+test("best exit for a long uses the highest high and lower-timeframe exit bars are eligible", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 101, l: 99, c: 100 },
+    { t: T0 + 300_000, o: 100, h: 105, l: 99, c: 104 },
+    { t: T0 + 600_000, o: 104, h: 110, l: 103, c: 106 },
+    { t: T0 + 900_000, o: 106, h: 999, l: 105, c: 106 },
+  ]
+  const result = analyzeBestExit({
+    bars, entryIndex: 0, exitIndex: 2, entryPrice: 100, direction: "bullish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, entryTimeMs: bars[0].t, resolution: "5m",
+  })
+  assert.equal(result.exitBarExcluded, false)
+  assert.equal(result.searched, true)
+  assert.equal(result.bestExit?.barIndex, 2)
+  assert.equal(result.bestExit?.price, 110)
+  assert.equal(result.bestExit?.pnl, 20)
+})
+
+test("best exit reports Never in profit when no extreme is strictly favourable", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 100, l: 100, c: 100 },
+    { t: T0 + HOUR, o: 100, h: 101, l: 100, c: 101 },
+  ]
+  const short = analyzeBestExit({
+    bars, entryIndex: 0, exitIndex: 1, entryPrice: 100, direction: "bearish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, resolution: "1h",
+  })
+  assert.equal(short.bestExit, null)
+  assert.equal(short.searched, true)
+  assert.equal(short.neverInProfit, true)
+  const long = analyzeBestExit({
+    bars: bars.map((bar) => ({ ...bar, h: 100, l: 99 })), entryIndex: 0, exitIndex: 1,
+    entryPrice: 100, direction: "bullish", quantity: 2, stakeUsd: 100, riskPerUnit: 10,
+    resolution: "1h",
+  })
+  assert.equal(long.bestExit, null)
+  assert.equal(long.searched, true)
+  assert.equal(long.neverInProfit, true)
+})
+
+test("a coarse one-bar loss cannot borrow the exit bar extreme", () => {
+  const result = analyzeBestExit({
+    bars: [{ t: T0, o: 100, h: 110, l: 90, c: 95 }], entryIndex: 0, exitIndex: 0,
+    entryPrice: 100, direction: "bearish", quantity: 2, stakeUsd: 100, riskPerUnit: 10,
+    resolution: "1h",
+  })
+  assert.equal(result.bestExit, null)
+  assert.equal(result.searched, false)
+  assert.equal(result.neverInProfit, false)
+  assert.equal(result.exitBarExcluded, true)
+})
+
+test("an invalid eligible bar cannot turn an incomplete search into Never in profit", () => {
+  const result = analyzeBestExit({
+    bars: [
+      { t: T0, o: 100, h: Number.NaN, l: 99, c: 100 },
+      { t: T0 + HOUR, o: 100, h: 101, l: 100, c: 101 },
+    ],
+    entryIndex: 0, exitIndex: 1, entryPrice: 100, direction: "bullish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, resolution: "1h",
+  })
+  assert.equal(result.bestExit, null)
+  assert.equal(result.searched, false)
+  assert.equal(result.neverInProfit, false)
+})
+
+test("recorded boundaries must match exact bars so an off-grid trade cannot use a whole candle", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 101, l: 99, c: 100 },
+    { t: T0 + HOUR, o: 100, h: 105, l: 90, c: 95 },
+    { t: T0 + 2 * HOUR, o: 95, h: 96, l: 94, c: 95 },
+  ]
+  const offGridEntry = analyzeBestExit({
+    bars, entryIndex: 1, exitIndex: 2, entryPrice: 100, direction: "bearish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10,
+    entryTimeMs: T0 + 30 * 60_000, exitTimeMs: bars[2].t, resolution: "5m",
+  })
+  assert.equal(offGridEntry.searched, false)
+  assert.equal(offGridEntry.bestExit, null)
+  assert.equal(offGridEntry.neverInProfit, false)
+
+  const offGridExit = analyzeBestExit({
+    bars, entryIndex: 0, exitIndex: 1, entryPrice: 100, direction: "bearish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10,
+    entryTimeMs: bars[0].t, exitTimeMs: T0 + 90 * 60_000, resolution: "5m",
+  })
+  assert.equal(offGridExit.searched, false)
+  assert.equal(offGridExit.bestExit, null)
+  assert.equal(offGridExit.neverInProfit, false)
+})
+
+test("invalid execution risk cannot produce a best-exit result", () => {
+  const result = analyzeBestExit({
+    bars: [
+      { t: T0, o: 100, h: 101, l: 99, c: 100 },
+      { t: T0 + HOUR, o: 100, h: 105, l: 90, c: 95 },
+    ],
+    entryIndex: 0, exitIndex: 1, entryPrice: 100, direction: "bearish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 0, resolution: "1h",
+  })
+  assert.equal(result.searched, false)
+  assert.equal(result.bestExit, null)
+  assert.equal(result.neverInProfit, false)
 })
