@@ -523,7 +523,9 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         } else if (done.saveError) {
           setFeedback({ error: true, message: `Computed, but NOT saved: ${done.saveError}` })
         } else {
-          setFeedback({ error: false, message: `✓ Backtest complete · ${done.candleCount} candles · not saved (admin key required to save)` })
+          setFeedback({ error: false, message: done.saveSkipped === "admin-not-configured"
+            ? `✓ Backtest complete · ${done.candleCount} candles · NOT saved (STRATEGY_ADMIN_KEY is not configured on the server)`
+            : `✓ Backtest complete · ${done.candleCount} candles · NOT saved (admin key required to save)` })
         }
         router.refresh()
       }
@@ -750,6 +752,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
               <span>{displayRows[0]?.candle_count ?? 0} candles · {btInterval.toUpperCase()}</span>
               <span>{dateTime(displayRows[0]?.first_candle)} → {dateTime(displayRows[0]?.last_candle)} UTC</span>
               <span>provider: cTrader (database)</span>
+              {spotResult && !spotResult.saved ? <span className="lab-unsaved">Not saved — admin key required to save</span> : null}
               <span>available history: {range.count} candles ({dateTime(range.first)} → {dateTime(range.last)} UTC)</span>
             </div>
             <div className="strategy-table-scroll">

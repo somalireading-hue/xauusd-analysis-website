@@ -98,14 +98,16 @@ export async function POST(req: Request) {
     ? req.headers.get("authorization")!.slice("Bearer ".length).trim()
     : null
   const provided = req.headers.get("x-strategy-admin-key") ?? bearer
-  const adminOk = !adminKey || secretMatches(provided, adminKey)
+  // Fail-closed, matching authorizeStrategyAdmin: no configured key = no
+  // saving (compute-only); key configured = header must match (timing-safe).
+  const adminOk = adminKey ? secretMatches(provided, adminKey) : false
   const saveClient = adminOk ? getServiceClient() : null
 
   const { status, body: result } = await runSpotBacktest(client, interval, {
     fromMs,
     toMs,
     saveClient,
-    saveSkipped: adminOk ? null : "admin-required",
+    saveSkipped: adminOk ? null : adminKey ? "admin-required" : "admin-not-configured",
   })
   return json(result, status)
 }

@@ -80,7 +80,7 @@ export interface SpotBacktestSuccess {
   runId?: string | null
   savedAt?: string | null
   /** Why nothing was saved, when `saved` is false. */
-  saveSkipped?: "admin-required" | "not-requested" | null
+  saveSkipped?: "admin-required" | "admin-not-configured" | "not-requested" | null
   saveError?: string | null
 }
 
@@ -96,7 +96,7 @@ export interface SpotBacktestOptions {
   /** Service-role Supabase client enabling persistence; absent = compute-only. */
   saveClient?: any | null
   /** Reason to report when compute-only because saving was not authorized. */
-  saveSkipped?: "admin-required" | null
+  saveSkipped?: "admin-required" | "admin-not-configured" | null
 }
 
 const PYTHON_TIMEOUT_MS = 120_000
