@@ -7,10 +7,13 @@
  *     → ApplicationAuthReq → AccountAuthReq
  *     → GetTrendbarsReq { symbolId: XAUUSD_ID, period: M1, count: 10 }
  *     → upsert changed rows into public.xauusd_candles
- *     → close socket  (total runtime ≈ 3–5s, well under the Edge limit)
+ *     → GetTrendbarsReq { period: M5/M15/H1/H4, count: 10 } (each minute)
+ *     → upsert into public.xauusd_analysis_candles (source=ctrader, ignore dupes)
+ *     → close socket  (total runtime ≈ 3–9s, well under the Edge limit)
  *
  * Actions (query param `action`):
- *   sync      (default) fetch the latest M1 bars and upsert what changed
+ *   sync      (default) fetch the latest M1 bars and upsert what changed, plus
+ *             keep higher timeframes (M5/M15/H1/H4) fresh in xauusd_analysis_candles
  *   discover  force symbol-id/digits discovery into ctrader_meta
  *   accounts  setup probe: list token accounts + permission scope
  *   backfill  paginated history import: from=…&to=…&period=M1&count=1000
@@ -235,6 +238,57 @@ async function upsertAnalysisCandles(supabase: Supabase, rows: DecodedBar[], per
   return written
 }
 
+/**
+ * Keep the higher timeframes (M5/M15/H1/H4) fresh every minute, not just M1.
+ * Each period fetches its latest bars and upserts them into
+ * public.xauusd_analysis_candles (source=ctrader). `ignoreDuplicates` makes the
+ * per-minute write idempotent — only genuinely new/closed bars land. A failure
+ * on one timeframe must never abort the others or the M1 result.
+ *
+ * The period set is configurable via CTRADER_SYNC_PERIODS (comma list; default
+ * M5,M15,H1,H4). M1 is handled separately by runSync into xauusd_candles.
+ */
+const HIGHER_SYNC_PERIODS: ReadonlyArray<{ key: "M5" | "M15" | "H1" | "H4"; period: number }> = [
+  { key: "M5", period: PERIOD.M5 },
+  { key: "M15", period: PERIOD.M15 },
+  { key: "H1", period: PERIOD.H1 },
+  { key: "H4", period: PERIOD.H4 },
+]
+
+/** Stay comfortably under the route's 25s budget after the M1 work. */
+const HIGHER_SYNC_BUDGET_MS = 20_000
+
+async function syncHigherPeriods(
+  env: ServiceEnv,
+  supabase: Supabase,
+  session: CTraderSession,
+  account: TokenAccount,
+  symbol: SymbolInfo,
+  startedAt: number,
+): Promise<Record<string, number>> {
+  const wanted = new Set(
+    (Deno.env.get("CTRADER_SYNC_PERIODS") ?? "M5,M15,H1,H4")
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean),
+  )
+  const counts: Record<string, number> = {}
+  for (const { key, period } of HIGHER_SYNC_PERIODS) {
+    if (Date.now() - startedAt > HIGHER_SYNC_BUDGET_MS) break
+    if (!wanted.has(key)) continue
+    try {
+      const bars = await session.trendbars(account.id, symbol.symbolId, { period, count: 10 })
+      counts[key] = await upsertAnalysisCandles(supabase, bars, key, env.host)
+    } catch (error) {
+      console.error(
+        `xauusd-sync higher-period ${key} failed`,
+        error instanceof CTraderError ? error.code : error,
+      )
+    }
+  }
+  return counts
+}
+
 /** Minute sync: last M1 bars, writing only rows that are new or changed. */
 async function runSync(env: ServiceEnv, supabase: Supabase, startedAt: number): Promise<Response> {
   const prepared = await prepare(env, supabase)
@@ -281,11 +335,13 @@ async function runSync(env: ServiceEnv, supabase: Supabase, startedAt: number): 
     }
 
     const written = await upsertCandles(supabase, toWrite)
+    const higherPeriods = await syncHigherPeriods(env, supabase, session, account, symbol, startedAt)
     const newest = bars.length ? bars[bars.length - 1].tsMs : null
     await saveMeta(supabase, "last_sync", {
       at: new Date().toISOString(),
       fetched: bars.length,
       written,
+      higherPeriods,
       newestTs: newest ? new Date(newest).toISOString() : null,
       accountId: account.id,
       symbolId: symbol.symbolId,
@@ -302,6 +358,7 @@ async function runSync(env: ServiceEnv, supabase: Supabase, startedAt: number): 
       discovered: prepared.discovered,
       fetched: bars.length,
       written,
+      higherPeriods,
       newestTs: newest ? new Date(newest).toISOString() : null,
       durationMs: Date.now() - startedAt,
     })
