@@ -818,7 +818,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         {busy ? (
           <div className="lab-progress" role="status" aria-label="Backtest running">
             <div className="lab-progress-bar" />
-            <span>Computing on cTrader spot candles — this can take about 30 seconds. If saving asks for the admin key, enter it when prompted.</span>
+            <span>Computing on cTrader spot candles — up to about 4 minutes for the longest ranges. If saving asks for the admin key, enter it when prompted.</span>
           </div>
         ) : null}
         {feedback ? (
