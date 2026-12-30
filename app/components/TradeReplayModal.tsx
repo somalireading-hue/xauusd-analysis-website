@@ -2,15 +2,101 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { CINEMA_SECONDS, buildScene, type Scene } from "@/lib/replayScene"
-import { H, W, prepare, renderCinema, type Frame } from "@/lib/replayCinema"
+import { CINEMA_SECONDS, T, buildScene, type Scene } from "@/lib/replayScene"
+import { H, W, prepare, renderCinema, stageFor, type Frame } from "@/lib/replayCinema"
 import { formatUsd, type ReplayBar, type ReplayPayload, type ReplayTrade } from "@/lib/replayModel"
+
+const CARD_TIME = T.hold
 
 interface Props {
   trade: ReplayTrade
   onClose: () => void
 }
 
+/** Never print "0.0 MB" for a file that is a few kilobytes — say what it is. */
+function sizeLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 kB"
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} kB`
+}
+
+/**
+ * Read the metadata back out of the recorded blob. If the browser cannot open
+ * the file it just wrote, or it has no duration, the "download" is a dud and we
+ * say so instead of reporting a size and calling it done.
+ */
+interface VideoProbe {
+  duration: number
+  width: number
+  height: number
+  played: boolean
+}
+
+/**
+ * Read the recorded blob back through a real video element. Metadata alone is
+ * not enough: a zero-byte or unplayable MediaRecorder result must not become a
+ * download that looks successful. Muted, detached playback is allowed by
+ * browsers without requiring the user to click again.
+ */
+function probeVideo(blob: Blob): Promise<VideoProbe | null> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined") {
+      resolve(null)
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    const video = document.createElement("video")
+    let settled = false
+    let started = false
+    let meta: VideoProbe = { duration: 0, width: 0, height: 0, played: false }
+    const finish = (value: VideoProbe | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      URL.revokeObjectURL(url)
+      video.onloadedmetadata = null
+      video.onloadeddata = null
+      video.oncanplay = null
+      video.onplaying = null
+      video.ontimeupdate = null
+      video.onerror = null
+      video.removeAttribute("src")
+      resolve(value)
+    }
+    const readMeta = () => {
+      meta = {
+        duration: Number.isFinite(video.duration) ? video.duration : 0,
+        width: video.videoWidth,
+        height: video.videoHeight,
+        played: meta.played,
+      }
+    }
+    const start = () => {
+      if (started || settled) return
+      started = true
+      readMeta()
+      video.onplaying = () => {
+        readMeta()
+        finish({ ...meta, played: true })
+      }
+      const attempt = video.play()
+      if (attempt) attempt.catch(() => finish(null))
+    }
+    const timer = setTimeout(() => finish(null), 8_000)
+    video.preload = "auto"
+    video.muted = true
+    video.playsInline = true
+    video.onloadedmetadata = readMeta
+    video.onloadeddata = () => {
+      readMeta()
+      if (video.readyState >= 2) start()
+    }
+    video.oncanplay = start
+    video.ontimeupdate = readMeta
+    video.onerror = () => finish(null)
+    video.src = url
+  })
+}
 export default function TradeReplayModal({ trade, onClose }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const frameRef = useRef<Frame | null>(null)
@@ -115,19 +201,39 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
 
   /* -------------------------------- render ------------------------------- */
 
+  /**
+   * Paint one frame.
+   *
+   * The canvas bitmap is sized to its CSS box (not to a fixed 1080×1920), and
+   * the stage height follows the box, so the art fills the whole area between
+   * the header and the controls instead of letterboxing or being squashed.
+   * Exports still render the true 9:16 stage.
+   */
   const paint = useCallback((t: number) => {
     const canvas = canvasRef.current
     const frame = frameRef.current
     if (!canvas || !frame) return
     const ctx = canvas.getContext("2d")
     if (!ctx) return
+    const box = canvas.getBoundingClientRect()
+    const boxW = Math.max(1, box.width)
+    const boxH = Math.max(1, box.height)
     const dpr = Math.min(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1, 3)
-    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-      canvas.width = Math.round(W * dpr)
-      canvas.height = Math.round(H * dpr)
+    const pxW = Math.max(1, Math.round(boxW * dpr))
+    const pxH = Math.max(1, Math.round(boxH * dpr))
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+      canvas.width = pxW
+      canvas.height = pxH
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    renderCinema(ctx, frame, t)
+    const stage = stageFor(boxW, boxH)
+    // stageFor preserves the box ratio, so these scales are equal up to pixel
+    // rounding. The tiny centring offset only absorbs that rounding.
+    const scale = Math.min(pxW / stage.w, pxH / stage.h)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.fillStyle = "#050807"
+    ctx.fillRect(0, 0, pxW, pxH)
+    ctx.setTransform(scale, 0, 0, scale, (pxW - stage.w * scale) / 2, (pxH - stage.h * scale) / 2)
+    renderCinema(ctx, frame, t, stage)
   }, [])
 
   const step = useCallback((now: number) => {
@@ -154,11 +260,19 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   }, [step])
 
   useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => paint(mode === "card" ? CARD_TIME : posRef.current))
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  }, [mode, paint])
+
+  useEffect(() => {
     if (loading || error) return
     if (mode === "card") {
-      posRef.current = CINEMA_SECONDS
-      setDeciseconds(Math.round(CINEMA_SECONDS * 10))
-      paint(CINEMA_SECONDS)
+      posRef.current = CARD_TIME
+      setDeciseconds(Math.round(CARD_TIME * 10))
+      paint(CARD_TIME)
       return
     }
     posRef.current = 0
@@ -221,6 +335,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   /* -------------------------------- controls ----------------------------- */
 
   const restart = useCallback(() => {
+    if (downloadingRef.current) return
     if (mode === "card") {
       setMode("cinematic")
       return
@@ -235,7 +350,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   }, [mode, paint, startLoop])
 
   const togglePlay = useCallback(() => {
-    if (mode === "card") return
+    if (downloadingRef.current || mode === "card") return
     if (playingRef.current) {
       playingRef.current = false
       setPlaying(false)
@@ -263,18 +378,27 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
   const baseName = `replay-${trade.accountLabel}-${(trade.entryTime ?? "trade").slice(0, 10)}`
 
   const exportPng = useCallback(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    paint(CINEMA_SECONDS)
-    canvas.toBlob((blob) => {
+    const frame = frameRef.current
+    if (!frame) return
+    // Render the poster at the real 9:16 stage, independent of the on-screen box.
+    const off = document.createElement("canvas")
+    off.width = W
+    off.height = H
+    const ctx = off.getContext("2d")
+    if (!ctx) {
+      setStatus("PNG export failed")
+      return
+    }
+    renderCinema(ctx, frame, CARD_TIME)
+    off.toBlob((blob) => {
       if (!blob) {
         setStatus("PNG export failed")
         return
       }
       download(blob, `${baseName}.png`)
-      setStatus("Card PNG saved")
+      setStatus(`Card PNG saved · ${sizeLabel(blob.size)} · ${W}×${H}`)
     }, "image/png")
-  }, [baseName, download, paint])
+  }, [baseName, download])
 
   const exportVideo = useCallback(async () => {
     const canvas = canvasRef.current
@@ -298,10 +422,10 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
     try {
       const stream = canvas.captureStream(30)
       streamRef.current = stream
-      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 9_000_000 })
+      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12_000_000 })
       recorderRef.current = recorder
       recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data)
+        if (event.data && event.data.size > 0) chunksRef.current.push(event.data)
       }
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop())
@@ -309,30 +433,77 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         if (closedRef.current) {
           chunksRef.current = []
           downloadingRef.current = false
+          setRecording(false)
           return
         }
-        const blob = new Blob(chunksRef.current, { type: mime })
-        const ext = mime.includes("mp4") ? "mp4" : "webm"
-        download(blob, `${baseName}.${ext}`)
-        setRecording(false)
-        downloadingRef.current = false
-        setStatus(`Saved ${ext.toUpperCase()} · ${(blob.size / 1_048_576).toFixed(1)} MB`)
+        void (async () => {
+          const finish = () => {
+            downloadingRef.current = false
+            setRecording(false)
+          }
+          try {
+            const blob = new Blob(chunksRef.current, { type: mime })
+            chunksRef.current = []
+            const ext = mime.includes("mp4") ? "mp4" : "webm"
+            // A recorder that produced nothing useful must not report a size and
+            // look like success: check the file the browser just wrote.
+            const meta = await probeVideo(blob)
+            if (closedRef.current) {
+              finish()
+              return
+            }
+            const usable = blob.size > 24_000 && meta != null && meta.played && meta.width > 0 && meta.height > 0
+            if (!usable) {
+              finish()
+              setStatus(
+                meta == null
+                  ? `Recording could not be played back (${sizeLabel(blob.size)}) — saved the card PNG instead`
+                  : `Recording came back ${sizeLabel(blob.size)} but did not play — saved the card PNG instead`,
+              )
+              exportPng()
+              return
+            }
+            download(blob, `${baseName}.${ext}`)
+            finish()
+            const duration = meta.duration > 0.5 ? ` · ${meta.duration.toFixed(1)} s` : ""
+            setStatus(`Saved ${ext.toUpperCase()} · ${sizeLabel(blob.size)} · ${meta.width}×${meta.height}${duration} · playback verified`)
+          } catch {
+            finish()
+            setStatus("Recording could not be verified — saved the card PNG instead")
+            exportPng()
+          }
+        })()
       }
       posRef.current = 0
       lastCueRef.current = -1
       playingRef.current = true
       setPlaying(true)
       if (rafRef.current == null) startLoop()
-      recorder.start()
+      // Timeslice: hand over chunks as they are produced, so a dropped final
+      // flush cannot leave an empty file behind.
+      recorder.start(250)
       setRecording(true)
       setStatus("Recording the cinematic…")
       setTimeout(() => {
         if (recorder.state !== "inactive") recorder.stop()
       }, CINEMA_SECONDS * 1000 + 500)
     } catch {
+      const active = recorderRef.current
+      if (active && active.state !== "inactive") {
+        active.onstop = null
+        active.ondataavailable = null
+        try {
+          active.stop()
+        } catch {
+          // The recorder may already have failed.
+        }
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop())
+      streamRef.current = null
       setRecording(false)
       downloadingRef.current = false
-      setStatus("Recording failed")
+      setStatus("Recording failed — saved the card PNG instead")
+      exportPng()
     }
   }, [baseName, download, exportPng, recording, startLoop])
 
@@ -376,7 +547,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
     [],
   )
 
-  const progress = Math.min(1, deciseconds / (CINEMA_SECONDS * 10))
+  const progress = mode === "card" ? 1 : Math.min(1, deciseconds / (CINEMA_SECONDS * 10))
 
   return (
     <div
@@ -402,9 +573,9 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 items-center justify-center">
-        <div className="relative h-full max-h-full" style={{ aspectRatio: "9 / 16", maxWidth: "100%" }}>
-          <canvas ref={canvasRef} className="h-full w-full rounded-xl bg-[#050807]" style={{ aspectRatio: "9 / 16" }} />
+      <div className="relative min-h-0 w-full flex-1 overflow-hidden">
+        <div className="absolute inset-0">
+          <canvas ref={canvasRef} className="block h-full w-full bg-[#050807]" />
           {loading ? (
             <div className="absolute inset-0 flex items-center justify-center font-mono text-xs uppercase tracking-widest text-[#2EF58A]">
               Loading candles…
@@ -432,10 +603,10 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
-              <button type="button" onClick={restart} disabled={loading || Boolean(error)} className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#2EF58A]/60 hover:text-white disabled:opacity-40">
+              <button type="button" onClick={restart} disabled={loading || Boolean(error) || recording} className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#2EF58A]/60 hover:text-white disabled:opacity-40">
                 ⟲ Restart
               </button>
-              <button type="button" onClick={togglePlay} disabled={loading || Boolean(error) || mode === "card"} className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#2EF58A]/60 hover:text-white disabled:opacity-40">
+              <button type="button" onClick={togglePlay} disabled={loading || Boolean(error) || mode === "card" || recording} className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#2EF58A]/60 hover:text-white disabled:opacity-40">
                 {playing ? "❚❚ Pause" : "▶ Play"}
               </button>
               <button type="button" onClick={() => void toggleAudio()} aria-pressed={audioOn} className={`rounded-md border px-2 py-1 ${audioOn ? "border-[#2EF58A]/60 bg-[#2EF58A]/10 text-[#2EF58A]" : "border-[#263449] bg-[#121826] text-[#7b8a9d] hover:text-white"}`}>
