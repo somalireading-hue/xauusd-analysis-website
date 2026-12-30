@@ -2,8 +2,8 @@
  * Supabase persistence & ingestion orchestration for gold_venue_bars_5m.
  *
  * - Read path (`fetchLatestGoldVenueBars`) reads ONLY from Supabase (zero upstream API calls).
- * - Verified-only publication: current-UTC-day buckets are held back on both
- *   read and write paths until they become prior-day bars (see math.ts cutoff).
+ * - Verified-only publication: forming 5m buckets are held back on both
+ *   read and write paths; every elapsed bucket is eligible (see math.ts cutoff).
  * - Write path (`ingestGoldVenueBars`) fetches closed 5m bars, seeds causal baselines
  *   from Supabase rolling history (paginated past PostgREST's 1000-row limit), computes
  *   metrics/regimes, upserts rows, and runs `prune_gold_venue_bars_5m()` daily when UTC
@@ -15,7 +15,7 @@ import {
   computeGoldVenueBars,
   getGldOzPerShare,
   isVerifiedBucket,
-  startOfUtcDayMs,
+  verifiedCutoffMs,
 } from "./math"
 import { fetchAllVenueBars, type FetchLike } from "./providers"
 import type {
@@ -129,8 +129,7 @@ function normalizeRow(raw: Record<string, unknown>): GoldVenueBarRow {
 
 /**
  * Read latest VERIFIED bars from Supabase only (never hits upstream APIs).
- * Buckets on/after the current UTC day are held back until they can be
- * verified as prior-day closed bars (see `verifiedCutoffMs` in math.ts).
+ * The bucket containing `now` is held back; all elapsed 5m buckets are eligible.
  */
 export async function fetchLatestGoldVenueBars(
   supabase: SupabaseClient | null,
@@ -140,7 +139,7 @@ export async function fetchLatestGoldVenueBars(
   const safeLimit = clampLimit(limit, 120)
   const gldOzPerShare = getGldOzPerShare()
   const nowMs = now.getTime()
-  const verifiedBeforeIso = new Date(startOfUtcDayMs(nowMs)).toISOString()
+  const verifiedBeforeIso = new Date(verifiedCutoffMs(nowMs)).toISOString()
 
   if (!supabase) {
     return {
@@ -176,7 +175,7 @@ export async function fetchLatestGoldVenueBars(
 
     const rows = (Array.isArray(data) ? data : [])
       .map((item) => normalizeRow(item as unknown as Record<string, unknown>))
-      // Defense in depth: never publish current-UTC-day (unverified) buckets.
+      // Defense in depth: never publish a bucket whose interval is still forming.
       .filter((row) => isVerifiedBucket(row.bucket_ts, nowMs))
       .reverse() // Ascending chronological order for charts and rolling inspection.
 
@@ -345,15 +344,14 @@ export async function ingestGoldVenueBars(options: IngestOptions): Promise<GoldI
     }
   }
 
-  // Verified-only publication: hold back the current UTC day's bars until
-  // they roll into prior-day closed bars that can be verified. They are
-  // picked up by a later ingest once the UTC day boundary passes.
-  const verifiedBeforeIso = new Date(startOfUtcDayMs(now.getTime())).toISOString()
+  // Verified-only publication: hold back only the forming 5m bucket. Elapsed
+  // same-day bars are safe to publish and keep venue prices synchronized.
+  const verifiedBeforeIso = new Date(verifiedCutoffMs(now.getTime())).toISOString()
   const verifiedMerged = fetched.merged.filter((bar) => bar.bucketTs < verifiedBeforeIso)
   const heldBackCount = fetched.merged.length - verifiedMerged.length
   if (heldBackCount > 0) {
     warnings.push(
-      `held back ${heldBackCount} current-UTC-day bar(s) pending verification (eligible from ${verifiedBeforeIso})`,
+      `held back ${heldBackCount} forming 5m bar(s) pending close (eligible from ${verifiedBeforeIso})`,
     )
   }
   if (verifiedMerged.length === 0) {

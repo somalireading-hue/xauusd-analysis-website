@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { floorTo5mBucket, INTERVAL_MS, INTERVAL_SECONDS } from "./math"
 import { getPythonServiceHeaders, getPythonServiceUrl } from "../service"
+import { readCtraderM5Bars } from "../ctraderSpot"
 import type {
   FuturesVenueBar,
   GldVenueBar,
@@ -220,7 +221,7 @@ function parsePythonModule2Bars(payload: unknown, nowMs: number): SpotVenueBar[]
   return [...dedupe.values()].sort((a, b) => a.bucketTs.localeCompare(b.bucketTs))
 }
 
-/** Spot XAU/USD adapter: Twelve Data -> cTrader database M5 -> Python /api/module2 -> Supabase cached 5m -> Yahoo XAUUSD=X. */
+/** Spot XAU/USD adapter: Twelve Data -> cTrader M5/complete-M1 tail -> Python /api/module2 -> Supabase cached 5m -> Yahoo XAUUSD=X. */
 export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise<VenueFetchResult<SpotVenueBar>> {
   const started = Date.now()
   const fetchFn = options.fetchFn ?? fetch
@@ -245,70 +246,32 @@ export async function fetchSpotVenueBars(options: ProviderOptions = {}): Promise
     }
   }
 
-  // 2) cTrader spot M5 from the analysis candles table (the site's primary spot source).
-  //    The M5 volume there is tick activity, so tickCount is carried through and the
-  //    spot intensity is labeled a quote-activity proxy (tick_count convention).
-  //    Paginate past PostgREST's default 1000-row cap, ordering descending first so
-  //    the newest bars are never silently truncated.
+  // 2) Use the same cTrader reader as the dashboard charts: stored M5 history
+  //    selected from one environment plus complete five-minute buckets from
+  //    the current M1 table. The old adapter read only the stale analysis M5
+  //    table, so spot prices disappeared while live M1 quotes kept moving.
+  //    Volume remains broker tick activity, never futures volume.
   if (options.supabase) {
     try {
-      const sinceIso = new Date(nowMs - 10 * 86_400_000).toISOString()
-      const pageSize = 1000
-      const maxPages = 5
-      const rawRows: Record<string, unknown>[] = []
-      let queryError: string | null = null
-
-      for (let page = 0; page < maxPages; page++) {
-        const from = page * pageSize
-        const to = from + pageSize - 1
-        const { data, error } = await options.supabase
-          .from("xauusd_analysis_candles")
-          .select("ts,o,h,l,c,activity")
-          .eq("source", "ctrader")
-          .in("environment", ["demo", "live", "independent"])
-          .eq("symbol", "XAUUSD")
-          .eq("period", "M5")
-          .gte("ts", sinceIso)
-          .order("ts", { ascending: false })
-          .range(from, to)
-        if (error) {
-          queryError = String((error as { message?: unknown }).message ?? "query failed").slice(0, 120)
-          break
-        }
-        const batch = Array.isArray(data) ? (data as Record<string, unknown>[]) : []
-        rawRows.push(...batch)
-        if (batch.length < pageSize) break
-      }
-
-      if (!queryError && rawRows.length > 0) {
-        const dedupe = new Map<string, SpotVenueBar>()
-        for (const r of rawRows) {
-          const ms = Date.parse(String(r.ts ?? ""))
-          if (!Number.isFinite(ms) || ms + INTERVAL_MS > nowMs) continue
-          const open = Number(r.o)
-          const high = Number(r.h)
-          const low = Number(r.l)
-          const close = Number(r.c)
-          if (!validOhlc(open, high, low, close)) continue
-          const bucketTs = floorTo5mBucket(ms)
-          dedupe.set(bucketTs, {
-            bucketTs,
-            open,
-            high,
-            low,
-            close,
-            tickCount: finiteNonNeg(r.activity),
-          })
-        }
-        const bars = [...dedupe.values()].sort((a, b) => a.bucketTs.localeCompare(b.bucketTs))
+      const stored = await readCtraderM5Bars(options.supabase, nowMs, 5000)
+      if (stored.error) {
+        errors.push(`ctrader-db: ${safeError(new Error(stored.error))}`)
+      } else {
+        const bars: SpotVenueBar[] = stored.bars
+          .filter((bar) => bar.time % INTERVAL_SECONDS === 0 && bar.time + INTERVAL_SECONDS <= Math.floor(nowMs / 1000))
+          .map((bar) => ({
+            bucketTs: floorTo5mBucket(bar.time * 1000),
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            tickCount: finiteNonNeg(bar.volume),
+          }))
+          .filter((bar) => validOhlc(bar.open, bar.high, bar.low, bar.close))
         if (bars.length > 0) {
           return { venue: "spot", ok: true, provider: "ctrader-db", bars, error: null, durationMs: Date.now() - started }
         }
-        errors.push("ctrader-db: empty bars")
-      } else if (queryError) {
-        errors.push(`ctrader-db: ${queryError}`)
-      } else {
-        errors.push("ctrader-db: no rows")
+        errors.push("ctrader-db: no closed bars")
       }
     } catch (err) {
       errors.push(`ctrader-db: ${safeError(err)}`)

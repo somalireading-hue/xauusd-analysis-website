@@ -239,7 +239,7 @@ export default function GoldIntensityPanel({
         {latest ? (
           <span>
             <strong>Data through:</strong> {formatUtcTime(latest.bucket_ts)} · {formatEatTime(latest.bucket_ts)}
-            <small> (current UTC day held back)</small>
+            <small> (forming 5m bar held back)</small>
           </span>
         ) : (
           <span>

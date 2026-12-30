@@ -19,7 +19,7 @@ function secretsEqual(expected: string, received: string): boolean {
  * Triggered every 5 minutes by an external free scheduler (or once/day on Vercel Hobby)
  * with `Authorization: Bearer ${process.env.CRON_SECRET}`.
  *
- * Fetches latest closed 5m bars across venues (4000ms timeout per provider),
+ * Fetches latest fully closed 5m bars across venues (4000ms timeout per provider),
  * computes V_m, I_m, R_m, basisUsd, LBMA flags, and AMD regime, upserts into
  * `gold_venue_bars_5m`, and runs `prune_gold_venue_bars_5m()` when UTC hour === 0 && minute < 10.
  */

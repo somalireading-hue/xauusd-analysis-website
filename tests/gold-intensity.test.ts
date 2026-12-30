@@ -26,7 +26,7 @@ import {
   mergeVenueBars,
   parseYahooChartBars,
 } from "../lib/gold-intensity/providers"
-import { clampLimit, shouldRunDailyPrune } from "../lib/gold-intensity/store"
+import { clampLimit, fetchLatestGoldVenueBars, shouldRunDailyPrune } from "../lib/gold-intensity/store"
 
 test("COMEX futures V_m, I_m, and avgSizeOz cover EXACT_PRINT and BAR_PROXY modes", () => {
   // EXACT_PRINT: exact sum of individual prints in troy oz
@@ -576,45 +576,42 @@ test("Gold intensity API routes fail closed on missing secrets and never hit ups
   }
 })
 
-test("spot venue bars come from cTrader M5 table when Twelve Data is unconfigured", async () => {
-  const calls: { table?: string; select?: string; eqs: [string, unknown][] } = { eqs: [] }
-  const rows = [
-    { ts: "2026-12-24T17:55:00.000Z", o: 3628.46, h: 3632.8, l: 3628.1, c: 3629.92, activity: 1206 },
-    { ts: "2026-12-24T18:00:00.000Z", o: 3630.0, h: 3633.0, l: 3629.0, c: 3631.4, activity: 1068 },
-    // Forming bar — must be excluded (bucket end is after nowMs).
-    { ts: "2026-12-24T18:05:00.000Z", o: 3631.0, h: 3632.0, l: 3630.0, c: 3631.5, activity: 10 },
+test("spot venue bars use cTrader M5 plus the complete current M1 tail", async () => {
+  const calls: { tables: string[]; selects: string[]; eqs: [string, unknown][] } = { tables: [], selects: [], eqs: [] }
+  const analysisRows = [
+    { ts: "2026-12-24T17:55:00.000Z", o: 3628.46, h: 3632.8, l: 3628.1, c: 3629.92, activity: 1206, environment: "demo" },
+    // This stale stored close is replaced by the complete M1-derived bucket.
+    { ts: "2026-12-24T18:00:00.000Z", o: 3630.0, h: 3633.0, l: 3629.0, c: 3631.4, activity: 1068, environment: "demo" },
+    // Forming stored bar — must be excluded (bucket end is after nowMs).
+    { ts: "2026-12-24T18:05:00.000Z", o: 3631.0, h: 3632.0, l: 3630.0, c: 3631.5, activity: 10, environment: "demo" },
   ]
-  const builder: Record<string, unknown> = {
-    select(cols: string) {
-      calls.select = cols
-      return builder
-    },
-    eq(col: string, val: unknown) {
-      calls.eqs.push([col, val])
-      return builder
-    },
-    in() {
-      return builder
-    },
-    gte() {
-      return builder
-    },
-    order() {
-      return builder
-    },
-    limit() {
-      return builder
-    },
-    range() {
-      return builder
-    },
-    then(onFulfilled: (v: { data: unknown[]; error: null }) => unknown) {
-      return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
-    },
-  }
+  const m1Rows = Array.from({ length: 5 }, (_, minute) => ({
+    ts: new Date(Date.parse("2026-12-24T18:00:00.000Z") + minute * 60_000).toISOString(),
+    o: 3630,
+    h: 3632,
+    l: 3629,
+    c: 3630 + minute * 0.1,
+    volume: 100 + minute,
+  }))
   const fakeSupabase = {
     from(table: string) {
-      calls.table = table
+      calls.tables.push(table)
+      const rows = table === "xauusd_candles" ? m1Rows : table === "xauusd_analysis_candles" ? analysisRows : []
+      const builder: Record<string, unknown> = {
+        select(cols: string) {
+          calls.selects.push(cols)
+          return builder
+        },
+        eq(col: string, val: unknown) {
+          calls.eqs.push([col, val])
+          return builder
+        },
+        order() { return builder },
+        limit() { return builder },
+        then(onFulfilled: (v: { data: unknown[]; error: null }) => unknown) {
+          return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
+        },
+      }
       return builder
     },
   } as never
@@ -627,38 +624,56 @@ test("spot venue bars come from cTrader M5 table when Twelve Data is unconfigure
 
   assert.equal(result.ok, true)
   assert.equal(result.provider, "ctrader-db")
-  assert.equal(calls.table, "xauusd_analysis_candles")
-  assert.match(calls.select ?? "", /activity/)
-  assert.deepEqual(
-    calls.eqs.filter(([c]) => c === "period" || c === "source" || c === "symbol"),
-    [
-      ["source", "ctrader"],
-      ["symbol", "XAUUSD"],
-      ["period", "M5"],
-    ],
-  )
+  assert.ok(calls.tables.includes("xauusd_analysis_candles"))
+  assert.ok(calls.tables.includes("xauusd_candles"))
+  assert.ok(calls.selects.some((cols) => /activity/.test(cols)))
   assert.equal(result.bars.length, 2)
   assert.equal(result.bars[1].bucketTs, "2026-12-24T18:00:00.000Z")
-  assert.equal(result.bars[1].close, 3631.4)
-  assert.equal(result.bars[1].tickCount, 1068)
+  assert.equal(result.bars[1].close, 3630.4)
+  assert.equal(result.bars[1].tickCount, 510)
 })
 
-test("verified cutoff holds back the current UTC day until prior-day verification", () => {
+test("verified cutoff holds back only the currently forming 5m bucket", () => {
   const nowMs = Date.parse("2026-12-26T02:56:00.000Z")
   assert.equal(startOfUtcDayMs(nowMs), Date.parse("2026-12-26T00:00:00.000Z"))
-  assert.equal(verifiedCutoffMs(nowMs), Date.parse("2026-12-26T00:00:00.000Z"))
+  assert.equal(verifiedCutoffMs(nowMs), Date.parse("2026-12-26T02:55:00.000Z"))
 
-  // Prior UTC day buckets are verified; today's buckets are held back.
+  // Same-day closed buckets are publishable; the forming bucket is not.
   assert.equal(isVerifiedBucket("2026-12-25T23:55:00.000Z", nowMs), true)
-  assert.equal(isVerifiedBucket("2026-12-26T00:00:00.000Z", nowMs), false)
+  assert.equal(isVerifiedBucket("2026-12-26T00:00:00.000Z", nowMs), true)
+  assert.equal(isVerifiedBucket("2026-12-26T02:50:00.000Z", nowMs), true)
   assert.equal(isVerifiedBucket("2026-12-26T02:55:00.000Z", nowMs), false)
-
-  // Once the next UTC day starts, the held-back day becomes verified.
-  const nextDayMs = Date.parse("2026-12-27T00:01:00.000Z")
-  assert.equal(isVerifiedBucket("2026-12-26T02:55:00.000Z", nextDayMs), true)
+  assert.equal(isVerifiedBucket("2026-12-26T03:00:00.000Z", nowMs), false)
+  assert.equal(isVerifiedBucket("2026-12-26T02:51:00.000Z", nowMs), false)
 })
 
-test("computeGoldVenueBars with nowMs drops current-UTC-day bars but keeps verified prior bars", () => {
+test("latest Gold bars query and filter allow same-day closed rows but not forming rows", async () => {
+  const now = new Date("2026-12-26T02:56:00.000Z")
+  const rows = [
+    { bucket_ts: "2026-12-26T00:05:00.000Z", spot_close: 3634 },
+    { bucket_ts: "2026-12-26T02:55:00.000Z", spot_close: 3635 },
+  ]
+  let cutoff: string | null = null
+  const builder: Record<string, unknown> = {
+    select() { return builder },
+    lt(_column: string, value: string) { cutoff = value; return builder },
+    order() { return builder },
+    limit() { return builder },
+    then(onFulfilled: (value: { data: unknown[]; error: null }) => unknown) {
+      // Return both rows deliberately: the application filter is defense in depth.
+      return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
+    },
+  }
+  const result = await fetchLatestGoldVenueBars({ from: () => builder } as never, 120, now)
+
+  assert.equal(cutoff, "2026-12-26T02:55:00.000Z")
+  assert.equal(result.ok, true)
+  assert.equal(result.count, 1)
+  assert.equal(result.latest?.bucket_ts, "2026-12-26T00:05:00.000Z")
+  assert.equal(result.latest?.spot_close, 3634)
+})
+
+test("computeGoldVenueBars with nowMs keeps elapsed same-day bars", () => {
   const raw = [
     {
       bucketTs: "2026-12-25T23:55:00.000Z",
@@ -675,7 +690,7 @@ test("computeGoldVenueBars with nowMs drops current-UTC-day bars but keeps verif
       futuresTradeCount: null,
     },
     {
-      // Today (relative to nowMs) — must be excluded even though closed.
+      // Same-day closed bucket — eligible as soon as its five minutes elapsed.
       bucketTs: "2026-12-26T00:05:00.000Z",
       spotOpen: 3634,
       spotHigh: 3636,
@@ -692,10 +707,14 @@ test("computeGoldVenueBars with nowMs drops current-UTC-day bars but keeps verif
   ]
   const nowMs = Date.parse("2026-12-26T02:56:00.000Z")
   const gated = computeGoldVenueBars(raw, { nowMs })
-  assert.equal(gated.length, 1)
+  assert.equal(gated.length, 2)
   assert.equal(gated[0].bucket_ts, "2026-12-25T23:55:00.000Z")
   assert.equal(gated[0].futures_vol_oz, 12000)
   assert.equal(gated[0].avg_size_oz, null) // no trade count supplied
+  assert.equal(gated[1].bucket_ts, "2026-12-26T00:05:00.000Z")
+  assert.equal(gated[1].futures_vol_oz, 6000)
+  const forming = { ...raw[1], bucketTs: "2026-12-26T02:55:00.000Z" }
+  assert.equal(computeGoldVenueBars([forming], { nowMs }).length, 0)
 
   // Without nowMs the pure math path computes every supplied bar.
   const ungated = computeGoldVenueBars(raw)
