@@ -196,7 +196,7 @@ export async function pickCtraderEnvironment(supabase: any, period: string): Pro
 
 export async function readCtraderAnalysisBars(
   supabase: any,
-  period: "H1" | "M5",
+  period: "H1" | "M5" | "M15",
   limit: number,
 ): Promise<{ bars: SpotBar[]; environment: string | null; error: string | null }> {
   const environment = await pickCtraderEnvironment(supabase, period)

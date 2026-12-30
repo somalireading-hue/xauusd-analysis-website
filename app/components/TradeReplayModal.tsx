@@ -178,8 +178,11 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
           stakeUsd: stake,
           status: trade.status,
           exitTimeMs: exitMs,
-          exitPrice: trade.exitPrice ?? trade.markPrice,
+          exitPrice: trade.status === "closed" ? (trade.exitPrice ?? trade.markPrice) : null,
           exitReason: trade.exitReason ?? null,
+          pnl: trade.pnl,
+          pnlR: trade.pnlR,
+          markPrice: trade.markPrice,
           callout: `${trade.strategyName} · ${trade.direction === "bullish" ? "long" : "short"}`,
           update: trade.pnlR != null ? `now ${trade.pnlR >= 0 ? "+" : "−"}${Math.abs(trade.pnlR).toFixed(2)}R` : null,
         })

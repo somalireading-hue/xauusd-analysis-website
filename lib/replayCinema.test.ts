@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { H, W, measureFrame, playAt, prepare, project, stageFor, viewAt } from "./replayCinema"
+import { H, W, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, viewAt } from "./replayCinema"
 import { buildScene, mulberry32, pnlAt, type Scene } from "./replayScene"
 import type { ReplayBar } from "./replayModel"
 
@@ -142,4 +142,41 @@ test("the on-screen stage keeps the available box ratio for wide and tall layout
     assert.ok(stage.w >= W - 1e-9)
     assert.ok(stage.h >= H - 1e-9)
   }
+})
+
+test("price-tag layout keeps every tag inside the rail and out of its neighbours", () => {
+  const laidOut = layoutPriceTags([
+    { id: "a", desiredY: 100, height: 40 },
+    { id: "b", desiredY: 105, height: 50 },
+    { id: "c", desiredY: 110, height: 60 },
+    { id: "d", desiredY: 900, height: 54 },
+  ], 20, 1000, 8)
+  for (let i = 0; i < laidOut.length; i += 1) {
+    assert.ok(laidOut[i].y >= 20)
+    assert.ok(laidOut[i].y + laidOut[i].height <= 1000)
+    if (i > 0) assert.ok(laidOut[i].y >= laidOut[i - 1].y + laidOut[i - 1].height + 8)
+  }
+})
+
+test("the gold marker waits for its candle wick and the payoff sentence uses UTC", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 101, l: 99, c: 100 },
+    { t: T0 + HOUR, o: 100, h: 102, l: 90, c: 95 },
+    { t: T0 + 2 * HOUR, o: 95, h: 96, l: 80, c: 90 },
+  ]
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars, entryIndex: 0, entryPrice: 100, entryTimeMs: T0,
+    stopPrice: 110, targetPrice: 90, quantity: 2, stakeUsd: 100, status: "closed",
+    exitTimeMs: bars[2].t, exitPrice: 105, exitReason: "SL", callout: "loss",
+  })
+  assert.equal(scene.bestExit?.barIndex, 1)
+  const frame = prepare(scene)
+  const start = frame.formStart[1]
+  assert.equal(bestExitReached(frame, start, playAt(frame, start)), false)
+  assert.equal(bestExitReached(frame, start + frame.formDur[1] + 0.01, playAt(frame, start + frame.formDur[1] + 0.01)), true)
+  assert.equal(bestExitSentence(scene), "Best exit: +$20.00 at 90.00, 01:00 UTC (hindsight)")
+  scene.bestExit = null
+  scene.bestExitNeverInProfit = true
+  assert.equal(bestExitSentence(scene), "Best exit: Never in profit (hindsight)")
 })

@@ -20,6 +20,7 @@
  */
 
 import { T, CINEMA_SECONDS, cinemaPhaseAt, clamp, ease, mix, mulberry32, pnlAt, type Scene } from "./replayScene"
+import { formatHoldDuration } from "./replayModel"
 
 export const W = 1080
 export const H = 1920
@@ -159,6 +160,43 @@ export function project(view: View, index: number, price: number, stage?: Stage)
   const cos = Math.cos(view.rot)
   const sin = Math.sin(view.rot)
   return { x: w / 2 + (wx * cos - wy * sin), y: h / 2 + (wx * sin + wy * cos) }
+}
+
+/**
+ * Resolve the right-hand price rail without allowing tags to collide with one
+ * another. `desiredY` is the projected centre; `y` in the result is the tag's
+ * top edge. The caller supplies a top bound below the P&L and a bottom bound
+ * above the footer, so the layout cannot drift into either readout.
+ */
+export function layoutPriceTags<T extends { desiredY: number; height: number }>(
+  items: T[],
+  minY: number,
+  maxY: number,
+  gap = 8,
+): Array<T & { y: number }> {
+  if (!items.length) return []
+  const ordered = [...items].sort((a, b) => a.desiredY - b.desiredY)
+  const placed = ordered.map((item) => ({
+    ...item,
+    y: clamp(item.desiredY - item.height / 2, minY, Math.max(minY, maxY - item.height)),
+  }))
+  for (let i = 1; i < placed.length; i += 1) {
+    placed[i].y = Math.max(placed[i].y, placed[i - 1].y + placed[i - 1].height + gap)
+  }
+  // If the last tag was pushed below the footer, work backwards from the
+  // bottom and then make one final forward pass. There are only nine tags and
+  // the design stage is at least 1920px high, so this always has enough room.
+  const last = placed.length - 1
+  if (placed[last].y + placed[last].height > maxY) {
+    for (let i = last; i >= 0; i -= 1) {
+      const limit = i === last ? maxY - placed[i].height : placed[i + 1].y - gap - placed[i].height
+      placed[i].y = Math.max(minY, Math.min(placed[i].y, limit))
+    }
+    for (let i = 1; i < placed.length; i += 1) {
+      placed[i].y = Math.max(placed[i].y, placed[i - 1].y + placed[i - 1].height + gap)
+    }
+  }
+  return placed
 }
 
 /* --------------------------------- frame --------------------------------- */
@@ -503,6 +541,270 @@ function barInk(frame: Frame, i: number, t: number, play: Play) {
   return { open, close, high, low, pop, forming }
 }
 
+/** True once the forming wick has actually reached the saved extreme. */
+export function bestExitReached(frame: Frame, t: number, play: Play): boolean {
+  const best = frame.scene.bestExit
+  if (!best || frame.scene.finalPnl >= 0 || t >= T.payoffIn || play.index < best.barIndex) return false
+  if (play.index > best.barIndex) return true
+  const ink = barInk(frame, best.barIndex, t, play)
+  if (!ink) return false
+  const epsilon = Math.max(1e-7, Math.abs(best.price) * 1e-9)
+  return frame.scene.direction === "bearish"
+    ? ink.low <= best.price + epsilon
+    : ink.high >= best.price - epsilon
+}
+
+function utcClock(ms: number): string {
+  const date = new Date(ms)
+  if (!Number.isFinite(date.getTime())) return "—"
+  return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`
+}
+
+function signedR(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return "— R"
+  return `${value >= 0 ? "+" : "−"}${Math.abs(value).toFixed(2)} R`
+}
+
+export function bestExitSentence(scene: Scene): string | null {
+  if (scene.finalPnl >= 0) return null
+  if (scene.bestExit) {
+    return `Best exit: +$${scene.bestExit.pnl.toFixed(2)} at ${scene.bestExit.price.toFixed(2)}, ${utcClock(scene.bestExit.timeMs)} (hindsight)`
+  }
+  if (scene.bestExitNeverInProfit) return "Best exit: Never in profit (hindsight)"
+  return "Best exit: unavailable (hindsight)"
+}
+
+/** Gold hindsight marker, anchored to the source candle rather than the HUD. */
+function drawBestExitMarker(ctx: C2D, view: View, frame: Frame, t: number, play: Play) {
+  const best = frame.scene.bestExit
+  if (!best || !bestExitReached(frame, t, play)) return
+  const projected = project(view, best.barIndex, best.price)
+  // A candle that has scrolled horizontally away must not leave a pill floating
+  // over unrelated price action. Vertical edge pins remain useful and honest.
+  if (projected.x < 0 || projected.x > SW) return
+  const anchorX = clamp(projected.x, 24, SW - 24)
+  const anchorLimit = SH - 180
+  const anchorY = clamp(projected.y, HUD_BOTTOM + 24, anchorLimit)
+  const verticalEdge = projected.y < HUD_BOTTOM + 24 || projected.y > anchorLimit
+
+  ctx.save()
+  ctx.strokeStyle = YELLOW
+  ctx.fillStyle = YELLOW
+  ctx.shadowColor = YELLOW
+  ctx.shadowBlur = 24
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.arc(anchorX, anchorY, 15, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(anchorX, anchorY - 25)
+  ctx.lineTo(anchorX + 9, anchorY)
+  ctx.lineTo(anchorX, anchorY + 25)
+  ctx.lineTo(anchorX - 9, anchorY)
+  ctx.closePath()
+  ctx.fill()
+  if (verticalEdge) {
+    const up = projected.y < HUD_BOTTOM + 24
+    ctx.beginPath()
+    ctx.moveTo(anchorX, anchorY + (up ? -34 : 34))
+    ctx.lineTo(anchorX - 9, anchorY + (up ? -20 : 20))
+    ctx.lineTo(anchorX + 9, anchorY + (up ? -20 : 20))
+    ctx.closePath()
+    ctx.fill()
+  }
+  ctx.restore()
+
+  const title = `BEST EXIT +$${best.pnl.toFixed(2)} (${signedR(best.r)})`
+  const detail = `${utcClock(best.timeMs)} · ${best.price.toFixed(2)}`
+  const elapsed = `${formatHoldDuration(best.afterEntryMs)} after entry`
+  ctx.save()
+  ctx.font = MONO(28, 700)
+  const titleWidth = ctx.measureText(title).width
+  ctx.font = MONO(22, 600)
+  const detailWidth = Math.max(ctx.measureText(detail).width, ctx.measureText(elapsed).width)
+  const cardW = Math.min(560, SW - 300, Math.max(390, titleWidth + 42, detailWidth + 42))
+  const cardH = 132
+  const maxCardX = Math.max(20, SW - cardW - 310)
+  let cardX = anchorX + 44
+  // Leave the right rail clear; the marker card stays left of that rail.
+  if (cardX > maxCardX) cardX = anchorX - cardW - 44
+  cardX = clamp(cardX, 20, maxCardX)
+  // Place the card on the opposite side of the marker from the footer. This
+  // keeps both the gold anchor and its label readable when the source wick is
+  // near the bottom edge instead of stacking them on top of one another.
+  const cardGap = 56
+  const minCardY = HUD_BOTTOM + 20
+  const maxCardY = Math.max(minCardY, SH - 160 - cardH)
+  const aboveY = anchorY - cardGap - cardH
+  const belowY = anchorY + cardGap
+  const cardY = aboveY >= minCardY
+    ? Math.min(aboveY, maxCardY)
+    : belowY + cardH <= SH - 160
+      ? belowY
+      : clamp(anchorY - cardH / 2, minCardY, maxCardY)
+  const connectorY = cardY < anchorY ? cardY + cardH : cardY
+  const connectorX = clamp(anchorX, cardX + 20, cardX + cardW - 20)
+
+  ctx.strokeStyle = "rgba(255,210,63,0.8)"
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  ctx.moveTo(anchorX, anchorY)
+  ctx.lineTo(connectorX, connectorY)
+  ctx.stroke()
+
+  roundRect(ctx, cardX, cardY, cardW, cardH, 20)
+  ctx.fillStyle = "rgba(5,8,7,0.94)"
+  ctx.fill()
+  ctx.strokeStyle = "rgba(255,210,63,0.72)"
+  ctx.lineWidth = 2
+  ctx.stroke()
+  roundRect(ctx, cardX + 10, cardY + 10, cardW - 20, 56, 28)
+  ctx.fillStyle = YELLOW
+  ctx.fill()
+  ctx.fillStyle = "#171304"
+  ctx.font = fitFont(ctx, title, (size) => MONO(size, 700), 28, cardW - 28, 18)
+  ctx.textAlign = "center"
+  ctx.textBaseline = "middle"
+  ctx.fillText(title, cardX + cardW / 2, cardY + 39)
+  ctx.textAlign = "left"
+  ctx.textBaseline = "alphabetic"
+  ctx.fillStyle = INK
+  ctx.font = MONO(22, 600)
+  ctx.fillText(detail, cardX + 22, cardY + 91)
+  ctx.fillStyle = YELLOW
+  ctx.font = MONO(20, 600)
+  ctx.fillText(elapsed, cardX + 22, cardY + 118)
+  ctx.restore()
+}
+
+type PriceTagKind = "grey" | "live" | "entry" | "sl" | "tp"
+interface PriceTag {
+  id: string
+  label: string
+  kind: PriceTagKind
+  desiredY: number
+  height: number
+  offscreen: "up" | "down" | null
+}
+
+function greyPriceLevels(frame: Frame, t: number, play: Play): number[] {
+  // Context candles are known before the trade starts. Prefer that fixed range
+  // so the labels never leak the future exit range into the opening frame.
+  const values = frame.scene.bars
+    .slice(0, Math.max(0, frame.entryIndex))
+    .flatMap((bar) => [bar.l, bar.h])
+    .filter((value) => Number.isFinite(value) && value > 0)
+  if (values.length < 2) {
+    // With no context (entry on bar zero), use levels known at entry. This
+    // keeps the grey labels fixed instead of rewriting them on every tick.
+    const known = [frame.scene.entryPrice, frame.scene.stopPrice, frame.scene.targetPrice]
+      .filter((value): value is number => value != null && Number.isFinite(value) && value > 0)
+    if (known.length >= 2) values.push(...known)
+  }
+  if (values.length < 2) {
+    // If no levels are available, use only ink already formed as a last resort.
+    for (let index = 0; index <= Math.min(play.index, frame.exitIndex); index += 1) {
+      const ink = barInk(frame, index, t, play)
+      if (ink) values.push(ink.low, ink.high)
+    }
+  }
+  if (!values.length) values.push(play.price)
+  const low = Math.min(...values)
+  const high = Math.max(...values)
+  if (high - low < 0.01) {
+    const step = Math.max(0.01, Math.abs(play.price) * 0.001)
+    return [-2, -1, 0, 1, 2].map((multiplier) => Math.max(0.01, play.price + multiplier * step))
+  }
+  return Array.from({ length: 5 }, (_, index) => low + ((high - low) * (index + 1)) / 6)
+}
+
+/** Compact right-edge price tags; no full-width gridlines are drawn. */
+function drawPriceLevels(ctx: C2D, view: View, frame: Frame, t: number, play: Play) {
+  const { scene } = frame
+  let top = HUD_BOTTOM + 24
+  let bottom = SH - 100
+  const railLeft = SW - 300
+
+  // Preserve the existing bubble geometry. If one of those bubbles crosses the
+  // right rail, reserve its vertical band instead of moving or truncating it.
+  if (cinemaPhaseAt(t) === "callout" && SW * 0.875 >= railLeft) {
+    const width = SW * 0.75
+    const { height } = bubbleMetrics(ctx, scene.callout, width)
+    const y = clamp(SH - 170 - height / 2, HUD_BOTTOM + height / 2 + 12, SH - 120 - height / 2)
+    bottom = Math.min(bottom, y - (height * 1.15) / 2 - 12)
+  }
+  if (scene.update && t > T.calloutOut + 0.3 && t < T.calloutOut + 2.9 && SW * 0.96 >= railLeft) {
+    const { height } = bubbleMetrics(ctx, scene.update, SW * 0.68)
+    top = Math.max(top, HUD_BOTTOM + 10 + height * 1.15 + 12)
+  }
+  const tags: PriceTag[] = []
+  const add = (id: string, label: string, kind: PriceTagKind, index: number, price: number, height: number) => {
+    if (!Number.isFinite(price)) return
+    const projected = project(view, index, price)
+    if (!Number.isFinite(projected.y)) return
+    tags.push({
+      id, label, kind, desiredY: projected.y, height,
+      offscreen: projected.y < top ? "up" : projected.y > bottom ? "down" : null,
+    })
+  }
+  // Use the fractional playhead for live/grey tags so their anchors travel with
+  // the same continuous camera motion as the forming candle, not in bar jumps.
+  const currentIndex = Math.max(0, Math.min(play.index + play.frac, scene.exit.index))
+  greyPriceLevels(frame, t, play).forEach((price, index) => add(`grey-${index}`, price.toFixed(2), "grey", currentIndex, price, 40))
+  add("entry", `ENTRY ${scene.entryPrice.toFixed(2)}`, "entry", frame.entryIndex, scene.entryPrice, 54)
+  if (scene.stopPrice != null) add("sl", `SL ${scene.stopPrice.toFixed(2)}`, "sl", frame.exitIndex, scene.stopPrice, 54)
+  if (scene.targetPrice != null) add("tp", `TP ${scene.targetPrice.toFixed(2)}`, "tp", frame.exitIndex, scene.targetPrice, 54)
+  add("live", `LIVE ${play.price.toFixed(2)}`, "live", currentIndex, play.price, 58)
+
+  const laidOut = layoutPriceTags(tags, top, bottom, 8)
+  const right = SW - 20
+  for (const tag of laidOut) {
+    const color = tag.kind === "grey" ? DIM : tag.kind === "sl" ? RED : tag.kind === "tp" ? GREEN : tag.kind === "entry" ? "#00E5FF" : pnlAt(scene.entryPrice, play.price, scene.quantity, scene.direction) >= 0 ? GREEN : RED
+    const maxText = Math.min(230, SW * 0.26)
+    ctx.font = fitFont(ctx, tag.label, (size) => tag.kind === "grey" ? MONO(size, 600) : MONO(size, 700), tag.kind === "grey" ? 22 : 26, maxText, 16)
+    const textWidth = ctx.measureText(tag.label).width
+    const width = Math.min(maxText + 38, textWidth + (tag.offscreen ? 48 : 30))
+    const x = right - width
+    const y = tag.y
+    ctx.save()
+    ctx.globalAlpha = tag.kind === "grey" ? 0.78 : 1
+    roundRect(ctx, x, y, width, tag.height, tag.height / 2)
+    if (tag.kind === "live") {
+      ctx.fillStyle = color
+      ctx.shadowColor = color
+      ctx.shadowBlur = 20
+      ctx.fill()
+      ctx.shadowBlur = 0
+    } else {
+      ctx.fillStyle = tag.kind === "grey" ? "rgba(5,8,7,0.72)" : "rgba(5,8,7,0.9)"
+      ctx.fill()
+      ctx.strokeStyle = color
+      ctx.lineWidth = tag.kind === "grey" ? 1.5 : 2.5
+      ctx.stroke()
+    }
+    let textX = x + 15
+    if (tag.offscreen) {
+      const up = tag.offscreen === "up"
+      const arrowX = x + 14
+      const arrowY = y + tag.height / 2
+      ctx.fillStyle = color
+      ctx.beginPath()
+      ctx.moveTo(arrowX, arrowY + (up ? -8 : 8))
+      ctx.lineTo(arrowX - 7, arrowY + (up ? 5 : -5))
+      ctx.lineTo(arrowX + 7, arrowY + (up ? 5 : -5))
+      ctx.closePath()
+      ctx.fill()
+      textX = x + 28
+    }
+    ctx.fillStyle = tag.kind === "live" ? BG : color
+    ctx.font = fitFont(ctx, tag.label, (size) => tag.kind === "grey" ? MONO(size, 600) : MONO(size, 700), tag.kind === "grey" ? 22 : 26, width - (textX - x) - 10, 16)
+    ctx.textAlign = "left"
+    ctx.textBaseline = "middle"
+    ctx.fillText(tag.label, textX, y + tag.height / 2 + 1)
+    ctx.restore()
+  }
+}
+
 /**
  * Draw every bar that exists at t, with the newest one only part-built: its
  * close is the live price and its wick grows with it.
@@ -545,6 +847,7 @@ function drawCandles(ctx: C2D, view: View, frame: Frame, t: number, play: Play, 
     ctx.fill()
     ctx.restore()
   }
+  drawBestExitMarker(ctx, view, frame, t, play)
 }
 
 /* ---------------------------------- HUD ---------------------------------- */
@@ -894,6 +1197,15 @@ function drawEntryPin(ctx: C2D, view: View, frame: Frame, t: number, opts: { sca
   const pulse = 0.5 + 0.5 * Math.sin((t - T.entryIn) * 5.6)
   const offScreen = pin.x < 40 || pin.x > SW - 40 || pin.y < HUD_BOTTOM + 20 || pin.y > SH - 180
   if (offScreen) {
+    // The edge chip is only a fallback anchor. When the hindsight card is
+    // visible it can occupy the same lane, so yield rather than painting two
+    // labels through one another. The candle and any on-screen pin remain.
+    const best = scene.bestExit
+    const bestPlay = playAt(frame, t)
+    const bestProjected = best ? project(view, best.barIndex, best.price) : null
+    const bestCardVisible = best != null && bestProjected != null &&
+      bestProjected.x >= 0 && bestProjected.x <= SW && bestExitReached(frame, t, bestPlay)
+    if (bestCardVisible) return
     // The candle itself has scrolled away; keep the entry honest with an edge chip.
     const left = pin.x < SW / 2
     const y = clamp(pin.y, 470, SH - 120)
@@ -1198,7 +1510,8 @@ function drawRun(ctx: C2D, view: View, frame: Frame, t: number, play: Play) {
     const label = `${r >= 0 ? "+" : "−"}${Math.abs(r).toFixed(2)}R`
     ctx.font = MONO(36, 700)
     const w = ctx.measureText(label).width + 34
-    const pillX = clamp(p.x + 42, 40, Math.max(40, SW - w - 40))
+    // Keep the live R readout on the candle side, not underneath the right rail.
+    const pillX = clamp(p.x - w - 42, 40, Math.max(40, SW - w - 40))
     roundRect(ctx, pillX, p.y - 30, w, 60, 30)
     ctx.fillStyle = "rgba(5,8,7,0.88)"
     ctx.fill()
@@ -1437,6 +1750,15 @@ function drawPayoff(ctx: C2D, view: View, frame: Frame, t: number, play: Play) {
     SW / 2,
     SH * 0.67,
   )
+  const hindsight = bestExitSentence(scene)
+  if (hindsight) {
+    ctx.fillStyle = YELLOW
+    ctx.font = fitFont(ctx, hindsight, (size) => MONO(size, 600), 30, SW * 0.88, 18)
+    ctx.textAlign = "center"
+    // Keep the hindsight line below the entry anchor and above the footer;
+    // the payoff result remains the dominant central readout.
+    ctx.fillText(hindsight, SW / 2, SH * 0.80)
+  }
   ctx.restore()
 }
 
@@ -1520,6 +1842,13 @@ function render(ctx: C2D, frame: Frame, t: number) {
       dotGrid(ctx, 0.3, clamped)
       drawPayoff(ctx, view, frame, clamped, play)
       break
+  }
+
+  // This is the same render path used by MediaRecorder, so the right-hand
+  // levels are present in downloaded video as well as on the live canvas.
+  const firstCandleTime = frame.entryIndex > 0 ? T.warpIn + 0.08 : T.entryIn + 0.25
+  if (clamped >= firstCandleTime && phase !== "title" && phase !== "portal" && phase !== "payoff") {
+    drawPriceLevels(ctx, view, frame, clamped, play)
   }
 
   const hudAlpha = clamp((clamped - (T.entryIn + 0.6)) / 0.6) * (1 - clamp((clamped - T.payoffIn) / 0.4))

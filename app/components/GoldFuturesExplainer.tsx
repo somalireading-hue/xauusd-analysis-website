@@ -62,12 +62,12 @@ function LiveBasisStrip() {
       )}
       {fut?.quotedAt || fut?.delayMinutes != null ? (
         <p className="gf-live-time">
-          {fut.quotedAt ? `Futures last-trade time (QUOTE): ${utcClock(fut.quotedAt)}.` : ""}
+          {fut.quotedAt ? `Futures last-trade time (PRICE TIME): ${utcClock(fut.quotedAt)}.` : ""}
           {ageMinutes != null && ageMinutes >= 5
-            ? ` That QUOTE stamp is about ${ageMinutes} min before its CHECKED time — common with exchange delays, session breaks or holiday early closes like Christmas Eve.`
+            ? ` That PRICE TIME stamp is about ${ageMinutes} min before its FETCHED LAST time — common with exchange delays, session breaks or holiday early closes like Christmas Eve.`
             : ""}
           {fut.delayMinutes != null && fut.delayMinutes > 0 ? ` Yahoo reports a ${fut.delayMinutes}-minute exchange delay.` : ""}
-          {" "}Spot `/price` only gives our fetch time (CHECKED), not an exchange tick timestamp.
+          {" "}Spot `/price` only gives our fetch time (FETCHED LAST), not an exchange tick timestamp.
         </p>
       ) : null}
     </div>
@@ -138,7 +138,7 @@ function Body(): ReactNode {
           </li>
           <li>
             <strong>Market hours and thin sessions:</strong> When stock exchanges close, GLD stops printing live trades while spot and futures keep moving. On thin sessions like Christmas Eve, wider spreads can also stretch the gap between quotes for a few minutes.
-            <small className="gf-mini-tip">Also check QUOTE vs CHECKED on the futures card above: Yahoo&apos;s futures quote can be delayed or paused at the last trade when COMEX is on its daily 17:00–18:00 New York maintenance break or an early holiday close (like Christmas Eve), while spot still updates.</small>
+            <small className="gf-mini-tip">Also check PRICE TIME vs FETCHED LAST on the futures card above: Yahoo&apos;s futures quote can be delayed or paused at the last trade when COMEX is on its daily 17:00–18:00 New York maintenance break or an early holiday close (like Christmas Eve), while spot still updates.</small>
           </li>
           <li>
             <strong>Tariff or vault bottlenecks:</strong> If moving physical bars between London and New York gets slower or more expensive, COMEX futures can trade further above London spot until metal flows catch up.

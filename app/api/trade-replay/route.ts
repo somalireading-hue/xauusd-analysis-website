@@ -66,7 +66,7 @@ async function spotSubBars(supabase: any, res: Res): Promise<ReplayBar[]> {
     const read = await readCtraderM5Bars(supabase, now, DATA_LIMIT)
     return toBars((read.bars ?? []) as any[], true)
   }
-  const read = await readCtraderAnalysisBars(supabase, "M15" as unknown as "M5", DATA_LIMIT)
+  const read = await readCtraderAnalysisBars(supabase, "M15", DATA_LIMIT)
   return toBars((read.bars ?? []) as any[], true).filter((bar) => bar.t + 900_000 <= now)
 }
 

@@ -9,7 +9,10 @@ export const STOP_ATRS = 1.5
 export const TARGET_R = 2
 export const SLIPPAGE_PCT = 0.0002
 export const MIN_RANK_TRADES = 5
-export const INTERVAL_SECONDS = { "1h": 3_600, "4h": 14_400 } as const
+// The replay can read finer cached bars for hindsight analysis. Keep the
+// trade/backtest intervals unchanged; these additional durations only let the
+// candle validator recognize a finer series when one is actually stored.
+export const INTERVAL_SECONDS = { "1m": 60, "5m": 300, "15m": 900, "1h": 3_600, "4h": 14_400 } as const
 
 /** Legacy rows remain visible for audit, but quality failures cannot be ranked. */
 export function invalidBacktestReason(row: StrategyBacktestRow | undefined): string | null {

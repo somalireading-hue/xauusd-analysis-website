@@ -1,7 +1,8 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { utcClock } from "./CurrentQuotes"
+import { QuoteTimeDetails } from "./CurrentQuotes"
+import { londonFixAt } from "@/lib/quoteTimes"
 import {
   normalizeMarketExtras,
   type MarketBenchmarkQuote,
@@ -15,19 +16,9 @@ function money(value: number): string {
   return `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
-function shortDate(dateStr: string): string {
-  const ms = Date.parse(`${dateStr}T00:00:00Z`)
-  if (!Number.isFinite(ms)) return dateStr
-  return new Date(ms).toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  })
-}
-
 export function BenchmarkQuoteCard({ quote }: { quote: MarketBenchmarkQuote }) {
   const unavailable = quote.price === null
+  const fixAt = londonFixAt(quote.fixDate, quote.session)
   return (
     <article
       className={`current-quote gold-quote-benchmark${unavailable ? " is-unavailable" : ""}`}
@@ -59,13 +50,14 @@ export function BenchmarkQuoteCard({ quote }: { quote: MarketBenchmarkQuote }) {
         )}
       </div>
 
-      <div
-        className="current-quote-time"
-        title={`LBMA ${quote.session ?? ""} fix via World Gold Council (fix date ${quote.fixDate ?? "unknown"}). Published daily with LBMA public delay.`}
-      >
-        {quote.fixDate ? `FIX DATE ${shortDate(quote.fixDate)}` : `CHECKED ${utcClock(quote.checkedAt)}`}
-        {quote.fixDate ? ` · CHECKED ${utcClock(quote.checkedAt)}` : ""}
-      </div>
+      <QuoteTimeDetails
+        checkedAt={quote.checkedAt}
+        priceAt={fixAt}
+        priceLabel="PRICE FIX"
+        unavailable={unavailable}
+        priceText={unavailable ? "UNAVAILABLE" : fixAt ? undefined : "TIME UNKNOWN"}
+        priceTitle={`LBMA ${quote.session ?? ""} scheduled auction via World Gold Council (fix date ${quote.fixDate ?? "unknown"}). Published daily with LBMA public delay; not an intraday tick timestamp.`}
+      />
       <div className="gold-source-caption">Via World Gold Council · LBMA / ICE (IBA)</div>
     </article>
   )
@@ -103,13 +95,12 @@ export function EtfQuoteCard({ quote }: { quote: MarketEtfQuote }) {
         )}
       </div>
 
-      <div
-        className="current-quote-time"
-        title={quote.quotedAt ? `Yahoo Finance quote timestamp: ${quote.quotedAt}` : "Yahoo Finance quote timestamp not supplied"}
-      >
-        CHECKED {utcClock(quote.checkedAt)}
-        {quote.quotedAt ? ` · QUOTE ${utcClock(quote.quotedAt)}` : ""}
-      </div>
+      <QuoteTimeDetails
+        checkedAt={quote.checkedAt}
+        priceAt={quote.quotedAt}
+        unavailable={unavailable}
+        priceTitle={quote.quotedAt ? `Yahoo Finance quote timestamp: ${quote.quotedAt}` : "Yahoo Finance quote timestamp not supplied"}
+      />
       <div className="gold-source-caption">Yahoo Finance · {quote.venue ?? "NYSE Arca"}</div>
     </article>
   )
@@ -135,7 +126,7 @@ export function GoldExtraQuotesView({
         <EtfQuoteCard quote={data.etf} />
       </div>
       <p className="gold-four-note">
-        Now all 4 are real prices: <strong>Spot</strong> (XAU/USD) &amp; <strong>Futures</strong> (GC=F) above, plus <strong>Benchmark</strong> (LBMA Gold Price AM/PM, USD/oz — published twice daily by LBMA/ICE with a public delay, not tick-by-tick) and <strong>ETF</strong> (GLD share price in USD per share — 1 share is roughly 0.09 troy oz of gold after fund fees, so GLD trading near 1/10 of XAU/USD is normal, not a gap). Yahoo ETF quotes can be delayed or paused at the last trade — compare <strong>QUOTE</strong> vs <strong>CHECKED</strong> on the GLD card.
+        Now all 4 are real prices: <strong>Spot</strong> (XAU/USD) &amp; <strong>Futures</strong> (GC=F) above, plus <strong>Benchmark</strong> (LBMA Gold Price AM/PM, USD/oz — published twice daily by LBMA/ICE with a public delay, not tick-by-tick) and <strong>ETF</strong> (GLD share price in USD per share — 1 share is roughly 0.09 troy oz of gold after fund fees, so GLD trading near 1/10 of XAU/USD is normal, not a gap). Yahoo ETF quotes can be delayed or paused at the last trade — compare <strong>PRICE TIME</strong> vs <strong>FETCHED LAST</strong> on the GLD card.
       </p>
     </section>
   )

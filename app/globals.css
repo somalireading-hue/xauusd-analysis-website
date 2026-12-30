@@ -324,6 +324,21 @@ body {
   overflow-wrap: anywhere;
 }
 
+.quote-time-details {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+.quote-time-details > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 5px;
+}
+.quote-time-label { color: #718096; }
+.quote-time-details time { color: #a8b6c9; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.quote-time-unknown { color: #64748b; }
+
 /* feed badge */
 .feed-badge {
   display: inline-flex;
@@ -2044,6 +2059,9 @@ body {
 .history-head > span { flex: none; color: #8fa0b8; }
 .strategy-table-scroll { max-width: 100%; overflow-x: auto; }
 .strategy-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 9px; }
+/* Four hindsight columns are intentionally wide enough to remain readable;
+   the existing scroll container supplies phone sideways scrolling. */
+.strategy-table.trade-table { min-width: 1180px; }
 .strategy-table th { padding: 8px 10px; border-top: 1px solid #1e293b; border-bottom: 1px solid #1e293b; background: rgba(15, 21, 34, 0.8); color: #5b6b82; font-size: 7.5px; letter-spacing: 0.08em; text-align: left; text-transform: uppercase; }
 .strategy-table td { padding: 9px 10px; border-bottom: 1px solid rgba(30, 41, 59, 0.65); color: #c7d2e0; vertical-align: top; white-space: nowrap; }
 .strategy-table tr:last-child td { border-bottom: 0; }
@@ -2104,6 +2122,7 @@ body {
   .history-head { flex-direction: column; align-items: flex-start; }
   .strategy-tabs button { padding: 10px 7px; font-size: 8.5px; }
   .strategy-table { min-width: 700px; }
+  .strategy-table.trade-table { min-width: 1180px; }
 }
 /* Separate read-only forming-candle preview. Official panels keep their styles. */
 .forming-panel {

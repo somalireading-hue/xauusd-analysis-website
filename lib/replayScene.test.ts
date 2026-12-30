@@ -141,6 +141,84 @@ test("buildScene keeps the frozen money and the recorded R", () => {
   assert.equal(scene.bars.length, losing.length)
   assert.equal(scene.bars[0].up, false)
   assert.ok(scene.seed > 0)
+  assert.equal(scene.bestExit?.barIndex, 1)
+  assert.equal(scene.bestExit?.price, 3595)
+  assert.ok(Math.abs((scene.bestExit?.pnl ?? 0) - 23.1) < 0.001)
+  assert.equal(scene.bestExitNeverInProfit, false)
+})
+
+test("buildScene keeps the journal result when price arithmetic disagrees", () => {
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars: losing, entryIndex: 0, entryPrice: 3600,
+    entryTimeMs: T0, stopPrice: 3613, targetPrice: 3574, quantity: 4.62, stakeUsd: 60.06,
+    status: "closed", exitTimeMs: T0 + 2 * HOUR, exitPrice: 3500, exitReason: "SL",
+    pnl: -60.06, pnlR: -1, callout: "loss",
+  })
+  assert.equal(scene.finalPnl, -60.06)
+  assert.equal(scene.finalR, -1)
+  assert.equal(scene.finalPct, -100)
+  assert.ok(scene.bestExit, "the authoritative loss still gets bounded hindsight analysis")
+})
+
+test("an open scene uses its mark price when journal P&L is unavailable", () => {
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars: losing, entryIndex: 0, entryPrice: 3600,
+    entryTimeMs: T0, stopPrice: 3613, targetPrice: 3574, quantity: 2, stakeUsd: 100,
+    status: "open", exitTimeMs: null, exitPrice: null, markPrice: 3610, callout: "open",
+  })
+  assert.equal(scene.finalPnl, -20)
+  assert.ok(scene.finalR != null && scene.finalR < 0)
+  assert.equal(scene.bestExit, null)
+})
+
+test("a winning trade does not get a best-exit hindsight marker", () => {
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bullish", bars: losing, entryIndex: 0, entryPrice: 3600,
+    entryTimeMs: T0, stopPrice: 3580, targetPrice: 3620, quantity: 2, stakeUsd: 100,
+    status: "closed", exitTimeMs: T0 + HOUR, exitPrice: 3610, exitReason: "TP", callout: "win",
+  })
+  assert.ok(scene.finalPnl > 0)
+  assert.equal(scene.bestExit, null)
+  assert.equal(scene.bestExitNeverInProfit, false)
+})
+
+test("a closed loss without an exact exit boundary does not invent hindsight", () => {
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars: losing, entryIndex: 0, entryPrice: 3600,
+    entryTimeMs: T0, stopPrice: 3613, targetPrice: 3574, quantity: 4.62, stakeUsd: 60.06,
+    status: "closed", exitTimeMs: null, exitPrice: 3660, exitReason: "SL", callout: "loss",
+  })
+  assert.ok(scene.finalPnl < 0)
+  assert.equal(scene.bestExit, null)
+  assert.equal(scene.bestExitNeverInProfit, false)
+})
+
+test("a closed loss without a recorded exit price leaves hindsight unknown", () => {
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars: losing, entryIndex: 0, entryPrice: 3600,
+    entryTimeMs: T0, stopPrice: 3613, targetPrice: 3574, quantity: 4.62, stakeUsd: 60.06,
+    status: "closed", exitTimeMs: T0 + 2 * HOUR, exitPrice: null, pnl: -60.06, pnlR: -1,
+    callout: "loss",
+  })
+  assert.equal(scene.finalPnl, -60.06)
+  assert.equal(scene.bestExit, null)
+  assert.equal(scene.bestExitNeverInProfit, false)
+})
+
+test("an invalid stop leaves hindsight unknown", () => {
+  const scene = buildScene({
+    symbol: "XAU/USD", accountLabel: "A05", interval: "1h", resolution: "1h",
+    direction: "bearish", bars: losing, entryIndex: 0, entryPrice: 3600,
+    entryTimeMs: T0, stopPrice: -3613, targetPrice: 3574, quantity: 4.62, stakeUsd: 60.06,
+    status: "closed", exitTimeMs: T0 + 2 * HOUR, exitPrice: 3613, exitReason: "SL", callout: "loss",
+  })
+  assert.equal(scene.bestExit, null)
+  assert.equal(scene.bestExitNeverInProfit, false)
 })
 
 test("the timeline switches phase exactly at the spec's cuts", () => {

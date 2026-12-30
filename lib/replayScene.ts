@@ -9,7 +9,8 @@
  *  2. Turn bars + levels into the world-space scene the canvas camera reads.
  */
 
-import type { ReplayBar, ReplayDirection } from "./replayModel"
+import { analyzeBestExit, finalTradeMath } from "./replayModel"
+import type { BestExit, ReplayBar, ReplayDirection } from "./replayModel"
 
 /* ------------------------------- timeline -------------------------------- */
 
@@ -241,6 +242,11 @@ export interface Scene {
   seed: number
   /** Extra fills/events to mark during the run (index + label). */
   events: Array<{ index: number; label: string }>
+  /** Hindsight exit for a closed losing trade, bounded by the resolved exit. */
+  bestExit: BestExit | null
+  bestExitNeverInProfit: boolean
+  bestExitResolution: string
+  bestExitExitBarExcluded: boolean
 }
 
 export function buildScene(input: {
@@ -261,6 +267,10 @@ export function buildScene(input: {
   exitTimeMs: number | null
   exitPrice: number | null
   exitReason?: string | null
+  /** Journal result wins over fee-free price recomputation when present. */
+  pnl?: number | null
+  pnlR?: number | null
+  markPrice?: number | null
   callout: string
   update?: string | null
 }): Scene {
@@ -277,12 +287,66 @@ export function buildScene(input: {
     exitPrice: input.exitPrice,
     exitReason: input.exitReason,
   })
-  const finalPnl = pnlAt(input.entryPrice, exit.price, input.quantity, input.direction)
-  const riskPerUnit =
-    input.stopPrice != null ? Math.abs(input.entryPrice - input.stopPrice) : null
-  const finalR = riskPerUnit && riskPerUnit > 0 ? Math.abs(exit.price - input.entryPrice) / riskPerUnit * (finalPnl >= 0 ? 1 : -1) : null
+  const pricePnl = pnlAt(input.entryPrice, exit.price, input.quantity, input.direction)
+  const riskPerUnit = input.stopPrice != null && Number.isFinite(input.stopPrice) && input.stopPrice > 0
+    ? Math.abs(input.entryPrice - input.stopPrice)
+    : null
+  // The journal's realized/unrealized result is authoritative. In particular,
+  // a stored loss must not turn into a win merely because a rounded or
+  // fee-adjusted exit price implies different fee-free arithmetic.
+  const mathExitPrice = input.status === "open"
+    ? (input.markPrice == null && input.pnl == null ? exit.price : null)
+    : input.exitPrice == null && (input.pnl != null || input.markPrice != null) ? null : exit.price
+  const recordedMath = finalTradeMath({
+    direction: input.direction,
+    entryPrice: input.entryPrice,
+    exitPrice: mathExitPrice,
+    markPrice: input.markPrice ?? null,
+    quantity: input.quantity,
+    stakeUsd: input.stakeUsd,
+    pnl: input.pnl ?? null,
+    pnlR: input.pnlR ?? null,
+    riskPerUnit,
+  })
+  const finalPnl = recordedMath?.pnl ?? pricePnl
+  const finalR = recordedMath?.rMultiple ?? (riskPerUnit && riskPerUnit > 0
+    ? Math.abs(exit.price - input.entryPrice) / riskPerUnit * (finalPnl >= 0 ? 1 : -1)
+    : null)
+  const finalPct = recordedMath?.pct ?? (input.stakeUsd > 0 ? (finalPnl / input.stakeUsd) * 100 : 0)
+  const multiple = recordedMath?.multiple ?? (input.stakeUsd > 0 ? (input.stakeUsd + finalPnl) / input.stakeUsd : 1)
   const last = bars[bars.length - 1]
   const holdMs = input.entryTimeMs && exit.index >= 0 ? Math.max(0, (bars[exit.index]?.t ?? last?.t ?? 0) - input.entryTimeMs) : 0
+  // A fallback window or a missing journal timestamp is not proof of the
+  // trade's full lifetime. Only analyze when both recorded boundaries resolve
+  // to their exact source bars; otherwise leave the hindsight fields unknown.
+  const boundedLifetime = input.status === "closed" && exit.frozen &&
+    Number.isFinite(input.exitPrice) &&
+    input.entryTimeMs != null && input.exitTimeMs != null &&
+    Number.isFinite(input.entryTimeMs) && Number.isFinite(input.exitTimeMs) &&
+    input.exitTimeMs >= input.entryTimeMs &&
+    bars[input.entryIndex]?.t === input.entryTimeMs &&
+    bars[exit.index]?.t === input.exitTimeMs
+  const bestExitAnalysis = boundedLifetime && finalPnl < 0
+    ? analyzeBestExit({
+        bars,
+        entryIndex: input.entryIndex,
+        exitIndex: exit.index,
+        entryPrice: input.entryPrice,
+        direction: input.direction,
+        quantity: input.quantity,
+        stakeUsd: input.stakeUsd,
+        riskPerUnit,
+        entryTimeMs: input.entryTimeMs,
+        exitTimeMs: input.exitTimeMs,
+        resolution: input.resolution,
+      })
+    : {
+        bestExit: null,
+        neverInProfit: false,
+        searched: false,
+        resolution: input.resolution,
+        exitBarExcluded: input.resolution !== "1m" && input.resolution !== "5m" && input.resolution !== "15m",
+      }
 
   return {
     symbol: input.symbol,
@@ -301,13 +365,17 @@ export function buildScene(input: {
     exit,
     finalPnl,
     finalR,
-    finalPct: input.stakeUsd > 0 ? (finalPnl / input.stakeUsd) * 100 : 0,
-    multiple: input.stakeUsd > 0 ? (input.stakeUsd + finalPnl) / input.stakeUsd : 1,
+    finalPct,
+    multiple,
     holdMs,
     callout: input.callout,
     update: input.update ?? null,
     seed: seedOf(`${input.accountLabel}:${input.entryTimeMs ?? 0}:${input.entryPrice}`),
     events: [],
+    bestExit: bestExitAnalysis.bestExit,
+    bestExitNeverInProfit: bestExitAnalysis.neverInProfit,
+    bestExitResolution: bestExitAnalysis.resolution,
+    bestExitExitBarExcluded: bestExitAnalysis.exitBarExcluded,
   }
 }
 

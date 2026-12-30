@@ -571,3 +571,114 @@ def test_flickering_exhaustion_cannot_resell_the_same_break():
 
     assert trades[0] >= 1, "a fresh 3/3 print must still trade"
     assert trades[1:] == [0, 0, 0], f"stale lights re-armed trades: {trades}"
+
+
+def _best_exit_position(direction="bearish"):
+    return {
+        "status": "closed",
+        "direction": direction,
+        "pnl": -10.0,
+        "entry_time": "2026-01-01T00:00:00+00:00",
+        "entry_price": 100.0,
+        "stop_price": 110.0 if direction == "bearish" else 90.0,
+        "quantity": 2.0,
+        "atr": 10.0 / STOP_ATRS,
+    }
+
+
+def test_best_exit_producer_excludes_the_coarse_exit_bar_and_serializes_utc():
+    from lib.strategy_backtest import _best_exit_fields, _trade_json
+
+    df = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=4, freq="1h", tz="UTC"),
+            "open": [100.0, 99.0, 95.0, 105.0],
+            "high": [101.0, 102.0, 103.0, 999.0],
+            "low": [99.0, 90.0, 95.0, 1.0],
+            "close": [100.0, 95.0, 100.0, 105.0],
+        }
+    )
+    fields = _best_exit_fields(_best_exit_position(), df, 3, "1h")
+    assert fields["best_exit_time"] == "2026-01-01T01:00:00+00:00"
+    assert fields["best_exit_price"] == 90.0
+    assert fields["best_pnl"] == 20.0
+    assert fields["best_r"] == 1.0
+    assert fields["best_exit_after_entry_ms"] == 3_600_000
+    assert fields["best_exit_never_in_profit"] is False
+    serialized = _trade_json({**_best_exit_position(), **fields})
+    assert serialized["best_exit_time"] == fields["best_exit_time"]
+    assert serialized["best_pnl"] == 20.0
+    assert serialized["best_r"] == 1.0
+
+
+def test_best_exit_producer_uses_high_for_long_and_never_in_profit_when_unfavourable():
+    from lib.strategy_backtest import _best_exit_fields
+
+    df = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=3, freq="5min", tz="UTC"),
+            "open": [100.0, 101.0, 102.0],
+            "high": [101.0, 110.0, 105.0],
+            "low": [99.0, 100.0, 101.0],
+            "close": [100.0, 105.0, 102.0],
+        }
+    )
+    fields = _best_exit_fields(_best_exit_position("bullish"), df, 2, "5m")
+    assert fields["best_exit_price"] == 110.0
+    assert fields["best_pnl"] == 20.0
+    assert fields["best_exit_after_entry_ms"] == 300_000
+
+    unfavourable = df.copy()
+    # Keep the fixture OHLC-valid: an open above the high would be malformed,
+    # rather than evidence of a valid no-profit search.
+    unfavourable["open"] = [100.0, 100.0, 100.0]
+    unfavourable["high"] = [100.0, 100.0, 100.0]
+    unfavourable["close"] = [100.0, 100.0, 100.0]
+    unfavourable["low"] = [99.0, 99.0, 99.0]
+    never = _best_exit_fields(_best_exit_position("bullish"), unfavourable, 2, "5m")
+    assert never["best_exit_time"] is None
+    assert never["best_exit_never_in_profit"] is True
+
+
+def test_best_exit_does_not_claim_never_from_an_empty_or_invalid_search():
+    from lib.strategy_backtest import _best_exit_fields
+
+    one_bar = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=1, freq="1h", tz="UTC"),
+            "open": [100.0],
+            "high": [90.0],
+            "low": [80.0],
+            "close": [95.0],
+        }
+    )
+    # The only coarse bar is the ambiguous exit bar, so there is no eligible
+    # pre-exit evidence from which to make a Never-in-profit claim.
+    empty = _best_exit_fields(_best_exit_position(), one_bar, 0, "1h")
+    assert empty["best_exit_never_in_profit"] is None
+    assert empty["best_exit_time"] is None
+
+    invalid = one_bar.copy()
+    invalid["high"] = [float("nan")]
+    invalid = _best_exit_fields(_best_exit_position("bullish"), invalid, 0, "5m")
+    assert invalid["best_exit_never_in_profit"] is None
+    assert invalid["best_exit_time"] is None
+
+
+def test_best_exit_producer_rejects_an_off_grid_recorded_exit_boundary():
+    from lib.strategy_backtest import _best_exit_fields
+
+    df = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=3, freq="5min", tz="UTC"),
+            "open": [100.0, 100.0, 100.0],
+            "high": [101.0, 102.0, 103.0],
+            "low": [99.0, 99.0, 99.0],
+            "close": [100.0, 101.0, 102.0],
+        }
+    )
+    position = _best_exit_position("bullish")
+    position["exit_time"] = "2026-01-01T00:02:30+00:00"
+    fields = _best_exit_fields(position, df, 1, "5m")
+    assert fields["best_exit_time"] is None
+    assert fields["best_exit_never_in_profit"] is None

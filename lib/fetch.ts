@@ -1,6 +1,7 @@
 import { getAnonClient } from "./supabase"
 import { readFuturesCandles, readSpotCandles } from "./candle-store"
 import { readCtraderSpotCandles } from "./ctraderSpot"
+import { analyzeBestExit, type ReplayBar } from "./replayModel"
 import { STRATEGIES } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import type {
@@ -18,6 +19,8 @@ import type {
   StrategyBacktestRow,
   PaperPositionRow,
   PaperAccountRow,
+  BestExitFields,
+  BacktestTrade,
 } from "./types"
 
 export const FUTURES_SYMBOL = "GC=F"
@@ -232,6 +235,77 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
   }
 }
 
+/**
+ * Backfill hindsight fields for older journal/backtest rows from the already
+ * validated native candle snapshot. New producer rows can carry these fields
+ * themselves; this path never invents a value when the trade is outside the
+ * cached window. The replay itself repeats the search on its finer series.
+ */
+export function bestExitFieldsForTrade(
+  trade: BacktestTrade | PaperPositionRow,
+  candles: CandleRow[],
+  interval: string,
+): BestExitFields {
+  // Producer rows carry every best-exit key, including explicit nulls for
+  // unknown/invalid evidence. Those nulls are authoritative: do not replace
+  // them with a different cached window. Only legacy rows with no stored
+  // hindsight fields are eligible for this backfill.
+  const hasStoredBestExit = [
+    trade.best_exit_time,
+    trade.best_exit_price,
+    trade.best_pnl,
+    trade.best_r,
+    trade.best_exit_after_entry_ms,
+    trade.best_exit_never_in_profit,
+  ].some((value) => value !== undefined)
+  if (hasStoredBestExit || trade.status !== "closed" || !(Number(trade.pnl) < 0)) return {}
+  const entryMs = Date.parse(String(trade.entry_time ?? ""))
+  const exitMs = Date.parse(String(trade.exit_time ?? ""))
+  const entryPrice = Number(trade.entry_price)
+  const quantity = Number(trade.quantity)
+  const stopPrice = Number(trade.stop_price)
+  if (
+    !Number.isFinite(entryMs) || !Number.isFinite(exitMs) || exitMs < entryMs ||
+    !Number.isFinite(entryPrice) || entryPrice <= 0 ||
+    !Number.isFinite(quantity) || quantity <= 0 ||
+    !Number.isFinite(stopPrice) || stopPrice <= 0
+  ) return {}
+  const bars: ReplayBar[] = candles
+    .map((candle) => ({
+      t: Date.parse(candle.time),
+      o: Number(candle.open), h: Number(candle.high), l: Number(candle.low), c: Number(candle.close),
+    }))
+    .filter((bar) => Number.isFinite(bar.t) && [bar.o, bar.h, bar.l, bar.c].every((value) => Number.isFinite(value) && value > 0))
+    .sort((a, b) => a.t - b.t)
+  const entryIndex = bars.findIndex((bar) => bar.t === entryMs)
+  const exitIndex = bars.findIndex((bar) => bar.t === exitMs)
+  if (entryIndex < 0 || exitIndex < 0 || exitIndex < entryIndex || exitIndex >= bars.length) return {}
+  const riskPerUnit = Math.abs(entryPrice - stopPrice)
+  const stakeUsd = Number(trade.risk_amount) > 0 ? Number(trade.risk_amount) : riskPerUnit * quantity
+  const analysis = analyzeBestExit({
+    bars,
+    entryIndex,
+    exitIndex,
+    entryPrice,
+    direction: trade.direction,
+    quantity,
+    stakeUsd,
+    riskPerUnit,
+    entryTimeMs: entryMs,
+    exitTimeMs: exitMs,
+    resolution: interval,
+  })
+  if (!analysis.searched) return {}
+  return {
+    best_exit_time: analysis.bestExit?.time ?? null,
+    best_exit_price: analysis.bestExit?.price ?? null,
+    best_pnl: analysis.bestExit?.pnl ?? null,
+    best_r: analysis.bestExit?.r ?? null,
+    best_exit_after_entry_ms: analysis.bestExit?.afterEntryMs ?? null,
+    best_exit_never_in_profit: analysis.neverInProfit,
+  }
+}
+
 async function getFuturesDashboardData(supabase: any, interval: string): Promise<DashboardData> {
   const [
     candlesRes,
@@ -320,6 +394,18 @@ async function getFuturesDashboardData(supabase: any, interval: string): Promise
     backtestsRes.error?.message || latestBacktests.error || paperRes.error?.message || paperAccountsRes.error?.message ||
     (qualityErrors.length ? `Candle quality: ${qualityErrors.join(", ")}; forming rows excluded` : null)
 
+  const backtests = latestBacktests.rows.map((row) => ({
+    ...row,
+    trades: row.trades.map((trade) => ({
+      ...trade,
+      ...bestExitFieldsForTrade(trade, candlesRes.candles, interval),
+    })),
+  }))
+  const paperPositions = ((paperRes.data as PaperPositionRow[]) ?? []).map((position) => ({
+    ...position,
+    ...bestExitFieldsForTrade(position, candlesRes.candles, interval),
+  }))
+
   return {
     configured: true,
     symbol: FUTURES_SYMBOL,
@@ -334,8 +420,8 @@ async function getFuturesDashboardData(supabase: any, interval: string): Promise
     signals: sigRes.rows,
     previousHighLow: pdhRes.rows,
     scan,
-    backtests: latestBacktests.rows,
-    paperPositions: (paperRes.data as PaperPositionRow[]) ?? [],
+    backtests,
+    paperPositions,
     paperAccounts: (paperAccountsRes.data as PaperAccountRow[]) ?? [],
     error: firstError,
   }
