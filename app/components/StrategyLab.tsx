@@ -947,8 +947,8 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
             <span>${STARTING_EQUITY.toLocaleString()} start</span><span>{RISK_PCT * 100}% equity risk</span><span>{STOP_ATRS}× ATR stop</span><span>{TARGET_R}R target</span><span>next-open entry</span><span>{SLIPPAGE_PCT * 100}% slippage / fill</span><span>stop-first ambiguity</span><span>rank: total P&amp;L · 5+ closed</span><span>drawdown includes open</span>
           </div>
           <p>
-            <strong>Freshness rule (2 bars).</strong> A setup is only valid when its confluence lights
-            (SCAN / SWEEP / SIGNAL) fired within the last 2 bars. Older lights are rejected with the
+            <strong>Freshness rule (8 bars).</strong> A setup is only valid when its confluence lights
+            (SCAN / SWEEP / SIGNAL) fired within the last 8 bars. Older lights are rejected with the
             reason shown in the forward test above — a stale signal never becomes a trade.
           </p>
           <p>

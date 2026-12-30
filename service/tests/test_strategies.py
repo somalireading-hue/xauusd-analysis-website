@@ -559,8 +559,9 @@ def test_flickering_exhaustion_cannot_resell_the_same_break():
     degraded = {"scan": True, "sweep": True, "signal": False}
 
     trades = []
-    # The break is consumed while fresh; afterwards only its age grows.
-    for scan_age in (0, 3, 7, 11):
+    # The break is consumed while fresh; afterwards only its age grows past
+    # SIGNAL_FRESH_BARS (8), so the same episode can never re-arm a trade.
+    for scan_age in (0, 9, 13, 17):
         flags = full if scan_age % 2 else degraded
         analysis = {
             "signals": _confluence_rows(flags, scan_age=scan_age if flags["scan"] else 0),
