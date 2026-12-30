@@ -76,21 +76,6 @@ export async function POST(req: Request) {
     return json(fixtureSpotBacktest(interval, fromMs, toMs), 200)
   }
 
-  const now = Date.now()
-  if (now - lastRunAt < COOLDOWN_MS) {
-    const retryAfter = Math.ceil((COOLDOWN_MS - (now - lastRunAt)) / 1000)
-    return json(
-      { ok: false, error: `Spot backtest already running or just finished; retry in ${retryAfter}s` },
-      429,
-    )
-  }
-  lastRunAt = now
-
-  const client = getAnonClient()
-  if (!client) {
-    return json({ ok: false, error: "Supabase client is not configured; cannot read cTrader spot history" }, 503)
-  }
-
   // Saving requires the admin key when one is configured; compute stays open
   // either way so results are never hidden behind a prompt.
   const adminKey = process.env.STRATEGY_ADMIN_KEY
@@ -101,6 +86,30 @@ export async function POST(req: Request) {
   // Fail-closed, matching authorizeStrategyAdmin: no configured key = no
   // saving (compute-only); key configured = header must match (timing-safe).
   const adminOk = adminKey ? secretMatches(provided, adminKey) : false
+
+  // Anti-stampede cooldown applies to anonymous compute-only runs. A valid
+  // admin-key request bypasses it: the Lab's save flow computes first and
+  // then retries WITH the key, and that retry must not be rate-limited by
+  // the run it belongs to. Every started run still refreshes the window.
+  const now = Date.now()
+  if (!adminOk && now - lastRunAt < COOLDOWN_MS) {
+    const retryAfter = Math.ceil((COOLDOWN_MS - (now - lastRunAt)) / 1000)
+    return json(
+      {
+        ok: false,
+        retryAfter,
+        error: `A spot backtest just ran; please wait ${retryAfter}s before running another`,
+      },
+      429,
+    )
+  }
+  lastRunAt = now
+
+  const client = getAnonClient()
+  if (!client) {
+    return json({ ok: false, error: "Supabase client is not configured; cannot read cTrader spot history" }, 503)
+  }
+
   const saveClient = adminOk ? getServiceClient() : null
 
   const { status, body: result } = await runSpotBacktest(client, interval, {
