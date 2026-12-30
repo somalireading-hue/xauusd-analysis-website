@@ -283,6 +283,40 @@ function insertScanError(
   }).then(undefined, () => undefined)
 }
 
+/**
+ * Record a scheduler check that the candle-aware claim skipped because the
+ * latest closed candle was already saved. The forward test is pinged every
+ * 15 minutes (Vercel Schedule); claimed scans (status "ok"/"error") are the
+ * real runs. Skip rows make that 15-minute cadence provable in scan_runs
+ * instead of invisible. Best-effort only: a failed ping write must never
+ * affect scanning, and readers separate claimed scans from pings.
+ */
+function insertScanPing(
+  supabase: any,
+  interval: string,
+  runId: string,
+  started: number,
+  note: string,
+  symbol = SYMBOL,
+  source = "futures",
+) {
+  try {
+    return supabase.from("scan_runs").insert({
+      symbol,
+      interval,
+      operation_run_id: runId,
+      status: "skipped",
+      data_rows: 0,
+      source,
+      error: note.slice(0, 500),
+      started_at: new Date(started).toISOString(),
+      finished_at: new Date().toISOString(),
+    }).then(undefined, () => undefined)
+  } catch {
+    return Promise.resolve()
+  }
+}
+
 async function confirmScanSave(supabase: any, runId: string, interval: string): Promise<{
   rows: number
   source: string
@@ -460,6 +494,7 @@ export async function runFuturesInterval(
     if (!claim) return fail("Scan claim returned no state")
     if (claim.status !== "claimed") {
       if (claim.status === "error") return fail(claim.reason ?? "Scan claim failed")
+      await insertScanPing(supabase, interval, runId, started, claim.reason ?? claim.status)
       return {
         interval,
         status: "skipped",
@@ -640,6 +675,7 @@ export async function runSpotInterval(
     if (!claim) return fail("Spot scan claim returned no state")
     if (claim.status !== "claimed") {
       if (claim.status === "error") return fail(claim.reason ?? "Spot scan claim failed")
+      await insertScanPing(supabase, interval, runId, started, claim.reason ?? claim.status, SPOT_SYMBOL, MARKET_SOURCE)
       return {
         interval,
         status: "skipped",

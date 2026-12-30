@@ -144,6 +144,8 @@ function latestRunRequest(supabase: any, symbol: string, interval: string, sourc
     .eq("symbol", symbol)
     .eq("interval", interval)
   if (source) request = request.eq("source", source)
+  // Scheduler pings (status "skipped") are cadence heartbeats, never the latest run.
+  request = request.neq("status", "skipped")
   return request
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
@@ -571,22 +573,27 @@ async function latestSpotLabScans(supabase: any, interval: string): Promise<{ sc
     .eq("source", MARKET_SOURCE)
     .order("finished_at", { ascending: false })
     .order("id", { ascending: false })
-    .limit(2)
+    .limit(6)
   if (error) return { scans: [], error: error.message }
   const rows = ((data ?? []) as ScanRunRow[]).filter(
     (row) => row.symbol === MARKET_SYMBOL && row.interval === interval && row.source === MARKET_SOURCE,
   )
   if (!rows.length) return { scans: [], error: null }
-  const [latest, previous] = rows
+  // Claimed scans ("ok"/"error") carry the setups; "skipped" rows are the
+  // 15-minute scheduler pings between new candles (cadence heartbeat only).
+  const claimed = rows.filter((row) => row.status !== "skipped")
+  const shown = claimed[0] ?? rows[0]
+  const previousClaimed = claimed[1] ?? null
   return {
     scans: [{
       interval,
-      status: latest.status,
-      startedAt: latest.started_at ?? null,
-      finishedAt: latest.finished_at ?? latest.created_at ?? null,
-      previousFinishedAt: previous?.finished_at ?? previous?.created_at ?? null,
-      error: latest.error ?? null,
-      setups: Array.isArray(latest.strategy_setups) ? latest.strategy_setups : [],
+      status: shown.status,
+      startedAt: shown.started_at ?? null,
+      finishedAt: shown.finished_at ?? shown.created_at ?? null,
+      previousFinishedAt: previousClaimed?.finished_at ?? previousClaimed?.created_at ?? null,
+      lastPingAt: rows[0].finished_at ?? rows[0].created_at ?? null,
+      error: shown.error ?? null,
+      setups: Array.isArray(shown.strategy_setups) ? shown.strategy_setups : [],
     }],
     error: null,
   }

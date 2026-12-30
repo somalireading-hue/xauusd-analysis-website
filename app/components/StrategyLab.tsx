@@ -83,18 +83,12 @@ const timeOfDay = (value: string | null | undefined) => {
   }).format(date)
 }
 
-/** Next expected scan: last finish + observed cadence (fallback 15 min). */
-function nextScanAt(scan: SpotLabScan): string | null {
-  if (!scan.finishedAt) return null
-  const finished = Date.parse(scan.finishedAt)
-  if (!Number.isFinite(finished)) return null
-  let cadenceMs = 15 * 60_000
-  const previous = scan.previousFinishedAt ? Date.parse(scan.previousFinishedAt) : Number.NaN
-  if (Number.isFinite(previous) && finished > previous) {
-    const gap = finished - previous
-    if (gap >= 60_000 && gap <= 2 * 3_600_000) cadenceMs = gap
-  }
-  return new Date(finished + cadenceMs).toISOString()
+/** Next scheduler check: the forward test is pinged every 15 minutes. */
+function nextCheckAt(scan: SpotLabScan): string | null {
+  const base = scan.lastPingAt ?? scan.finishedAt
+  if (!base) return null
+  const ms = Date.parse(base)
+  return Number.isFinite(ms) ? new Date(ms + 15 * 60_000).toISOString() : null
 }
 
 function bestExitTableValues(trade: BacktestTrade | PaperPositionRow): string[] {
@@ -599,7 +593,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
           <strong className="lab-stat-value">
             {scan ? (scan.status === "ok" ? timeOfDay(scan.finishedAt) : `${scan.status}${scan.error ? `: ${scan.error}` : ""}`) : "no scan yet"}
           </strong>
-          <small>{scan ? `next ~${timeOfDay(nextScanAt(scan))} UTC (expected)` : "—"}</small>
+          <small>{scan ? `checked ${timeOfDay(scan.lastPingAt ?? scan.finishedAt)} UTC · next check ~${timeOfDay(nextCheckAt(scan))} UTC` : "—"}</small>
         </div>
         <div className="lab-stat">
           <span className="lab-stat-label">Available candles</span>

@@ -300,6 +300,8 @@ export interface SpotLabScan {
   finishedAt: string | null
   /** Finish time of the scan before this one (cadence estimate input). */
   previousFinishedAt: string | null
+  /** Last scheduler check (claimed scan or skipped ping) — the 15-minute cadence heartbeat. */
+  lastPingAt?: string | null
   error: string | null
   setups: StrategySetup[]
 }

@@ -680,12 +680,17 @@ test("failed scan reconciliation releases its claim and rejects non-futures conf
     assert.equal(saves.length, 1)
     assert.equal(claims.length, 2)
     assert.ok(claims.every((claim) => claim.p_force === true))
-    assert.equal(errorInserts.length, 1)
-    assert.equal(errorInserts[0].source, "futures")
+    const scanErrors = errorInserts.filter((row) => row.status === "error")
+    const pings = errorInserts.filter((row) => row.status === "skipped")
+    assert.equal(scanErrors.length, 1)
+    assert.equal(scanErrors[0].source, "futures")
+    assert.equal(pings.length, 1)
+    assert.equal(pings[0].interval, "4h")
+    assert.equal(pings[0].source, "futures")
     assert.equal(finishes.length, 1)
     assert.equal(finishes[0].p_ok, false)
     assert.equal(finishes[0].p_run_id, saves[0].p_run_id)
-    assert.equal(errorInserts[0].operation_run_id, saves[0].p_run_id)
+    assert.equal(scanErrors[0].operation_run_id, saves[0].p_run_id)
   } finally {
     globalThis.fetch = previousFetch
     if (previousUrl == null) delete process.env.PYTHON_SERVICE_URL
@@ -799,7 +804,8 @@ test("lost scan confirmation rejects extra setup rows", async () => {
     assert.match(results[0].error ?? "", /not confirmed/i)
     assert.equal(results[1].status, "skipped")
     assert.equal(saves.length, 1)
-    assert.equal(errorInserts.length, 1)
+    assert.equal(errorInserts.filter((row) => row.status === "error").length, 1)
+    assert.equal(errorInserts.filter((row) => row.status === "skipped").length, 1)
     assert.equal(finishes.length, 1)
   } finally {
     globalThis.fetch = previousFetch

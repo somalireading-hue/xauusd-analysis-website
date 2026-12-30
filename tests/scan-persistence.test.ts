@@ -271,7 +271,7 @@ test("spot snapshot identity conflicts are rejected before claim or persistence"
   assert.equal(db.writes.filter((write) => write.table !== "scan_runs").length, 0)
 })
 
-test("scan claim cooldown skips the service request without writes", async (t) => {
+test("scan claim cooldown skips the service request and records only a ping", async (t) => {
   const db = mockSupabase(ctraderH1Rows(), [], "cooldown")
   const requests = mockService(t, servicePayload())
 
@@ -281,7 +281,14 @@ test("scan claim cooldown skips the service request without writes", async (t) =
   assert.equal(result.symbol, "XAU/USD")
   assert.equal(result.retryAfter, 30)
   assert.equal(requests.length, 0)
-  assert.equal(db.writes.length, 0)
+  // No journal/save writes on a skip — exactly one best-effort cadence ping.
+  assert.equal(db.writes.length, 1)
+  assert.equal(db.writes[0].table, "scan_runs")
+  assert.equal(db.writes[0].rows.status, "skipped")
+  assert.equal(db.writes[0].rows.symbol, "XAU/USD")
+  assert.equal(db.writes[0].rows.interval, "1h")
+  assert.equal(db.writes[0].rows.source, "spot")
+  assert.equal(db.writes.filter((write) => write.table !== "scan_runs").length, 0)
   assert.ok(!db.rpcCalls.some((call) => call.name === "save_spot_scan"))
 })
 

@@ -16,6 +16,7 @@ function mockDashboardClient(rows: Record<string, any[]> = {}) {
           filters.push({ table, column, value })
           return chain
         },
+        neq: () => chain,
         order: () => chain,
         limit: () => chain,
         range: (from: number, to: number) => { page = (rows[table] ?? []).slice(from, to + 1); return chain },
