@@ -20,11 +20,14 @@ export function hasCompatibleCandleIdentity(
   symbol: string,
   interval: string,
   source: string,
-  requiredProvider?: string,
+  requiredProvider?: string | string[],
 ): boolean {
+  const providers = requiredProvider == null
+    ? null
+    : Array.isArray(requiredProvider) ? requiredProvider : [requiredProvider]
   return rows.every((candle) =>
     candle?.symbol === symbol && candle?.interval === interval && candle?.source === source &&
-    (requiredProvider == null || !("provider" in candle) || candle.provider === requiredProvider))
+    (providers == null || !("provider" in candle) || (typeof candle.provider === "string" && providers.includes(candle.provider))))
 }
 
 /** Validate cached OHLCV history and admit only fully elapsed candles. */
@@ -34,14 +37,15 @@ export function validateCachedCandles(
   interval: string,
   now = Date.now(),
   requiredSource?: string,
-  requiredProvider?: string,
+  requiredProvider?: string | string[],
 ): CandleQualityReport {
   const byTime = new Map<number, CandleRow>()
   const duplicateTimes = new Set<number>()
   const nowSeconds = Math.floor(now / 1000)
   const secondsPerCandle = intervalSeconds(interval)
-  const expectedProvider = requiredProvider ??
-    (requiredSource === "futures" ? "yfinance" : requiredSource === "spot" ? "twelvedata" : undefined)
+  const expectedProviders = requiredProvider == null
+    ? (requiredSource === "futures" ? ["yfinance"] : requiredSource === "spot" ? ["twelvedata"] : [])
+    : Array.isArray(requiredProvider) ? requiredProvider : [requiredProvider]
   let excludedFuture = 0
   let excludedIncomplete = 0
   let invalid = 0
@@ -58,7 +62,8 @@ export function validateCachedCandles(
     // Provider is optional on legacy/cache rows, but never overridable.
     if (candle.symbol !== symbol || candle.interval !== interval ||
         (requiredSource != null && candle.source !== requiredSource) ||
-        (expectedProvider != null && "provider" in candle && candle.provider !== expectedProvider)) {
+        (expectedProviders.length > 0 && "provider" in candle &&
+          (typeof candle.provider !== "string" || !expectedProviders.includes(candle.provider)))) {
       invalid += 1
       continue
     }

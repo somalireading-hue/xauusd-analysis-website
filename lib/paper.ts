@@ -159,8 +159,17 @@ export async function syncPaperPositions(
   now = Date.now(),
 ): Promise<PaperSyncResult> {
   // This is a persistence/RPC boundary, unlike service OHLCV responses:
-  // every journal row must carry an explicit futures identity.
-  const quality = validateCachedCandles(candles, symbol, interval, now, "futures")
+  // every journal row must carry an explicit, matching market identity.
+  const expectedSource = symbol === "GC=F" ? "futures" : symbol === "XAU/USD" ? "spot" : null
+  if (!expectedSource) {
+    return {
+      ok: false, inserted: 0, activated: 0, closed: 0, expired: 0, pending: 0, open: 0,
+      excludedFuture: 0, excludedIncomplete: 0, rejectedSetups: 0, invalidSetups: 0,
+      error: "Journal requires GC=F/futures or XAU/USD/spot identity",
+    }
+  }
+  const providers = expectedSource === "futures" ? "yfinance" : ["ctrader", "twelvedata"]
+  const quality = validateCachedCandles(Array.isArray(candles) ? candles : [], symbol, interval, now, expectedSource, providers)
   const base: PaperSyncResult = {
     ok: false,
     inserted: 0,
@@ -174,16 +183,16 @@ export async function syncPaperPositions(
     rejectedSetups: 0,
     invalidSetups: 0,
   }
-  if (!Array.isArray(candles) || candles.some((candle) => candle?.source !== "futures")) {
-    return { ...base, error: "Journal candle validation failed: missing or non-futures source" }
+  if (!Array.isArray(candles) || candles.some((candle) => candle?.source !== expectedSource)) {
+    return { ...base, error: `Journal candle validation failed: missing or non-${expectedSource} source` }
   }
   if (quality.invalid || quality.duplicates) {
     return { ...base, error: `Journal candle validation failed: ${quality.invalid} invalid and ${quality.duplicates} duplicate rows` }
   }
   if (!quality.candles.length) return { ...base, error: "No closed, valid candles are available for the journal" }
   const expected = new Set(STRATEGIES.map((strategy) => strategy.id))
-  const received = setups.map((setup) => setup.strategy_id)
-  if (setups.length !== expected.size || new Set(received).size !== expected.size || [...expected].some((id) => !received.includes(id))) {
+  const received = Array.isArray(setups) ? setups.map((setup) => setup.strategy_id) : []
+  if (!Array.isArray(setups) || setups.length !== expected.size || new Set(received).size !== expected.size || [...expected].some((id) => !received.includes(id))) {
     return { ...base, error: "Journal requires exactly nine distinct strategy setups" }
   }
 

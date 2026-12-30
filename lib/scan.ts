@@ -310,6 +310,42 @@ async function confirmScanSave(supabase: any, runId: string, interval: string): 
   }
 }
 
+/** Validate the shared nine-account execution contract for either market. */
+export function validateStrategySetups(
+  setups: unknown,
+  candles: Array<Pick<CandleRow, "time" | "close">>,
+): asserts setups is StrategySetup[] {
+  const latestSeconds = candleSeconds(candles[candles.length - 1]?.time)
+  const expectedIds = new Set(STRATEGIES.map((strategy) => strategy.id))
+  if (!Array.isArray(setups) || setups.length !== expectedIds.size ||
+      new Set(setups.map((setup) => setup?.strategy_id)).size !== expectedIds.size ||
+      [...expectedIds].some((id) => !setups.some((setup) => setup?.strategy_id === id))) {
+    throw new Error("Service did not return exactly nine distinct strategy setups")
+  }
+  if (setups.some((setup) => candleSeconds(setup.signal_time) !== latestSeconds)) {
+    throw new Error("Strategy setup timestamps do not match the latest closed candle")
+  }
+  const latestClose = candles[candles.length - 1].close
+  for (const setup of setups) {
+    const spec = STRATEGIES.find((strategy) => strategy.id === setup?.strategy_id)
+    if (!spec || setup.strategy_name !== spec.name || setup.account !== spec.account ||
+        typeof setup.valid !== "boolean" || setup.rules?.id !== spec.id ||
+        setup.stop_atrs !== STOP_ATRS || setup.target_r !== TARGET_R) {
+      throw new Error(`Strategy setup identity/assumptions are malformed for ${setup?.strategy_id ?? "unknown account"}`)
+    }
+    if (!setup.valid) continue
+    if ((setup.direction !== "bullish" && setup.direction !== "bearish") ||
+        typeof setup.atr !== "number" || !Number.isFinite(setup.atr) || setup.atr <= 0 ||
+        typeof setup.entry_reference !== "number" || !Number.isFinite(setup.entry_reference) ||
+        Math.abs(setup.entry_reference - latestClose) > Math.max(0.001, Math.abs(latestClose) * 1e-8) ||
+        !setup.setup_key || !setup.signal_fingerprint ||
+        !setup.confluence || typeof setup.confluence !== "object" || Array.isArray(setup.confluence) ||
+        !Number.isInteger(setup.confluence_score) || setup.confluence_score < 0 || setup.confluence_score > 3) {
+      throw new Error(`Valid strategy setup has invalid execution fields for ${spec.id}`)
+    }
+  }
+}
+
 export function validateServicePayload(payload: ServicePayload, interval: string, now: number): {
   candles: CandleRow[]
   setups: StrategySetup[]
@@ -359,34 +395,7 @@ export function validateServicePayload(payload: ServicePayload, interval: string
   const candles = quality.candles
   const latestSeconds = candleSeconds(candles[candles.length - 1].time)
   const setups = payload.strategy_setups
-  const expectedIds = new Set(STRATEGIES.map((strategy) => strategy.id))
-  if (!Array.isArray(setups) || setups.length !== expectedIds.size ||
-      new Set(setups.map((setup) => setup?.strategy_id)).size !== expectedIds.size ||
-      [...expectedIds].some((id) => !setups.some((setup) => setup?.strategy_id === id))) {
-    throw new Error("Service did not return exactly nine distinct strategy setups")
-  }
-  if (setups.some((setup) => candleSeconds(setup.signal_time) !== latestSeconds)) {
-    throw new Error("Strategy setup timestamps do not match the latest closed candle")
-  }
-  const latestClose = candles[candles.length - 1].close
-  for (const setup of setups) {
-    const spec = STRATEGIES.find((strategy) => strategy.id === setup?.strategy_id)
-    if (!spec || setup.strategy_name !== spec.name || setup.account !== spec.account ||
-        typeof setup.valid !== "boolean" || setup.rules?.id !== spec.id ||
-        setup.stop_atrs !== STOP_ATRS || setup.target_r !== TARGET_R) {
-      throw new Error(`Strategy setup identity/assumptions are malformed for ${setup?.strategy_id ?? "unknown account"}`)
-    }
-    if (!setup.valid) continue
-    if ((setup.direction !== "bullish" && setup.direction !== "bearish") ||
-        typeof setup.atr !== "number" || !Number.isFinite(setup.atr) || setup.atr <= 0 ||
-        typeof setup.entry_reference !== "number" || !Number.isFinite(setup.entry_reference) ||
-        Math.abs(setup.entry_reference - latestClose) > Math.max(0.001, Math.abs(latestClose) * 1e-8) ||
-        !setup.setup_key || !setup.signal_fingerprint ||
-        !setup.confluence || typeof setup.confluence !== "object" || Array.isArray(setup.confluence) ||
-        !Number.isInteger(setup.confluence_score) || setup.confluence_score < 0 || setup.confluence_score > 3) {
-      throw new Error(`Valid strategy setup has invalid execution fields for ${spec.id}`)
-    }
-  }
+  validateStrategySetups(setups, candles)
 
   for (const key of SNAPSHOT_KEYS) {
     const rows = payload[key]
@@ -726,10 +735,15 @@ export async function runSpotInterval(
     }
 
     const candles = validated.candles
+    const excludedFuture = Number(payload.meta?.data_quality?.excluded_future_candles ?? 0)
+    const excludedIncomplete = Number(payload.meta?.data_quality?.excluded_incomplete_candles ?? 0)
+    const setups = payload.strategy_setups
+    validateStrategySetups(setups, candles)
     const dbPayload = {
       source: MARKET_SOURCE,
       started_at: new Date(started).toISOString(),
       candles,
+      strategy_setups: setups,
       swings: payload.swings ?? [],
       bos_choch: payload.bos_choch ?? [],
       order_blocks: (payload.order_blocks ?? []).map((block) => ({ ...block, active: block.active ?? true })),
@@ -796,6 +810,8 @@ export async function runSpotInterval(
       return fail(`Atomic spot scan save failed and was not confirmed: ${message}`)
     }
     claimed = false
+    const paper = saved.paper ?? {}
+    const value = (key: string) => Number(paper[key] ?? 0)
     return {
       interval,
       status: "ok",
@@ -803,7 +819,19 @@ export async function runSpotInterval(
       source: MARKET_SOURCE,
       rows: candles.length,
       confirmed: true,
-      note: `Saved ${candles.length} closed cTrader spot candles atomically from database history`,
+      paper: {
+        inserted: value("inserted"),
+        activated: value("activated"),
+        closed: value("closed"),
+        expired: value("expired"),
+        pending: value("pending"),
+        open: value("open"),
+        excludedFuture,
+        excludedIncomplete,
+        rejectedSetups: value("rejectedSetups"),
+        invalidSetups: value("invalidSetups"),
+      },
+      note: `Saved ${candles.length} closed cTrader spot candles and their nine strategy setups atomically`,
     }
   } catch (cause) {
     return fail(cause instanceof Error ? cause.message : String(cause))
