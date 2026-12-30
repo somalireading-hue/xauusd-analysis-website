@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { H, W, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, viewAt } from "./replayCinema"
+import { H, W, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, titleFacts, updateBubbleText, viewAt } from "./replayCinema"
 import { buildScene, mulberry32, pnlAt, type Scene } from "./replayScene"
 import type { ReplayBar } from "./replayModel"
 
@@ -179,4 +179,42 @@ test("the gold marker waits for its candle wick and the payoff sentence uses UTC
   scene.bestExit = null
   scene.bestExitNeverInProfit = true
   assert.equal(bestExitSentence(scene), "Best exit: Never in profit (hindsight)")
+})
+
+
+test("title facts show entry-side information only — never the outcome", () => {
+  const { scene } = fixture()
+  const facts = titleFacts(scene)
+  assert.match(facts.main, /^SHORT @ /)
+  assert.match(facts.sub, /ENTRY /)
+  assert.match(facts.sub, /SL /)
+  assert.match(facts.sub, /TP /)
+  assert.match(facts.pill, /^RISK \$/)
+  const rendered = `${facts.main} ${facts.sub} ${facts.pill}`
+  assert.ok(!rendered.includes("PROFIT") && !rendered.includes("LOSS"), "no outcome label in title")
+  assert.ok(!rendered.includes(scene.finalPnl.toFixed(2)), "final P&L must not leak into the title")
+  assert.ok(!rendered.includes(`${Math.abs(scene.finalPct).toFixed(2)}%`), "final pct must not leak into the title")
+})
+
+test("update bubble shows live R from the playhead until exit, final R only at/after exit", () => {
+  const { scene } = fixture()
+  const risk = Math.abs(scene.entryPrice - (scene.stopPrice ?? scene.entryPrice))
+  assert.ok(risk > 0)
+  // At entry price: live R is zero, and it is NOT the final outcome.
+  assert.equal(updateBubbleText(scene, scene.entryPrice, scene.entryIndex), "now +0.00R")
+  // Bearish trade, price 0.5R below entry: live +0.50R.
+  assert.equal(
+    updateBubbleText(scene, scene.entryPrice - 0.5 * risk, scene.entryIndex + 2),
+    "now +0.50R",
+  )
+  // Price 0.25R above entry (against the short): live -0.25R.
+  assert.equal(
+    updateBubbleText(scene, scene.entryPrice + 0.25 * risk, scene.entryIndex + 1),
+    "now \u22120.25R",
+  )
+  // At and after the exit bar the recorded final R is shown.
+  const atExit = updateBubbleText(scene, scene.entryPrice, scene.exit.index)
+  assert.ok(atExit?.startsWith("final "), `expected final R at exit, got ${atExit}`)
+  const afterExit = updateBubbleText(scene, scene.entryPrice, scene.exit.index + 3)
+  assert.ok(afterExit?.startsWith("final "), `expected final R after exit, got ${afterExit}`)
 })

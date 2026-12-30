@@ -34,7 +34,7 @@ import { LiveCandleProvider } from "@/app/components/LiveCandles"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
-import { dashboardSnapshotMs, getDashboardData } from "@/lib/fetch"
+import { dashboardSnapshotMs, getDashboardData, getSpotLabData } from "@/lib/fetch"
 import { getLiveCandleHistory } from "@/lib/liveCandles"
 import { getCurrentQuotes } from "@/lib/quotes"
 import { getMarketExtras } from "@/lib/marketExtras"
@@ -49,6 +49,7 @@ import Module2Panel from "@/app/components/Module2Panel"
 import GoldIntensityPanel from "@/app/components/GoldIntensityPanel"
 import { fetchLatestGoldVenueBars } from "@/lib/gold-intensity/store"
 import { LabelGlossaryProvider } from "@/app/components/LabelInfoPopup"
+import { fixtureSpotLabData } from "@/lib/previewFixtures"
 import DeskShell, { type DeskChartSubId, type DeskTabId } from "@/app/components/DeskShell"
 import { SPOT_PANE_LABEL_GUIDES } from "@/lib/chartLabelGlossary"
 import { getModule2SpotHistory } from "@/lib/module2Server"
@@ -419,6 +420,29 @@ function signalsEmas(candles: ChartCandle[]): ChartEMA[] {
 /* Page                                                                */
 /* ================================================================== */
 
+/**
+ * Empty shape used only if the Lab fetch throws (see Promise.all catch above).
+ * getSpotLabData itself never throws for ordinary empty data; this guards the
+ * page render. Imported lazily-typed to avoid a duplicate static import cycle.
+ */
+function getSpotLabDataFallback() {
+  return {
+    price: null,
+    priceProvider: null,
+    priceAt: null,
+    lastCandleAt: null,
+    lastCandleClose: null,
+    lastM1At: null,
+    scans: [],
+    positions: [],
+    accounts: [],
+    warnings: [],
+    backtestRuns: { "1h": [], "4h": [] },
+    candleRanges: { "1h": { count: 0, first: null, last: null }, "4h": { count: 0, first: null, last: null } },
+    error: null,
+  } as unknown as Awaited<ReturnType<typeof getSpotLabData>>
+}
+
 export default async function Page({
   searchParams,
 }: {
@@ -432,7 +456,7 @@ export default async function Page({
   // PO3 always uses 1H candles so its entry hour is exact. The original four
   // panels keep their selected 1H/4H timeframe. Module 2 has its own 5m spot feed
   // (read-only, non-fatal) and never touches the 1h/4h endpoints.
-  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed, marketExtras, giData] = await Promise.all([
+  const [data, separatePo3Data, strategyData, currentQuotes, live1h, live4h, m2Feed, marketExtras, giData, spotLab] = await Promise.all([
     getDashboardData(interval, "spot"),
     interval === "1h" ? Promise.resolve(null) : getDashboardData("1h", "spot"),
     getDashboardData(interval, "futures"),
@@ -450,7 +474,19 @@ export default async function Page({
     })),
     getMarketExtras(),
     fetchLatestGoldVenueBars(getAnonClient(), 120),
+    process.env.PREVIEW_FIXTURES === "1"
+      ? fixtureSpotLabData(Date.now())
+      : getSpotLabData().catch((error: unknown) => {
+          // Lab data is non-fatal: the rest of the desk still renders.
+          const empty = getSpotLabDataFallback()
+          empty.error = error instanceof Error ? error.message : String(error)
+          return empty
+        }),
   ])
+  const spotQuote = currentQuotes.quotes.find((q) => q.symbol === "XAU/USD")
+  spotLab.price ??= spotQuote?.price ?? null
+  spotLab.priceProvider ??= spotQuote?.provider ?? null
+  spotLab.priceAt ??= spotQuote?.quotedAt ?? spotQuote?.checkedAt ?? null
   const m2AsOfClock = m2Feed.asOf ?? (m2Feed.bars.length ? m2Feed.bars[m2Feed.bars.length - 1].time + 300 : null)
   const m2Days = listModule2Days(m2Feed.bars, m2Settings.options.exitHour, m2AsOfClock ?? undefined)
   const m2InitialDay = m2Settings.initialDay
@@ -739,14 +775,9 @@ export default async function Page({
               }
               strategyLabSlot={
                 <StrategyLab
-                  interval={interval}
-                  backtests={strategyData.backtests}
-                  spotBacktests={data.backtests}
-                  positions={data.paperPositions}
-                  paperAccounts={data.paperAccounts}
-                  paperSymbol={data.symbol}
+                  lab={spotLab}
                   configured={isConfigured()}
-                  adminConfigured={strategyAdminConfigured}
+                  preview={process.env.PREVIEW_FIXTURES === "1"}
                 />
               }
             />

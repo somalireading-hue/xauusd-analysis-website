@@ -184,7 +184,9 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
           pnlR: trade.pnlR,
           markPrice: trade.markPrice,
           callout: `${trade.strategyName} · ${trade.direction === "bullish" ? "long" : "short"}`,
-          update: trade.pnlR != null ? `now ${trade.pnlR >= 0 ? "+" : "−"}${Math.abs(trade.pnlR).toFixed(2)}R` : null,
+          // Visibility gate only: the cinema computes bubble text from the
+          // playhead (live R until exit, final R after) — never the outcome early.
+          update: trade.pnlR != null ? "live" : null,
         })
 
         frameRef.current = prepare(scene)
@@ -640,6 +642,22 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
               </button>
             </div>
           </div>
+          {notes.length ? (
+            <div className="flex flex-col gap-0.5" aria-label="Replay data notes">
+              {notes.map((note, index) => (
+                <p
+                  key={index}
+                  className={`font-mono text-[9.5px] leading-relaxed ${
+                    /no longer|instead|refus|shifted|unshifted/i.test(note)
+                      ? "text-amber-300"
+                      : "text-[#8fa0b8]"
+                  }`}
+                >
+                  {note}
+                </p>
+              ))}
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[9.5px] uppercase tracking-wider text-[#5b6b82]">
             <span className="truncate">
               {trade.strategyName} · {trade.direction === "bullish" ? "LONG" : "SHORT"} ·{" "}
@@ -647,6 +665,9 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
             </span>
             <span className="truncate">{status ?? notes[0] ?? `source ${source || "…"}`}</span>
           </div>
+          <p className="text-center font-mono text-[9px] leading-relaxed text-[#5b6b82]">
+            Sizing: risk = 1% of equity ÷ (1.5×ATR stop distance + exit-slippage buffer). R is measured on the planned stop distance, so slipped fills can land slightly beyond ±1R / ±2R.
+          </p>
         </div>
       </div>
     </div>

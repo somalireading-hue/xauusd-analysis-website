@@ -35,6 +35,42 @@ const DIM = "#7B8A9D"
 const MONO = (size: number, weight = 600) => `${weight} ${size}px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace`
 const NUM = (size: number) => `900 ${size}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`
 
+const fmtR = (r: number): string => `${r >= 0 ? "+" : "−"}${Math.abs(r).toFixed(2)}R`
+
+/**
+ * Title-card facts: entry-side information only. The trade outcome (final
+ * P&L / R / pct) is deliberately absent — it is revealed in the payoff phase
+ * after the exit resolves on screen, never leaked in the title.
+ */
+export function titleFacts(scene: Scene): { main: string; sub: string; pill: string } {
+  const direction = scene.direction === "bullish" ? "LONG" : "SHORT"
+  const parts = [`ENTRY ${scene.entryPrice.toFixed(2)}`]
+  if (scene.stopPrice != null) parts.push(`SL ${scene.stopPrice.toFixed(2)}`)
+  if (scene.targetPrice != null) parts.push(`TP ${scene.targetPrice.toFixed(2)}`)
+  return {
+    main: `${direction} @ ${scene.entryPrice.toFixed(2)}`,
+    sub: parts.join(" · "),
+    pill: `RISK $${scene.stakeUsd.toFixed(0)}`,
+  }
+}
+
+/**
+ * UPDATE-bubble text for one frame: live R from the playhead price while the
+ * trade is still forming, the recorded final R only once the playhead has
+ * reached the exit bar. `scene.update` is only the visibility gate — its
+ * stored text is never drawn (it previously carried the final outcome into
+ * mid-run frames).
+ */
+export function updateBubbleText(scene: Scene, playPrice: number, playIndex: number): string | null {
+  if (scene.exit.index >= 0 && playIndex >= scene.exit.index) {
+    return scene.finalR != null && Number.isFinite(scene.finalR) ? `final ${fmtR(scene.finalR)}` : null
+  }
+  const risk = Math.abs(scene.entryPrice - (scene.stopPrice ?? scene.entryPrice))
+  if (!(risk > 0) || !Number.isFinite(playPrice)) return null
+  const r = ((playPrice - scene.entryPrice) / risk) * (scene.direction === "bullish" ? 1 : -1)
+  return `now ${fmtR(r)}`
+}
+
 /** Fraction of the stage height the in-view candles should span. */
 const FILL = 0.52
 const FILL_MIN = 0.46
@@ -733,8 +769,9 @@ function drawPriceLevels(ctx: C2D, view: View, frame: Frame, t: number, play: Pl
     const y = clamp(SH - 170 - height / 2, HUD_BOTTOM + height / 2 + 12, SH - 120 - height / 2)
     bottom = Math.min(bottom, y - (height * 1.15) / 2 - 12)
   }
-  if (scene.update && t > T.calloutOut + 0.3 && t < T.calloutOut + 2.9 && SW * 0.96 >= railLeft) {
-    const { height } = bubbleMetrics(ctx, scene.update, SW * 0.68)
+  const updateText = scene.update ? updateBubbleText(scene, play.price, play.index) : null
+  if (updateText && t > T.calloutOut + 0.3 && t < T.calloutOut + 2.9 && SW * 0.96 >= railLeft) {
+    const { height } = bubbleMetrics(ctx, updateText, SW * 0.68)
     top = Math.max(top, HUD_BOTTOM + 10 + height * 1.15 + 12)
   }
   const tags: PriceTag[] = []
@@ -951,7 +988,9 @@ function drawTitle(ctx: C2D, frame: Frame, t: number) {
   }
   ctx.restore()
 
-  const profit = scene.finalPnl >= 0
+  // Entry facts only — the outcome (final P&L/R) is never drawn before the
+  // trade resolves on screen; the payoff phase owns the result.
+  const facts = titleFacts(scene)
   ctx.save()
   ctx.textAlign = "left"
   ctx.fillStyle = INK
@@ -960,20 +999,20 @@ function drawTitle(ctx: C2D, frame: Frame, t: number) {
   ctx.fillStyle = DIM
   ctx.font = MONO(28, 700)
   ctx.fillText(`${scene.accountLabel} · ${scene.interval.toUpperCase()}`, 56, 158)
-  ctx.fillStyle = profit ? GREEN : RED
-  ctx.font = MONO(30, 700)
-  ctx.fillText(profit ? "PROFIT" : "LOSS", 56, 262)
-  glowText(ctx, `${profit ? "+" : "−"}$${Math.abs(scene.finalPnl).toFixed(2)}`, 56, 372, profit ? GREEN : RED, 42, NUM(112))
-  const pill = `${scene.finalPct >= 0 ? "+" : "−"}${Math.abs(scene.finalPct).toFixed(2)}%`
+  ctx.fillStyle = INK
+  ctx.font = MONO(28, 700)
+  ctx.fillText(facts.sub, 56, 262)
+  glowText(ctx, facts.main, 56, 372, INK, 42, NUM(112))
+  const pill = facts.pill
   ctx.font = MONO(30, 700)
   const pillW = ctx.measureText(pill).width + 56
   roundRect(ctx, 56, 404, pillW, 60, 30)
-  ctx.fillStyle = profit ? "rgba(46,245,138,0.16)" : "rgba(255,77,100,0.16)"
+  ctx.fillStyle = "rgba(34,211,238,0.12)"
   ctx.fill()
-  ctx.strokeStyle = profit ? GREEN : RED
+  ctx.strokeStyle = "#22D3EE"
   ctx.lineWidth = 2
   ctx.stroke()
-  ctx.fillStyle = profit ? GREEN : RED
+  ctx.fillStyle = INK
   ctx.fillText(pill, 84, 446)
   ctx.restore()
 
@@ -1527,11 +1566,14 @@ function drawRun(ctx: C2D, view: View, frame: Frame, t: number, play: Play) {
   ctx.restore()
 
   // Mid-run UPDATE bubble — during the forming stretch so motion never stops.
-  if (scene.update && t > T.calloutOut + 0.3 && t < T.calloutOut + 2.9) {
+  // Text is computed from the playhead (live R until exit, final R after);
+  // scene.update only gates visibility.
+  const updateText = scene.update ? updateBubbleText(scene, play.price, play.index) : null
+  if (updateText && t > T.calloutOut + 0.3 && t < T.calloutOut + 2.9) {
     const local = clamp((t - (T.calloutOut + 0.3)) / 0.4)
     const fade = clamp((T.calloutOut + 2.9 - t) / 0.45)
     const updateWidth = SW * 0.68
-    const { height: updateHeight } = bubbleMetrics(ctx, scene.update ?? "", updateWidth)
+    const { height: updateHeight } = bubbleMetrics(ctx, updateText, updateWidth)
     drawBubble(ctx, frame, {
       x: SW * 0.62,
       y: HUD_BOTTOM + updateHeight / 2 + 10,
@@ -1539,7 +1581,7 @@ function drawRun(ctx: C2D, view: View, frame: Frame, t: number, play: Play) {
       scale: mix(0.86, 1, ease.back(local)),
       alpha: Math.min(local, fade),
       tag: "UPDATE",
-      text: scene.update,
+      text: updateText,
       tailTo: null,
     })
   }

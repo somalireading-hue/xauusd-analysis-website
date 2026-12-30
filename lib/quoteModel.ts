@@ -30,6 +30,17 @@ const SPECS = [
   { kind: "futures", symbol: "GC=F", provider: "Yahoo Finance" },
 ] as const
 
+/**
+ * Providers whose rows may be accepted per quote kind. Spot is served by
+ * Twelve Data normally, but by the cTrader database tail whenever that tail
+ * is fresher (see lib/quotes.ts) — that row must be accepted and keep its
+ * real provider label, never rejected for not matching one fixed name.
+ */
+const ALLOWED_PROVIDERS: Record<QuoteKind, readonly QuoteProvider[]> = {
+  spot: ["Twelve Data", SPOT_CTRADER_PROVIDER],
+  futures: ["Yahoo Finance"],
+}
+
 function isoOrNull(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null
   const time = new Date(value).getTime()
@@ -86,9 +97,13 @@ export function normalizeCurrentQuotes(payload: unknown): CurrentQuotesPayload {
 
   const quotes = SPECS.map((spec): CurrentQuote => {
     const row = rows.find((candidate) => candidate.kind === spec.kind)
-    if (!row || row.symbol !== spec.symbol || row.provider !== spec.provider) {
+    const allowedProviders = ALLOWED_PROVIDERS[spec.kind]
+    if (!row || row.symbol !== spec.symbol ||
+        typeof row.provider !== "string" ||
+        !(allowedProviders as readonly string[]).includes(row.provider)) {
       return unavailable(spec.kind, fetchedAt, "Quote identity unavailable")
     }
+    const provider = row.provider as QuoteProvider
 
     const checkedAt = isoOrNull(row.checkedAt) ?? fetchedAt
     const rawPrice = row.price
@@ -110,7 +125,7 @@ export function normalizeCurrentQuotes(payload: unknown): CurrentQuotesPayload {
       symbol: spec.symbol,
       price: rawPrice,
       currency: "USD",
-      provider: spec.provider,
+      provider,
       contract: spec.kind === "futures" ? textOrNull(row.contract, 100) : null,
       marketState: textOrNull(row.marketState, 24)?.toUpperCase() ?? null,
       quotedAt: isoOrNull(row.quotedAt),

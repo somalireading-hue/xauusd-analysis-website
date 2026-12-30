@@ -169,8 +169,10 @@ test("Strategy Lab renders a compact collapsed futures explainer fold, and sourc
   assert.ok(!detailsTag.includes(" open"), "lab fold starts collapsed so Strategy Lab stays compact")
   assert.ok(text(labFoldHtml).includes("Gold futures sources & why GC=F, XAU/USD spot, GLD and LBMA prices differ"))
 
+  // The Strategy Lab is spot-only by spec: the futures explainer no longer
+  // mounts there (it still renders in the page sources variant below).
   const strategySrc = readFileSync("app/components/StrategyLab.tsx", "utf8")
-  assert.ok(strategySrc.includes('<GoldFuturesExplainer variant="lab" />'), "StrategyLab renders the futures explainer fold")
+  assert.ok(!strategySrc.includes("GoldFuturesExplainer"), "StrategyLab is spot-only — no futures explainer fold")
 
   const srcHtml = renderToStaticMarkup(<GoldFuturesExplainer />)
   assert.ok(srcHtml.includes('aria-label="Gold futures sources and why prices differ"'))

@@ -17,6 +17,8 @@ import {
   priceRange,
   replayIntervalOf,
   revealedBars,
+  seriesCoversWindow,
+  seriesRangeLabel,
   type ReplayBar,
 } from "./replayModel"
 
@@ -410,4 +412,36 @@ test("native spot replay identity is canonical and cannot select futures fallbac
   assert.equal(isNativeSpotReplay("GC=F"), false)
   assert.equal(isNativeSpotReplay("xau/usd"), false)
   assert.equal(isNativeSpotReplay(null), false)
+})
+
+
+test("seriesCoversWindow requires the entry bar inside the series", () => {
+  const bars = series(60) // hourly from T0
+  const step = HOUR
+  assert.equal(seriesCoversWindow(bars, T0 + 30 * HOUR, T0 + 36 * HOUR, step), true)
+  // Entry before the series starts (the aged-out M1 cache case): no coverage.
+  assert.equal(seriesCoversWindow(bars, T0 - HOUR, T0 + 2 * HOUR, step), false)
+  // Entry after the series ends: no coverage.
+  assert.equal(seriesCoversWindow(bars, T0 + 90 * HOUR, null, step), false)
+})
+
+test("seriesCoversWindow requires the exit bar for closed trades, not for open ones", () => {
+  const bars = series(60)
+  assert.equal(seriesCoversWindow(bars, T0 + 30 * HOUR, T0 + 36 * HOUR, HOUR), true)
+  assert.equal(seriesCoversWindow(bars, T0 + 30 * HOUR, T0 + 90 * HOUR, HOUR), false)
+  assert.equal(seriesCoversWindow(bars, T0 + 30 * HOUR, null, HOUR), true)
+})
+
+test("seriesCoversWindow accepts sub-resolution bars containing the entry instant", () => {
+  const bars = series(600, T0, 60_000) // 1m bars for 10 hours
+  assert.equal(seriesCoversWindow(bars, T0 + 30 * 60_000, T0 + 90 * 60_000, 60_000), true)
+  assert.equal(seriesCoversWindow(bars, T0 - 60_000, null, 60_000), false)
+  assert.equal(seriesCoversWindow([], T0, null, 60_000), false)
+  assert.equal(seriesCoversWindow(bars, null, null, 60_000), true)
+})
+
+test("seriesRangeLabel renders an honest UTC range", () => {
+  assert.equal(seriesRangeLabel([]), "no bars")
+  const label = seriesRangeLabel(series(3))
+  assert.match(label, /2026-12-22 00:00 → 2026-12-22 02:00 UTC \(3 bars\)/)
 })
