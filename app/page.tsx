@@ -472,8 +472,9 @@ export default async function Page({
 
   const summary = summarize(data)
   const rsi = rsiOfLast(data)
-  const strategyRiskPlan = computeRiskPlan(strategyData)
-  const riskPlan = strategyRiskPlan ?? computeRiskPlan(data)
+  // The desk and its ongoing journal are spot XAU/USD. Keep the separately
+  // labelled GC=F backtest data, but never use its ATR/setup as the spot plan.
+  const riskPlan = computeRiskPlan(data)
   const strategyAdminConfigured = Boolean(process.env.STRATEGY_ADMIN_KEY)
 
   const chartData = tailBars(validChartCandles(data), MAX_BARS)
@@ -740,8 +741,10 @@ export default async function Page({
                 <StrategyLab
                   interval={interval}
                   backtests={strategyData.backtests}
-                  positions={strategyData.paperPositions}
-                  paperAccounts={strategyData.paperAccounts}
+                  spotBacktests={data.backtests}
+                  positions={data.paperPositions}
+                  paperAccounts={data.paperAccounts}
+                  paperSymbol={data.symbol}
                   configured={isConfigured()}
                   adminConfigured={strategyAdminConfigured}
                 />

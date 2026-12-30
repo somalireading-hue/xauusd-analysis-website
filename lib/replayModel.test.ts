@@ -402,3 +402,12 @@ test("invalid execution risk cannot produce a best-exit result", () => {
   assert.equal(result.bestExit, null)
   assert.equal(result.neverInProfit, false)
 })
+
+test("native spot replay identity is canonical and cannot select futures fallback", async () => {
+  const { isNativeSpotReplay } = await import("./replayModel.ts")
+  assert.equal(isNativeSpotReplay("XAU/USD"), true)
+  assert.equal(isNativeSpotReplay(" XAU/USD "), true)
+  assert.equal(isNativeSpotReplay("GC=F"), false)
+  assert.equal(isNativeSpotReplay("xau/usd"), false)
+  assert.equal(isNativeSpotReplay(null), false)
+})

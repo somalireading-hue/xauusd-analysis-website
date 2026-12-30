@@ -3,7 +3,7 @@ import { NextResponse } from "next/server"
 import { readCtraderAnalysisBars, readCtraderM1Bars, readCtraderM5Bars } from "@/lib/ctraderSpot"
 import { readFuturesCandles } from "@/lib/candle-store"
 import { getAnonClient } from "@/lib/supabase"
-import { intervalMsOf, replayIntervalOf, type ReplayBar } from "@/lib/replayModel"
+import { intervalMsOf, isNativeSpotReplay, replayIntervalOf, type ReplayBar } from "@/lib/replayModel"
 
 /**
  * GET /api/trade-replay?symbol=GC=F&interval=1h&entry=…&exit=…&resolution=1m
@@ -121,9 +121,11 @@ export async function GET(request: Request) {
   let source = "unknown"
   let usedResolution: string = resolution
 
-  // 1 + 2: the futures series the trade actually traded.
-  const native = await futuresBars(supabase, symbol, interval)
-  if (symbol !== "XAU/USD") {
+  // 1 + 2: the futures series the trade actually traded. A spot trade must
+  // never read or align a GC=F series; its only evidence is native spot bars.
+  const nativeSpot = isNativeSpotReplay(symbol)
+  const native = nativeSpot ? [] : await futuresBars(supabase, symbol, interval)
+  if (!nativeSpot) {
     const sub = await futuresBars(supabase, symbol, resolution)
     if (sub.length) {
       bars = sub
@@ -143,7 +145,7 @@ export async function GET(request: Request) {
       bars = spotSub
       usedResolution = resolution
       source = `ctrader-spot:${resolution}`
-      if (symbol !== "XAU/USD" && native.length) {
+      if (!nativeSpot && native.length) {
         const offset = offsetAt(native, spotSub, entryMs)
         if (offset != null) {
           bars = alignToBasis(spotSub, offset)
@@ -167,6 +169,9 @@ export async function GET(request: Request) {
 
   if (!bars.length) {
     return json({ ok: false, error: "No cached candles for this trade window", notes, interval, intervalMs }, 200)
+  }
+  if (nativeSpot && source.startsWith("ctrader-spot:")) {
+    notes.push("Native closed cTrader spot bars; no futures price alignment or substitution.")
   }
 
   const sorted = bars.slice().sort((a, b) => a.t - b.t)

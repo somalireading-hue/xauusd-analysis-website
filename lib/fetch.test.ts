@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import { bestExitFieldsForTrade, getDashboardDataWithClient, type DashboardMarket } from "./fetch"
+import { STRATEGIES } from "./strategies"
 
 function mockDashboardClient(rows: Record<string, any[]> = {}) {
   const filters: Array<{ table: string; column: string; value: unknown }> = []
@@ -35,11 +36,33 @@ test("dashboard scopes every read and retains exactly identified rows", async ()
     const db = mockDashboardClient({
       smc_swings: [{ symbol, interval: "1h", source }],
       scan_runs: [{ symbol, interval: "1h", source, status: "ok" }],
+      strategy_backtests: STRATEGIES.map((spec, index) => ({
+        id: index + 1,
+        run_id: `run-${market}`,
+        run_at: "2026-01-01T00:00:00.000Z",
+        symbol,
+        interval: "1h",
+        source,
+        strategy_id: spec.id,
+        account: spec.account,
+        candle_count: 100,
+        first_candle: "2025-12-01T00:00:00.000Z",
+        last_candle: "2026-01-01T00:00:00.000Z",
+        trades: [],
+      })),
+      paper_positions: [{ id: 1, symbol, interval: "1h", source, status: "pending" }],
+      paper_accounts: [{ symbol, interval: "1h", source, strategy_id: STRATEGIES[0].id }],
     })
     const data = await getDashboardDataWithClient(db, "1h", market)
     assert.equal(data.error, null)
     assert.equal(data.scan?.source, source)
     assert.equal(data.swings.length, 1)
+    assert.equal(data.backtests.length, 9)
+    assert.equal(data.paperPositions.length, 1)
+    assert.equal(data.paperAccounts.length, 1)
+    for (const table of ["strategy_backtests", "paper_positions", "paper_accounts"]) {
+      assert.ok(db.filters.some((filter) => filter.table === table && filter.column === "source" && filter.value === source))
+    }
     assert.ok(db.filters.some((filter) => filter.table === "scan_runs" &&
       filter.column === "source" && filter.value === source))
     const sourceFilters = db.filters.filter((filter) => filter.column === "source")

@@ -26,8 +26,12 @@ import { AdminKeyCancelledError, fetchWithStrategyAdmin } from "@/lib/admin-clie
 interface Props {
   interval: string
   backtests: StrategyBacktestRow[]
+  /** Persistent XAU/USD spot backtests, kept separate from GC=F results. */
+  spotBacktests?: StrategyBacktestRow[]
   positions: PaperPositionRow[]
   paperAccounts: PaperAccountRow[]
+  /** Market identity of the ongoing journal, including when it is empty. */
+  paperSymbol?: string
   configured: boolean
   adminConfigured: boolean
 }
@@ -171,10 +175,17 @@ function tradeTableRows(trades: BacktestTrade[]): string[][] {
 function BacktestTradeRows({
   trades,
   interval,
+  dataSymbol = "GC=F",
+  replayEnabled = true,
+  replayReason = "Replay is unavailable for this row's recorded provider",
   onReplay,
 }: {
   trades: BacktestTrade[]
   interval: string
+  /** Candle cache to replay: GC=F for futures, XAU/USD for native spot. */
+  dataSymbol?: string
+  replayEnabled?: boolean
+  replayReason?: string
   onReplay?: (trade: ReplayTrade) => void
 }) {
   const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time)))
@@ -198,19 +209,21 @@ function BacktestTradeRows({
               <td className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
               <BestExitCells trade={trade} />
               <ReplayCell
-                disabled={!trade.entry_time}
+                disabled={!trade.entry_time || !replayEnabled}
                 reason={
-                  trade.entry_time
-                    ? trade.status === "open"
-                      ? "Still open — replay runs to the latest closed candle"
-                      : "Replay the closed trade on cached candles"
-                    : "Never activated — no entry candle to replay"
+                  !replayEnabled
+                    ? replayReason
+                    : trade.entry_time
+                      ? trade.status === "open"
+                        ? "Still open — replay runs to the latest closed candle"
+                        : "Replay the closed trade on cached candles"
+                      : "Never activated — no entry candle to replay"
                 }
                 onClick={() =>
                   onReplay?.({
                     accountLabel: `A${String(STRATEGIES.find((spec) => spec.id === trade.strategy_id)?.account ?? "?").padStart(2, "0")}`,
                     strategyName: trade.strategy_name,
-                    dataSymbol: "GC=F",
+                    dataSymbol,
                     displaySymbol: "XAU/USD",
                     interval,
                     direction: trade.direction,
@@ -327,7 +340,7 @@ function PaperPositionRows({
   )
 }
 
-export default function StrategyLab({ interval, backtests, positions, paperAccounts, configured, adminConfigured }: Props) {
+export default function StrategyLab({ interval, backtests, spotBacktests = [], positions, paperAccounts, paperSymbol = "XAU/USD", configured, adminConfigured }: Props) {
   const router = useRouter()
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
@@ -341,7 +354,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
   const [spotBusy, setSpotBusy] = useState(false)
   const [spotFeedback, setSpotFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [spotResult, setSpotResult] = useState<SpotBacktestSuccess | null>(null)
-  const [spotSelectedId, setSpotSelectedId] = useState("")
+  const [spotSelectedId, setSpotSelectedId] = useState(spotBacktests[0]?.strategy_id ?? "")
   const [replay, setReplay] = useState<ReplayTrade | null>(null)
   // The nine accounts are a reference board, not the daily view: collapsed by
   // default, opened when someone wants the per-account detail.
@@ -382,8 +395,21 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
       .reduce((sum, position) => sum + unrealizedPaperPnl(position), 0)
     return { spec, account, openPnl }
   })
+  const storedSpotRows: SpotBacktestAccountRow[] = spotBacktests.map((row) => ({
+    ...row,
+    summary: { ...row.summary },
+    trades: row.trades,
+  }))
+  const spotRows = spotResult?.backtests ?? storedSpotRows
+  const storedSpot = spotResult ? null : spotBacktests[0] ?? null
+  const spotProvider = spotResult?.provider ?? storedSpot?.provider ?? null
+  const spotCandleCount = spotResult?.candleCount ?? storedSpot?.candle_count ?? 0
+  const spotFirstCandle = spotResult?.firstCandle ?? storedSpot?.first_candle ?? null
+  const spotLastCandle = spotResult?.lastCandle ?? storedSpot?.last_candle ?? null
+  const hasSpotResults = Boolean(spotResult || storedSpot)
+  const spotReplayEnabled = spotProvider === "ctrader"
   const spotSelectedRow: SpotBacktestAccountRow | undefined =
-    spotResult?.backtests.find((row) => row.strategy_id === spotSelectedId)
+    spotRows.find((row) => row.strategy_id === spotSelectedId)
 
   async function runBacktest() {
     if (busy) return
@@ -450,10 +476,10 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
         <div>
           <span className="strategy-kicker">09 VIRTUAL ACCOUNTS // RULE LAB</span>
           <h2 id="strategy-lab-title">Which rules actually make money?</h2>
-          <p>Same candles, same 2R exit model, different entry filters. Backtests and ongoing paper positions are kept separate.</p>
+          <p>GC=F futures cards use the same 2R exit model. XAU/USD spot paper positions and spot backtests are kept in separate tabs.</p>
         </div>
         <button type="button" className="backtest-button" onClick={runBacktest} disabled={busy || !configured || !adminConfigured}>
-          {busy ? "Testing 9 accounts…" : "Run 9-account backtest"}
+          {busy ? "Testing GC=F futures accounts…" : "Run GC=F futures backtest"}
         </button>
       </div>
 
@@ -489,16 +515,16 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
       {latestRun ? (
         <div className="backtest-meta">
           <span>Run {dateTime(latestRun)} UTC</span>
-          <span>{backtests[0]?.candle_count ?? 0} candles · {interval.toUpperCase()}</span>
+          <span>GC=F · {backtests[0]?.candle_count ?? 0} candles · {interval.toUpperCase()}</span>
           <span>{dateTime(backtests[0]?.first_candle)} → {dateTime(backtests[0]?.last_candle)}</span>
         </div>
       ) : null}
 
       <div className="leader-banner" data-empty={!leader}>
         {leader ? (
-          <><strong>Hypothetical backtest leader: A{String(leader.spec.account).padStart(2, "0")} · {leader.spec.name}</strong><span>{money(totalPnl(leader.row))} total · {money(leader.row?.summary.net_pnl)} realized + {money(leader.row?.summary.open_unrealized_pnl)} open · {leader.row?.summary.closed_trades} closed</span></>
+          <><strong>GC=F futures hypothetical backtest leader: A{String(leader.spec.account).padStart(2, "0")} · {leader.spec.name}</strong><span>{money(totalPnl(leader.row))} total · {money(leader.row?.summary.net_pnl)} realized + {money(leader.row?.summary.open_unrealized_pnl)} open · {leader.row?.summary.closed_trades} closed</span></>
         ) : (
-          <><strong>No eligible profitable backtest leader yet</strong><span>An account needs at least {MIN_RANK_TRADES} closed trades, positive total P&amp;L and no analysis errors. Zero-trade and tiny-sample accounts are not crowned.</span></>
+          <><strong>No eligible profitable GC=F futures backtest leader yet</strong><span>An account needs at least {MIN_RANK_TRADES} closed trades, positive total P&amp;L and no analysis errors. Zero-trade and tiny-sample accounts are not crowned.</span></>
         )}
       </div>
 
@@ -509,7 +535,7 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
         onClick={() => setAccountsOpen((open) => !open)}
       >
         <span aria-hidden="true">{accountsOpen ? "▾" : "▸"}</span>{" "}
-        {accountsOpen ? "Hide the nine accounts" : `Show the nine accounts (A01–A09 · ${ranked.length})`}
+        {accountsOpen ? "Hide the nine GC=F futures accounts" : `Show the nine GC=F futures accounts (A01–A09 · ${ranked.length})`}
       </button>
       {accountsOpen ? (
       <div className="strategy-grid">
@@ -546,19 +572,19 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
 
       <div className="strategy-history">
         <div className="strategy-tabs" id="strategy-lab-spot" role="tablist" aria-label="Position history">
-          <button type="button" role="tab" aria-selected={tab === "backtest"} className={tab === "backtest" ? "active" : ""} onClick={() => setTab("backtest")}>Backtest positions</button>
+          <button type="button" role="tab" aria-selected={tab === "backtest"} className={tab === "backtest" ? "active" : ""} onClick={() => setTab("backtest")}>GC=F futures backtest</button>
           <button type="button" role="tab" aria-selected={tab === "paper"} className={tab === "paper" ? "active" : ""} onClick={() => setTab("paper")}>Ongoing paper journal <span>{positions.length}</span></button>
           <button type="button" role="tab" aria-selected={tab === "spot"} className={tab === "spot" ? "active" : ""} onClick={() => setTab("spot")}>Spot backtest (cTrader)</button>
         </div>
 
         {tab === "backtest" ? (
           <div role="tabpanel">
-            <div className="history-head"><div><strong>A{String(selected.spec.account).padStart(2, "0")} · {selected.spec.name}</strong><span>Hypothetical positions from the cached walk-forward backtest</span></div><span>{selected.row?.trades.length ?? 0} trades</span></div>
+            <div className="history-head"><div><strong>A{String(selected.spec.account).padStart(2, "0")} · {selected.spec.name}</strong><span>GC=F futures · hypothetical positions from the cached walk-forward backtest</span></div><span>{selected.row?.trades.length ?? 0} trades</span></div>
             {selected.row?.trades.length ? <BacktestTradeRows trades={selected.row.trades} interval={interval} onReplay={setReplay} /> : <div className="strategy-empty">No activated positions for this account in the cached range. Run a backtest, or choose another account; zero trades is a result, not fabricated history.</div>}
           </div>
         ) : tab === "paper" ? (
           <div role="tabpanel">
-            <div className="history-head"><div><strong>Ongoing virtual paper journal</strong><span>Scan-sampled setups; pending rows activate only on the immediate next candle</span></div><span>{openPaper} open · {pendingPaper} pending · {expiredPaper} expired</span></div>
+            <div className="history-head"><div><strong>Ongoing {paperSymbol === "XAU/USD" ? "XAU/USD spot" : paperSymbol} virtual paper journal</strong><span>Scan-sampled setups; pending rows activate only on the immediate next candle</span></div><span>{openPaper} open · {pendingPaper} pending · {expiredPaper} expired</span></div>
             <button
               type="button"
               className="accounts-toggle"
@@ -586,26 +612,31 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
           </div>
         ) : (
           <div role="tabpanel">
-            <div className="history-head"><div><strong>Spot backtest · cTrader database history</strong><span>XAU/USD spot · provider ctrader · {interval.toUpperCase()} · computed on demand, stored nowhere</span></div><span>{spotResult ? `${spotResult.candleCount} candles` : "not run yet"}</span></div>
-            <p className="strategy-table-note">Hypothetical walk-forward run of the same 9 rules over cTrader spot candles already in the database. Separate from the futures backtest (admin-gated, persisted) and from the ongoing paper journal (live, scan-sampled): running this writes nothing and cannot change either.</p>
+            <div className="history-head"><div><strong>Spot backtest · {spotResult ? "cTrader database history" : storedSpot ? "stored XAU/USD spot results" : "cTrader / stored spot"}</strong><span>XAU/USD spot · provider {spotProvider ?? "not stored"} · {interval.toUpperCase()} · {spotResult ? "computed on demand, stored nowhere" : storedSpot ? "persistent run" : "run on demand or view persisted rows"}</span></div><span>{hasSpotResults ? `${spotCandleCount} candles` : "not run yet"}</span></div>
+            <p className="strategy-table-note">{spotResult
+              ? "Hypothetical walk-forward run of the same 9 rules over cTrader spot candles already in the database. Separate from the GC=F futures backtest and from the ongoing paper journal: this compute-only run writes nothing and cannot change either."
+              : storedSpot
+                ? "Persistent XAU/USD spot backtest rows. The provider is shown only when stored; a row without cTrader evidence cannot be replayed as cTrader. GC=F futures results and the ongoing paper journal remain separate."
+                : "Run the same 9 rules over cTrader spot candles already in the database. This compute-only run writes nothing and cannot change the GC=F futures backtest or the ongoing paper journal."}</p>
             <button type="button" className="backtest-button" onClick={runSpotBacktest} disabled={spotBusy}>
               {spotBusy ? "Running spot backtest…" : `Run spot backtest (${interval.toUpperCase()})`}
             </button>
             {spotFeedback ? <div className={`backtest-feedback ${spotFeedback.error ? "error" : "ok"}`} role={spotFeedback.error ? "alert" : "status"}>{spotFeedback.message}</div> : null}
-            {spotResult ? (
+            {hasSpotResults ? (
               <>
                 <div className="backtest-meta">
-                  <span>{spotResult.candleCount} candles · {spotResult.interval.toUpperCase()}</span>
-                  <span>{dateTime(spotResult.firstCandle)} → {dateTime(spotResult.lastCandle)} UTC</span>
-                  <span>cTrader env: {spotResult.environment ?? "—"}</span>
-                  <span>{spotResult.seconds ?? "—"}s compute</span>
+                  <span>{spotCandleCount} candles · {interval.toUpperCase()}</span>
+                  <span>{dateTime(spotFirstCandle)} → {dateTime(spotLastCandle)} UTC</span>
+                  <span>provider: {spotProvider ?? "not stored"}</span>
+                  {spotResult?.environment ? <span>cTrader env: {spotResult.environment}</span> : null}
+                  {spotResult?.seconds != null ? <span>{spotResult.seconds}s compute</span> : null}
                 </div>
                 <div className="strategy-table-scroll">
                   <table className="strategy-table">
                     <thead><tr><th>Account</th><th>Closed / open</th><th>Net P&amp;L</th><th>Open P&amp;L</th><th>Total P&amp;L</th><th>Win rate</th><th>Profit factor</th><th>Max DD</th><th /></tr></thead>
                     <tbody>
                       {STRATEGIES.map((spec) => {
-                        const row = spotResult.backtests.find((r) => r.strategy_id === spec.id)
+                        const row = spotRows.find((r) => r.strategy_id === spec.id)
                         const summary = row?.summary
                         const total = (summary?.net_pnl ?? 0) + (summary?.open_unrealized_pnl ?? 0)
                         return (
@@ -625,10 +656,10 @@ export default function StrategyLab({ interval, backtests, positions, paperAccou
                     </tbody>
                   </table>
                 </div>
-                {spotSelectedRow?.trades?.length ? <BacktestTradeRows trades={spotSelectedRow.trades} interval={interval} onReplay={setReplay} /> : <div className="strategy-empty">Select an account above to view its hypothetical spot trades. Zero trades is a result, not fabricated history.</div>}
+                {spotSelectedRow?.trades?.length ? <BacktestTradeRows trades={spotSelectedRow.trades} interval={interval} dataSymbol="XAU/USD" replayEnabled={spotReplayEnabled} replayReason="Replay unavailable: this spot backtest does not record cTrader provider evidence" onReplay={setReplay} /> : <div className="strategy-empty">Select an account above to view its hypothetical spot trades. Zero trades is a result, not fabricated history.</div>}
               </>
             ) : (
-              <div className="strategy-empty">No spot backtest run yet this session. Results stay on this page only — reloading discards them, and the paper journal is never touched.</div>
+              <div className="strategy-empty">No spot backtest run yet this session or in the persistent spot table. A manual cTrader result stays on this page only; reloading discards it, and the paper journal is never touched.</div>
             )}
           </div>
         )}

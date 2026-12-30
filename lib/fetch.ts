@@ -191,7 +191,7 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
         // an empty legacy cache keeps its existing quality/error semantics.
         return legacy.candles.length || !ctraderRes.error ? legacy : ctraderRes
       })()
-  const [swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes] = await Promise.all([
+  const [swingsRes, bosRes, obRes, fvgRes, liqRes, waveRes, sigRes, pdhRes, runsRes, backtestsRes, paperRes, paperAccountsRes] = await Promise.all([
     query<SwingRow>(supabase, "smc_swings", MARKET_SYMBOL, interval, 30, "*", MARKET_SOURCE),
     query<BosRow>(supabase, "bos_choch_events", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),
     query<OrderBlockRow>(supabase, "order_blocks", MARKET_SYMBOL, interval, 12, "*", MARKET_SOURCE),
@@ -201,6 +201,44 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
     query<SignalRow>(supabase, "signals", MARKET_SYMBOL, interval, 30, "*", MARKET_SOURCE),
     query<PreviousHighLowRow>(supabase, "previous_high_low", MARKET_SYMBOL, interval, 5, "*", MARKET_SOURCE),
     latestRunRequest(supabase, MARKET_SYMBOL, interval, MARKET_SOURCE),
+    supabase
+      .from("strategy_backtests")
+      .select("*")
+      .eq("symbol", MARKET_SYMBOL)
+      .eq("interval", interval)
+      .eq("source", MARKET_SOURCE)
+      .order("run_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(90)
+      .then(
+        (result: any) => identityResult(result, "strategy_backtests", MARKET_SYMBOL, interval, MARKET_SOURCE),
+        (error: any) => ({ data: null, error: { message: String(error) } }),
+      ),
+    supabase
+      .from("paper_positions")
+      .select("*")
+      .eq("symbol", MARKET_SYMBOL)
+      .eq("interval", interval)
+      .eq("source", MARKET_SOURCE)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(500)
+      .then(
+        (result: any) => identityResult(result, "paper_positions", MARKET_SYMBOL, interval, MARKET_SOURCE),
+        (error: any) => ({ data: null, error: { message: String(error) } }),
+      ),
+    supabase
+      .from("paper_accounts")
+      .select("symbol, interval, source, strategy_id, realized_equity, closed_trades, updated_at")
+      .eq("symbol", MARKET_SYMBOL)
+      .eq("interval", interval)
+      .eq("source", MARKET_SOURCE)
+      .order("strategy_id", { ascending: true })
+      .limit(9)
+      .then(
+        (result: any) => identityResult(result, "paper_accounts", MARKET_SYMBOL, interval, MARKET_SOURCE),
+        (error: any) => ({ data: null, error: { message: String(error) } }),
+      ),
   ])
 
   // The reader enforces identity, closed-candle, OHLC, and duplicate checks
@@ -212,6 +250,18 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
   const qualityError = quality && (quality.invalid || quality.duplicates || quality.excludedFuture || quality.excludedIncomplete)
     ? `Spot candle quality: ${quality.invalid} invalid, ${quality.duplicates} duplicate, ${quality.excludedFuture} future, ${quality.excludedIncomplete} forming row(s); invalid rows excluded`
     : null
+  const latestBacktests = selectLatestBacktestRun((backtestsRes.data as StrategyBacktestRow[]) ?? [])
+  const backtests = latestBacktests.rows.map((row) => ({
+    ...row,
+    trades: row.trades.map((trade) => ({
+      ...trade,
+      ...bestExitFieldsForTrade(trade, candles, interval),
+    })),
+  }))
+  const paperPositions = ((paperRes.data as PaperPositionRow[]) ?? []).map((position) => ({
+    ...position,
+    ...bestExitFieldsForTrade(position, candles, interval),
+  }))
 
   return {
     configured: true,
@@ -227,11 +277,13 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
     signals: sigRes.rows,
     previousHighLow: pdhRes.rows,
     scan,
-    backtests: [],
-    paperPositions: [],
-    paperAccounts: [],
+    backtests,
+    paperPositions,
+    paperAccounts: (paperAccountsRes.data as PaperAccountRow[]) ?? [],
     error: candlesRes.error || swingsRes.error || bosRes.error || obRes.error || fvgRes.error ||
-      liqRes.error || waveRes.error || sigRes.error || pdhRes.error || runsRes.error?.message || qualityError || null,
+      liqRes.error || waveRes.error || sigRes.error || pdhRes.error || runsRes.error?.message ||
+      backtestsRes.error?.message || latestBacktests.error || paperRes.error?.message || paperAccountsRes.error?.message ||
+      qualityError || null,
   }
 }
 

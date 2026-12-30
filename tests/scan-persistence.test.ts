@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import test, { type TestContext } from "node:test"
 
 import { runSpotInterval } from "../lib/scan.ts"
+import { syncPaperPositions } from "../lib/paper.ts"
 import { resolveServiceIdentity, validateServiceTimestamps } from "../lib/scanValidation.ts"
+import { STRATEGIES } from "../lib/strategies.ts"
 
 interface Write {
   table: string
@@ -96,6 +98,28 @@ function ctraderH1Rows(count = 70) {
 function servicePayload() {
   const rows = ctraderH1Rows(70)
   const time = rows[rows.length - 1].ts
+  const strategySetups = STRATEGIES.map((spec) => ({
+    strategy_id: spec.id,
+    strategy_name: spec.name,
+    account: spec.account,
+    valid: false,
+    reason: "fixture has no valid setup",
+    direction: null,
+    signal_time: time,
+    setup_key: `${spec.id}-fixture`,
+    signal_fingerprint: "fixture-fingerprint",
+    confluence: { scan: false, sweep: false, signal: false },
+    confluence_score: 0,
+    momentum: "NEUTRAL",
+    rsi: null,
+    ema20: null,
+    ema50: null,
+    atr: 1,
+    entry_reference: rows[rows.length - 1].c,
+    stop_atrs: 1.5,
+    target_r: 2,
+    rules: spec,
+  }))
   return {
     ok: true,
     symbol: "XAU/USD",
@@ -113,6 +137,7 @@ function servicePayload() {
       message: "test confluence",
       confluence: { scan: true, sweep: true, signal: true },
     }],
+    strategy_setups: strategySetups,
     meta: {
       symbol: "XAU/USD",
       interval: "1h",
@@ -305,4 +330,32 @@ test("identity and timestamp helpers accept valid data and reject naive future b
   future.candles = future.candles.slice(0, 1)
   future.candles[0].time = "2026-12-19 04:00:00+00"
   assert.match(validateServiceTimestamps(future, now) ?? "", /rejected future candles/)
+})
+test("spot scan forwards nine setups to its atomic save RPC", async (t) => {
+  const db = mockSupabase(ctraderH1Rows())
+  const payload = servicePayload()
+  mockService(t, payload)
+  const result = await runSpotInterval(db, "1h", true)
+  assert.equal(result.status, "ok", result.error)
+  const save = db.rpcCalls.find((call) => call.name === "save_spot_scan")
+  assert.ok(save)
+  assert.equal(save.args.p_payload.strategy_setups.length, 9)
+  assert.ok(save.args.p_payload.strategy_setups.every((setup: any) =>
+    Date.parse(setup.signal_time) === Date.parse(payload.candles[payload.candles.length - 1].time)))
+})
+
+test("spot journal rejects incomplete setups before the atomic RPC", async () => {
+  const calls: any[] = []
+  const db = { rpc: async (name: string, args: any) => {
+    calls.push({ name, args })
+    return { data: { ok: true }, error: null }
+  } }
+  const payload = servicePayload()
+  const now = Date.parse(payload.candles[payload.candles.length - 1].time) + 3600000
+  const valid = await syncPaperPositions(db, "XAU/USD", "1h", payload.candles, payload.strategy_setups, now)
+  assert.equal(valid.ok, true)
+  const mismatch = await syncPaperPositions(db, "XAU/USD", "1h", payload.candles, payload.strategy_setups.slice(1), now)
+  assert.equal(mismatch.ok, false)
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].args.p_candles.every((candle: any) => candle.symbol === "XAU/USD" && candle.source === "spot"))
 })

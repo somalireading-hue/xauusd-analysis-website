@@ -423,6 +423,11 @@ export const REPLAY_INTERVAL_MS: Record<string, number> = {
   "4h": 14_400_000,
 }
 
+/** Canonical market identity used to prevent cross-market replay fallback. */
+export function isNativeSpotReplay(symbol: string | null | undefined): boolean {
+  return symbol?.trim() === "XAU/USD"
+}
+
 /**
  * The replay only draws the two closed intervals the journal trades. Anything
  * else returns null so the route can refuse rather than serve 1H bars for a 5m
@@ -443,7 +448,7 @@ export function intervalMsOf(interval: string): number {
 export interface ReplayTrade {
   accountLabel: string
   strategyName: string
-  /** Symbol to READ candles for (futures cache symbol, e.g. GC=F). */
+  /** Canonical candle-cache symbol to read: GC=F for futures or XAU/USD for native spot. */
   dataSymbol: string
   /** Symbol to SHOW, e.g. XAU/USD. */
   displaySymbol: string
