@@ -62,6 +62,16 @@ test("marker label collisions keep priority and preserve different vertical posi
   assert.equal(placed.find((item) => item.time === 0)?.text, undefined)
 })
 
+test("non-colliding historical marker labels remain available", () => {
+  const placed = collapseMarkerLabels([
+    { time: 2 * 3600, position: "belowBar", text: "O", labelPriority: 1 },
+    { time: 6 * 3600, position: "belowBar", text: "LONG", labelPriority: 100 },
+  ], 3600, 10, { firstTime: 0, lastTime: 10 * 3600 })
+
+  assert.equal(placed.find((item) => item.time === 2 * 3600)?.text, "O")
+  assert.equal(placed.find((item) => item.time === 6 * 3600)?.text, "LONG")
+})
+
 test("marker labels cross neither the left nor right chart edge", () => {
   const placed = collapseMarkerLabels([
     { time: 0, position: "belowBar", text: "OPEN", labelPriority: 100 },

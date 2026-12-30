@@ -61,7 +61,7 @@ export interface ChartPriceLine {
   /** Optional explicit glossary key override (e.g. Module 2 NY-day PDH vs spot UTC PDH). */
   guideKey?: LabelGuideKey
   lineStyle?: LineStyle
-  /** Default true; PO3 disables axis tags because its values are in the trade card. */
+  /** Default true; callers can hide tags when a separate readout manages the values. */
   axisLabelVisible?: boolean
 }
 
