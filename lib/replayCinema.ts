@@ -7,10 +7,13 @@
  * Two coordinate ideas keep the picture honest:
  *
  *  1. The view is normalised, not pixel-based. `bars` is how many candles are
- *     across the stage, `ypp` is stage-height fraction per dollar. The vertical
- *     scale is fitted to the range of only the candles actually in view, so the
- *     candles always fill roughly half the stage instead of flattening into
- *     dashes when the trade's whole history is wide.
+ *     across the stage, `ypp` is stage-height fraction per dollar. How many
+ *     candles fit across is derived from the stage width (a wide desktop stage
+ *     shows ~30-50, a tall phone stage far fewer), with bodies a fixed fraction
+ *     of the candle pitch like a normal chart. The vertical scale is fitted to
+ *     the candles in view PLUS the entry/SL/TP levels (ramped in from the
+ *     callout), so those levels and the latest candle stay on screen and no
+ *     single candle can tower over a zoomed-in window.
  *  2. Candles form tick by tick. `playAt` returns the bar currently being built
  *     and how far through it is, so the live price, the dollar P&L and the R
  *     multiple all come from one continuous number — never a step per bar.
@@ -72,11 +75,11 @@ export function updateBubbleText(scene: Scene, playPrice: number, playIndex: num
 }
 
 /** Fraction of the stage height the in-view candles should span. */
-const FILL = 0.52
-const FILL_MIN = 0.46
-const FILL_MAX = 0.58
-/** How many candles belong on screen, per phase. */
-const BARS_WIDE = 15.5
+const FILL = 0.66
+const FILL_MIN = 0.58
+const FILL_MAX = 0.74
+/** Design-space pitch (stage px per candle) the wide view aims for. */
+const PITCH_DESIGN_PX = 82
 const TRACK_HZ = 120
 /** Bottom of the HUD block; overlays and off-screen pins stay below it. */
 const HUD_BOTTOM = 410
@@ -88,6 +91,18 @@ export interface Stage {
   w: number
   /** Design-space height. */
   h: number
+}
+
+/**
+ * Candles across the stage in the wide (run) view, derived from the stage
+ * width at a constant design-space pitch: a wide desktop stage (~3413 design
+ * px at 16:9) shows ~42 candles, a tall phone stage (1080) shows the clamped
+ * minimum of 16. Bodies are drawn at a fixed fraction of this pitch, so the
+ * chart reads like a normal dense chart at every aspect instead of stretching
+ * a fixed candle count (and huge gaps) across a wide screen.
+ */
+export function barsWideForStage(stageW: number): number {
+  return clamp(stageW / PITCH_DESIGN_PX, 16, 44)
 }
 
 /**
@@ -267,6 +282,8 @@ export interface Frame {
   closePrice: number[]
   track: Track
   seed: number
+  /** Candles across the stage in the wide view, from the prepare-time stage. */
+  barsWide: number
 }
 
 function buildSchedule(scene: Scene, entryIndex: number, exitIndex: number) {
@@ -343,10 +360,28 @@ function priceNear(frame: Frame, play: Play): number {
 }
 
 /**
- * Range of only the candles inside the view — never SL/TP, never all history —
- * measured from exactly the prices those candles are drawn with.
+ * How far the SL/TP levels have been blended into the vertical fit at t:
+ * 0 during the warp/entry close-ups (the zoomed-in cinematic beat), ramping
+ * to 1 across the callout so the run, lock and payoff always frame them.
  */
-function windowRange(frame: Frame, play: Play, t: number, cx: number, bars: number): number {
+function levelsK(t: number): number {
+  return ease.inOut((t - T.calloutIn) / Math.max(0.01, T.runIn - T.calloutIn))
+}
+
+/**
+ * Vertical fit range: the ink range of the candles inside the view (measured
+ * from exactly the prices those candles are drawn with), always including
+ * the entry price, and blended outward to include SL/TP as `levelsK` rises.
+ *
+ * Including the levels is what keeps entry/SL/TP and the latest candle in
+ * view — and it is the scaling fix for the "one very tall candle" fault: at
+ * fine resolutions the old candles-only fit zoomed into a handful of bars,
+ * so the exit bar (the one that travelled to the stop) filled half the stage
+ * while its neighbours flattened into dashes. Against the SL↔TP span a
+ * normal bar keeps a normal size.
+ */
+function windowFitRange(frame: Frame, play: Play, t: number, cx: number, bars: number): { low: number; high: number; range: number } {
+  const { scene } = frame
   const half = Math.max(1, bars) / 2
   const newest = play.index < 0 ? 0 : play.index
   // Only the candles whose bodies actually sit inside the stage.
@@ -360,9 +395,24 @@ function windowRange(frame: Frame, play: Play, t: number, cx: number, bars: numb
     low = Math.min(low, ink.low)
     high = Math.max(high, ink.high)
   }
-  const floor = Math.max(1e-6, Math.abs(frame.scene.entryPrice) * 0.0006)
-  if (!Number.isFinite(low) || !Number.isFinite(high)) return floor
-  return Math.max(high - low, floor)
+  const floor = Math.max(1e-6, Math.abs(scene.entryPrice) * 0.0006)
+  if (!Number.isFinite(low) || !Number.isFinite(high)) {
+    low = scene.entryPrice - floor / 2
+    high = scene.entryPrice + floor / 2
+  }
+  low = Math.min(low, scene.entryPrice)
+  high = Math.max(high, scene.entryPrice)
+  const k = levelsK(t)
+  if (k > 0) {
+    const levels = [scene.stopPrice, scene.targetPrice].filter(
+      (v): v is number => v != null && Number.isFinite(v) && v > 0,
+    )
+    if (levels.length) {
+      low = Math.min(low, mix(low, Math.min(...levels), k))
+      high = Math.max(high, mix(high, Math.max(...levels), k))
+    }
+  }
+  return { low, high, range: Math.max(high - low, floor) }
 }
 
 function volAt(frame: Frame, play: Play): number {
@@ -381,6 +431,8 @@ function rawView(frame: Frame, t: number): View {
   const play = playAt(frame, t)
   const live = priceNear(frame, play)
   const entry = scene.entryPrice
+  const wide = frame.barsWide
+  const warpEnd = Math.max(8, wide * 0.42)
   let v: Omit<View, "ypp">
 
   if (t < T.warpIn) {
@@ -390,18 +442,18 @@ function rawView(frame: Frame, t: number): View {
     v = {
       cx: mix(e - 0.15, e - 1.2, k),
       cy: entry,
-      bars: mix(5, 11.5, k),
+      bars: mix(5, warpEnd, k),
       rot: mix(0.19, 0.012, k),
     }
   } else if (t < T.calloutIn) {
     const k = ease.inOut((t - T.entryIn) / (T.calloutIn - T.entryIn))
-    v = { cx: mix(e - 1.2, e - 1.5, k), cy: entry, bars: mix(11.5, 12.5, k), rot: mix(0.012, 0, k) }
+    v = { cx: mix(e - 1.2, e - 1.5, k), cy: entry, bars: mix(warpEnd, wide * 0.5, k), rot: mix(0.012, 0, k) }
   } else if (t < T.lockIn) {
     const vol = volAt(frame, play)
     v = {
       cx: Math.max(e, play.index) - 1.3,
       cy: mix(entry, live, 0.62),
-      bars: BARS_WIDE - vol * 3.2,
+      bars: wide * (1 - 0.16 * vol),
       rot: Math.sin(t * 0.85) * 0.008,
     }
   } else if (t < T.payoffIn) {
@@ -409,16 +461,20 @@ function rawView(frame: Frame, t: number): View {
     v = {
       cx: mix(Math.max(e, play.index) - 1.3, x - 2.1, k),
       cy: mix(live, scene.exit.price, k),
-      bars: mix(BARS_WIDE, 13, k),
+      bars: mix(wide, wide * 0.84, k),
       rot: mix(Math.sin(T.lockIn * 0.85) * 0.008, 0, k),
     }
   } else {
     const k = ease.out((t - T.payoffIn) / 1.4)
-    v = { cx: x - 2.1, cy: scene.exit.price, bars: mix(13, 18.5, k), rot: 0 }
+    v = { cx: x - 2.1, cy: scene.exit.price, bars: mix(wide * 0.84, wide * 1.12, k), rot: 0 }
   }
 
-  const range = windowRange(frame, play, t, v.cx, v.bars)
-  return { ...v, ypp: FILL / range }
+  const fit = windowFitRange(frame, play, t, v.cx, v.bars)
+  // Centre on the fitted range (candles + entry + SL/TP) as the levels blend
+  // in, so the latest candle and every level stay inside the frame instead of
+  // drifting off the top or bottom edge during the run and payoff.
+  const cy = mix(v.cy, (fit.low + fit.high) / 2, levelsK(t) * 0.85)
+  return { ...v, cy, ypp: FILL / fit.range }
 }
 
 function buildTrack(frame: Frame): Track {
@@ -460,7 +516,7 @@ function buildTrack(frame: Frame): Track {
   return track
 }
 
-export function prepare(scene: Scene): Frame {
+export function prepare(scene: Scene, stage?: Stage): Frame {
   const last = Math.max(0, scene.bars.length - 1)
   const entryIndex = Math.max(0, Math.min(scene.entryIndex, last))
   const exitIndex = Math.max(entryIndex, Math.min(scene.exit.index, last))
@@ -472,6 +528,9 @@ export function prepare(scene: Scene): Frame {
     ...schedule,
     track: { cx: [], cy: [], bars: [], ypp: [], rot: [] },
     seed: scene.seed,
+    // Stage-aware candle density: wide desktop stages show ~30-50 candles,
+    // tall phone stages fewer. Defaults to the 1080-wide poster stage.
+    barsWide: barsWideForStage(stage?.w ?? W),
   }
   frame.track = buildTrack(frame)
   return frame
@@ -493,7 +552,7 @@ export function viewAt(frame: Frame, t: number): View {
   const bars = Math.exp(pick(frame.track.bars))
   const yppRaw = Math.exp(pick(frame.track.ypp))
   const rot = pick(frame.track.rot) + Math.sin(t * 1.05) * 0.0035
-  const range = windowRange(frame, play, t, cx, bars)
+  const range = windowFitRange(frame, play, t, cx, bars).range
   // ±0.4 % of the stage height of drift, expressed in price.
   const bob = (0.004 * Math.sin(t * 1.6)) / Math.max(1e-9, yppRaw)
   return {
@@ -542,7 +601,9 @@ function popStart(frame: Frame, i: number): number {
 }
 
 function bodyWidth(view: View): number {
-  return clamp((SW / Math.max(1, view.bars)) * 0.34, 18, 30)
+  // Normal-chart proportions: the body takes ~62% of the candle pitch, so
+  // neighbours sit a small gap apart instead of floating in empty space.
+  return clamp((SW / Math.max(1, view.bars)) * 0.62, 8, 72)
 }
 
 interface CandleOpts {
@@ -1287,11 +1348,13 @@ function drawEntryPin(ctx: C2D, view: View, frame: Frame, t: number, opts: { sca
 
   const label = scene.direction === "bullish" ? "BUY" : "SELL"
   ctx.save()
-  ctx.translate(pin.x, pin.y + 98)
-  ctx.scale(scale, scale)
   const font = NUM(56)
   ctx.font = font
   const w = ctx.measureText(label).width + 76
+  // Keep the pill fully on stage even when the entry candle sits near an edge.
+  const pillX = clamp(pin.x, (w / 2) * scale + 12, SW - (w / 2) * scale - 12)
+  ctx.translate(pillX, pin.y + 98)
+  ctx.scale(scale, scale)
   roundRect(ctx, -w / 2, -42, w, 84, 42)
   ctx.fillStyle = color
   ctx.shadowColor = color
@@ -1944,6 +2007,7 @@ export function measureFrame(frame: Frame, t: number, stage: Stage = { w: W, h: 
   let bottom = Number.NEGATIVE_INFINITY
   let count = 0
   let widest = 0
+  let tallestBarPx = 0
   for (let i = Math.max(0, Math.floor(view.cx - half) - 2); i <= Math.min(play.index, Math.ceil(view.cx + half) + 2); i += 1) {
     const ink = barInk(frame, i, t, play)
     if (!ink) continue
@@ -1951,6 +2015,7 @@ export function measureFrame(frame: Frame, t: number, stage: Stage = { w: W, h: 
     if (high.x < 0 || high.x > SW) continue
     count += 1
     widest = Math.max(widest, bodyWidth(view) * ink.pop)
+    tallestBarPx = Math.max(tallestBarPx, Math.abs(project(view, i, ink.low).y - high.y))
     if (i < lo || i > hi) continue
     top = Math.min(top, high.y)
     bottom = Math.max(bottom, project(view, i, ink.low).y)
@@ -1966,6 +2031,9 @@ export function measureFrame(frame: Frame, t: number, stage: Stage = { w: W, h: 
     candlesOnScreen: count,
     bodyWidthPx: widest || bodyWidth(view),
     inkHeightFrac: Number.isFinite(top) ? (bottom - top) / stage.h : 0,
+    /** Height of the tallest single candle as a stage-height fraction — the
+     *  "one very tall candle" guard metric. */
+    maxBarHeightFrac: tallestBarPx / stage.h,
     rot: view.rot,
   }
 }

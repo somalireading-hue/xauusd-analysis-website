@@ -189,7 +189,11 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
           update: trade.pnlR != null ? "live" : null,
         })
 
-        frameRef.current = prepare(scene)
+        // Camera density follows the stage the canvas actually occupies:
+        // wide desktop boxes show ~30-50 candles, tall phone boxes fewer.
+        const box = canvasRef.current?.getBoundingClientRect()
+        const stage = box && box.width > 0 && box.height > 0 ? stageFor(box.width, box.height) : undefined
+        frameRef.current = prepare(scene, stage)
         setResolution(payload.resolution ?? trade.interval)
         setSource(payload.source ?? "unknown")
         setNotes(payload.notes ?? [])

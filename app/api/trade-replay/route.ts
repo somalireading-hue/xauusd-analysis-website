@@ -27,10 +27,14 @@ import {
  * with the ranges it tried; it never substitutes the most recent bars.
  *
  * Ladder (never a silent upsample):
- *   1. the trade's own instrument at the requested resolution (1m / 5m / 15m)
+ *   1. the trade's own instrument at sub-hourly resolutions, finest first
+ *      (1m / 5m / 15m for 1H trades), but ONLY while the trade window stays
+ *      readable (<= 260 bars): a 13-hour trade at 1m is ~800 one-minute
+ *      candles the cinema flashes past, and its exit minute towers over the
+ *      zoomed view like a giant candle. Coarser covering series win instead.
  *   2. the trade's own instrument at the trade's interval
- *   3. spot at the requested resolution, shifted onto the futures basis at
- *      the entry (futures trades only), and SAID SO in `notes`
+ *   3. spot at a readable sub-hourly resolution, shifted onto the futures
+ *      basis at the entry (futures trades only), and SAID SO in `notes`
  *   4. spot at the trade's own interval
  * A native spot trade never reads or aligns a GC=F series.
  */
@@ -41,6 +45,8 @@ export const maxDuration = 30
 
 const DATA_LIMIT = 2000
 const MAX_WINDOW_BARS = 1500
+/** Readable-window cap for sub-hourly series (see ladder step 1 above). */
+const MAX_SUB_BARS = 260
 const LEAD_BARS = 30
 
 type Res = "1m" | "5m" | "15m"
@@ -128,8 +134,10 @@ export async function GET(request: Request) {
   }
 
   const requestedRes = (url.searchParams.get("resolution") || "").toLowerCase()
-  const ladder: Res[] = interval === "4h" ? ["15m", "5m"] : ["1m", "5m"]
-  const resolution: Res = (ladder as string[]).includes(requestedRes) ? (requestedRes as Res) : ladder[0]
+  const fineness: Res[] = interval === "4h" ? ["5m", "15m"] : ["1m", "5m", "15m"]
+  const resolution: Res = (fineness as string[]).includes(requestedRes) ? (requestedRes as Res) : fineness[0]
+  // Preferred resolution first, then the rest of the ladder finest→coarsest.
+  const candidates: Res[] = [...new Set([resolution, ...fineness])]
 
   const entryMs = parseMs(url.searchParams.get("entry"))
   const exitMs = parseMs(url.searchParams.get("exit"))
@@ -140,6 +148,18 @@ export async function GET(request: Request) {
   const sortedOf = (bars: ReplayBar[]): ReplayBar[] => bars.slice().sort((a, b) => a.t - b.t)
   const covers = (bars: ReplayBar[], res: string): boolean =>
     seriesCoversWindow(sortedOf(bars), entryMs, exitMs, stepFor(res))
+  /** Bars the replay window would contain at this resolution. */
+  const windowCount = (bars: ReplayBar[], res: string): number => {
+    const sorted = sortedOf(bars)
+    if (!sorted.length) return 0
+    const stepMs = stepFor(res)
+    const lo = (entryMs ?? sorted[0].t) - LEAD_BARS * stepMs
+    const hi = Math.min(exitMs ?? sorted[sorted.length - 1].t, sorted[sorted.length - 1].t) + 2 * stepMs
+    return sorted.filter((bar) => bar.t >= lo && bar.t <= hi).length
+  }
+  /** A sub-hourly series is replayable only if it covers AND stays readable. */
+  const usableSub = (bars: ReplayBar[], res: string): boolean =>
+    covers(bars, res) && windowCount(bars, res) <= MAX_SUB_BARS
 
   const notes: string[] = []
   const tried: string[] = []
@@ -172,15 +192,24 @@ export async function GET(request: Request) {
     return nativeFutures
   }
 
-  // 1 + 2: the futures series the trade actually traded.
+  // 1 + 2: the futures series the trade actually traded — finest covering
+  // resolution first, but only while the window stays readable.
   if (!nativeSpot) {
-    const sub = await futuresBars(supabase, symbol, resolution)
-    tried.push(`futures ${resolution}: ${seriesRangeLabel(sortedOf(sub))}`)
-    if (covers(sub, resolution)) {
-      bars = sub
-      source = `futures:${resolution}`
-      chosen = true
-    } else {
+    for (const res of candidates) {
+      const sub = await futuresBars(supabase, symbol, res)
+      tried.push(`futures ${res}: ${seriesRangeLabel(sortedOf(sub))}`)
+      if (usableSub(sub, res)) {
+        bars = sub
+        usedResolution = res
+        source = `futures:${res}`
+        chosen = true
+        break
+      }
+      if (covers(sub, res)) {
+        tried.push(`futures ${res}: covers but ${windowCount(sub, res)} bars in window — too fine to replay readably`)
+      }
+    }
+    if (!chosen) {
       const nat = await getNativeFutures()
       tried.push(`futures ${interval}: ${seriesRangeLabel(sortedOf(nat))}`)
       if (covers(nat, interval)) {
@@ -188,7 +217,7 @@ export async function GET(request: Request) {
         usedResolution = interval
         source = `futures:${interval}`
         chosen = true
-        notes.push(`No cached ${symbol} ${resolution} series covers this trade's window — replaying the trade's own ${interval.toUpperCase()} candles.`)
+        notes.push(`No readable cached ${symbol} sub-hourly series covers this trade's window — replaying the trade's own ${interval.toUpperCase()} candles.`)
       }
     }
   }
