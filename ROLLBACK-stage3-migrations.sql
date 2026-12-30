@@ -23,7 +23,7 @@ where symbol = 'GC=F' and source = 'futures';
 --     inverting the four anchored replacements, then drop the control table.
 do $$
 declare
-  v_def text := pg_get_functiondef('public.sync_paper_positions'::regprocedure);
+  v_def text := pg_get_functiondef('public.sync_paper_positions(text,text,jsonb,jsonb,timestamptz)'::regprocedure);
   v_anchor text;
   v_count integer;
 begin

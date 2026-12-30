@@ -35,7 +35,7 @@ on conflict (symbol, source) do nothing;
 
 do $$
 declare
-  v_def text := pg_get_functiondef('public.sync_paper_positions'::regprocedure);
+  v_def text := pg_get_functiondef('public.sync_paper_positions(text,text,jsonb,jsonb,timestamptz)'::regprocedure);
   v_anchor text;
   v_count integer;
 begin
