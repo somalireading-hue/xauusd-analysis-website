@@ -223,7 +223,11 @@ export function resolveDisplayedOverlays(
   }
   return {
     markers: alignMarkersToBars(markers, cleanBars),
-    lines,
+    // Lightweight Charts draws each native price-line tag independently;
+    // close BOS/CHoCH levels therefore overprint one another. Keep the lines,
+    // hide those native tags, and expose every name and price in CandleChart's
+    // wrapped readout. Non-cached PO3/M2 charts keep their existing behavior.
+    lines: lines.map((line) => ({ ...line, axisLabelVisible: false })),
     zones: alignZonesToBars(zones, cleanBars),
     contours,
     emas: computeEmasForBars(emas, cleanBars),

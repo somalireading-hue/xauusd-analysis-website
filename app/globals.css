@@ -627,6 +627,47 @@ body {
 
 .chart-container canvas { display: block; outline: none; }
 
+/* Cached scan levels use this wrapped readout instead of colliding native
+   right-axis tags. Each item stays intact and can wrap without overprinting. */
+.chart-level-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 8px 2px 0;
+  color: #8fa0b8;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.chart-level-readout-title {
+  flex: 0 0 100%;
+  color: #64748b;
+  font-size: 8px;
+  letter-spacing: 0.12em;
+}
+
+.chart-level-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.chart-level-item i {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.chart-level-item strong {
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
 .chart-live-price {
   display: flex;
   flex-wrap: wrap;

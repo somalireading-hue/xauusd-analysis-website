@@ -131,6 +131,25 @@ test("CandleChart renders legend chips only when labelGuide is provided (PO3/Mod
   assert.ok(insideProvider.includes('data-label-key="wave-bear"'))
 })
 
+test("cached close price levels have a wrapped readout without changing non-cached charts", () => {
+  const lines = [
+    { price: 3600, title: "BOS", color: "#d9d0ff" },
+    { price: 3545, title: "CHoCH", color: "#c792ea" },
+  ]
+  const cachedHtml = renderToStaticMarkup(
+    <CandleChart data={bars()} cachedOverlays lines={lines} />,
+  )
+  assert.match(cachedHtml, /chart-level-readout/)
+  assert.match(cachedHtml, /Cached scan price levels/)
+  assert.ok(cachedHtml.includes("BOS"))
+  assert.ok(cachedHtml.includes("$3,600.00"))
+  assert.ok(cachedHtml.includes("CHoCH"))
+  assert.ok(cachedHtml.includes("$3,545.00"))
+
+  const plainHtml = renderToStaticMarkup(<CandleChart data={bars()} lines={lines} />)
+  assert.doesNotMatch(plainHtml, /chart-level-readout/)
+})
+
 test("Signal Engine legend includes signal markers like SCAN/3/3 when drawn on chart, otherwise stays compact", () => {
   const baseMarkers = [{ time: bars(40)[20].time, position: "belowBar" as const, shape: "circle" as const, color: "#2dd4bf", text: "BULL" }]
   const basic = renderToStaticMarkup(
