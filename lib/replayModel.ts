@@ -277,6 +277,140 @@ export function analyzeBestExit(input: {
   }
 }
 
+export interface WorstExit {
+  timeMs: number
+  time: string
+  price: number
+  pnl: number
+  r: number | null
+  afterEntryMs: number
+  /** Index in the same bar array passed to analyzeWorstExit. */
+  barIndex: number
+}
+
+export interface WorstExitAnalysis {
+  worstExit: WorstExit | null
+  /** True only when a valid search found no strictly losing extreme. */
+  neverInLoss: boolean
+  /** Whether at least one eligible bar was valid and the search completed. */
+  searched: boolean
+  resolution: string
+  /** Coarse bars cannot order the exit bar's wick against the stop. */
+  exitBarExcluded: boolean
+}
+
+/**
+ * Find the most adverse hypothetical exit inside a trade's actual lifetime —
+ * the mirror image of `analyzeBestExit`. A long uses the lowest low and a
+ * short the highest high. Only a strictly negative P&L is a worst exit; an
+ * extreme that merely breaks even is reported as `Never in loss`. Unlike the
+ * best exit this runs for winners too: how far a trade went against its
+ * holder before paying is the excursion risk the result alone hides.
+ *
+ * The same honesty rules apply: entry/exit boundaries must resolve to exact
+ * bars, the coarse exit bar is excluded (its wick cannot be ordered against
+ * the stop), and an invalid eligible bar voids the whole search.
+ */
+export function analyzeWorstExit(input: {
+  bars: ReplayBar[]
+  entryIndex: number
+  exitIndex: number
+  entryPrice: number
+  direction: ReplayDirection
+  quantity: number
+  stakeUsd: number
+  riskPerUnit?: number | null
+  entryTimeMs?: number | null
+  exitTimeMs?: number | null
+  resolution?: string
+}): WorstExitAnalysis {
+  const resolution = (input.resolution || "1h").toLowerCase()
+  const lowerTimeframe = resolution === "1m" || resolution === "5m" || resolution === "15m"
+  const empty = (): WorstExitAnalysis => ({
+    worstExit: null,
+    neverInLoss: false,
+    searched: false,
+    resolution,
+    exitBarExcluded: !lowerTimeframe,
+  })
+  if (
+    !input.bars.length ||
+    !Number.isInteger(input.entryIndex) ||
+    !Number.isInteger(input.exitIndex) ||
+    input.entryIndex < 0 ||
+    input.exitIndex < input.entryIndex ||
+    input.exitIndex >= input.bars.length ||
+    (input.direction !== "bullish" && input.direction !== "bearish") ||
+    ![input.entryPrice, input.quantity, input.stakeUsd].every((value) => Number.isFinite(value) && value > 0) ||
+    input.riskPerUnit == null || !Number.isFinite(input.riskPerUnit) || input.riskPerUnit <= 0
+  ) {
+    return empty()
+  }
+
+  const entryMs = input.entryTimeMs ?? input.bars[input.entryIndex]?.t
+  const exitBar = input.bars[input.exitIndex]
+  const exitMs = input.exitTimeMs ?? exitBar?.t
+  if (!Number.isFinite(entryMs) || !Number.isFinite(exitMs) || exitMs < entryMs || !exitBar) return empty()
+  if (input.entryTimeMs != null && input.bars[input.entryIndex]?.t !== entryMs) return empty()
+  if (input.exitTimeMs != null && exitBar.t !== exitMs) return empty()
+  const exitBarExcluded = !lowerTimeframe
+  let worst: WorstExit | null = null
+  let candidates = 0
+  let eligibleBars = 0
+  let invalidEligibleBar = false
+
+  for (let index = input.entryIndex; index <= input.exitIndex; index += 1) {
+    if (exitBarExcluded && index === input.exitIndex) continue
+    const bar = input.bars[index]
+    if (!bar || bar.t < entryMs || bar.t > exitMs) continue
+    eligibleBars += 1
+    const prices = [bar.o, bar.h, bar.l, bar.c]
+    const validBar = Number.isFinite(bar.t) &&
+      prices.every((value) => Number.isFinite(value) && value > 0) &&
+      bar.h >= Math.max(bar.o, bar.c, bar.l) && bar.l <= Math.min(bar.o, bar.c, bar.h)
+    if (!validBar) {
+      invalidEligibleBar = true
+      continue
+    }
+    const extreme = input.direction === "bearish" ? bar.h : bar.l
+    const math = computeTradeMath({
+      direction: input.direction,
+      entryPrice: input.entryPrice,
+      markPrice: extreme,
+      quantity: input.quantity,
+      stakeUsd: input.stakeUsd,
+      riskPerUnit: input.riskPerUnit ?? null,
+    })
+    if (!math) {
+      invalidEligibleBar = true
+      continue
+    }
+    if (math.pnl >= 0) continue
+    candidates += 1
+    // Strictly smaller keeps the earliest bar when two bars tie for the same
+    // adverse extreme.
+    if (worst && math.pnl >= worst.pnl) continue
+    worst = {
+      timeMs: bar.t,
+      time: new Date(bar.t).toISOString(),
+      price: extreme,
+      pnl: math.pnl,
+      r: math.rMultiple,
+      afterEntryMs: Math.max(0, bar.t - entryMs),
+      barIndex: index,
+    }
+  }
+
+  const searched = eligibleBars > 0 && !invalidEligibleBar
+  return {
+    worstExit: searched ? worst : null,
+    neverInLoss: searched && candidates === 0,
+    searched,
+    resolution,
+    exitBarExcluded,
+  }
+}
+
 /**
  * Closing maths that agrees with the journal row it came from.
  *

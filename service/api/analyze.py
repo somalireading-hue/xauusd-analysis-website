@@ -295,8 +295,12 @@ class handler(BaseHTTPRequestHandler):
                     if spot_mode else
                     {"symbol": "GC=F", "source": "futures", "provider": "yfinance"}
                 )
-                if not isinstance(cached_records, list) or not 1 <= len(cached_records) <= 500:
-                    self._send_json(400, {"ok": False, "error": "cached requests require 1–500 candle records"})
+                # Six months of H1 is ~3,060 bars; the cap must cover the
+                # longest supported backtest range while still bounding
+                # request size. Runtime is bounded by the function duration
+                # (service/vercel.json) and the caller's abort timeout.
+                if not isinstance(cached_records, list) or not 1 <= len(cached_records) <= 3500:
+                    self._send_json(400, {"ok": False, "error": "cached requests require 1–3500 candle records"})
                     return
                 for record in cached_records:
                     if not isinstance(record, dict):

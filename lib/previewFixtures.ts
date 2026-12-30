@@ -283,7 +283,7 @@ function fixtureSetups(interval: "1h" | "4h", signalMs: number, validIds: Set<st
         ? ""
         : spec.min_confluence >= 3
           ? "Requires 3/3 confluence; currently 2/3"
-          : "Confluence light(s) older than 2 bars: SCAN 6b, SWEEP 5b",
+          : "Confluence light(s) older than 8 bars: SCAN 11b, SWEEP 9b",
       direction: valid ? "bearish" : null,
       signal_time: iso(signalMs),
       setup_key: `fixture-setup-${interval}-${spec.id}`,
@@ -299,7 +299,7 @@ function fixtureSetups(interval: "1h" | "4h", signalMs: number, validIds: Set<st
       stop_atrs: 1.5,
       target_r: 2,
       rules: spec,
-      confluence_ages: { scan: 6, sweep: 5 },
+      confluence_ages: { scan: 11, sweep: 9 },
       stale_flags: valid ? [] : ["scan", "sweep"],
     }
   })

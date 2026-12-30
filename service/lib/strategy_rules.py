@@ -29,7 +29,12 @@ DEFAULT_STRATEGY_ID = "full-momentum"
 # ago. On H1 that produced 9 re-entries off one break on 2026-12-22 (see
 # docs/ENGINE_INVESTIGATION.md). A light may only justify a NEW trade while the
 # event behind it is this fresh; anything older is display context, not a trade.
-SIGNAL_FRESH_BARS = max(0, min(20, int(os.environ.get("SIGNAL_FRESH_BARS", "2"))))
+# Raised 2 -> 8 bars after a six-month diagnostic on cTrader H1 showed the
+# 2-bar bound rejected 111 of 116 full-confluence prefixes and left every
+# min-3 account with 1-2 trades (below the 5-trade ranking minimum). Eight
+# bars still bars a stale episode from re-arming (see the flicker test) while
+# letting a sweep that precedes its break by up to 8 candles complete 3/3.
+SIGNAL_FRESH_BARS = max(0, min(20, int(os.environ.get("SIGNAL_FRESH_BARS", "8"))))
 
 STRATEGIES: tuple[dict[str, Any], ...] = (
     {

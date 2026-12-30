@@ -275,6 +275,130 @@ def _best_exit_fields(
     }
 
 
+WORST_EXIT_FIELDS = (
+    "worst_exit_time",
+    "worst_exit_price",
+    "worst_pnl",
+    "worst_r",
+    "worst_exit_after_entry_ms",
+    "worst_exit_never_in_loss",
+)
+
+
+def _worst_exit_fields(
+    position: dict[str, Any], df: pd.DataFrame, exit_index: int, interval: str
+) -> dict[str, Any]:
+    """Save a closed trade's most adverse extreme, without look-ahead.
+
+    Mirror image of ``_best_exit_fields``: a long uses the lowest low, a short
+    the highest high, on the same bounded bar span with the same coarse
+    exit-bar exclusion. Unlike the best exit this runs for winners too — how
+    far the trade went against its holder before paying is excursion risk the
+    final result hides. An empty or malformed search returns unknown fields,
+    not ``Never in loss``: there must be at least one valid eligible bar
+    before that claim is meaningful.
+    """
+    empty = {key: None for key in WORST_EXIT_FIELDS}
+    try:
+        pnl = float(position.get("pnl"))
+    except (TypeError, ValueError):
+        return empty
+    if position.get("status") != "closed" or not math.isfinite(pnl):
+        return empty
+    entry_time = _timestamp(position.get("entry_time"))
+    if entry_time is None or not isinstance(exit_index, int) or exit_index < 0 or exit_index >= len(df):
+        return empty
+    recorded_exit_time = _timestamp(position.get("exit_time"))
+    exit_time = recorded_exit_time or _timestamp(_time_at(df, exit_index))
+    exit_bar_time = _timestamp(_time_at(df, exit_index))
+    if (
+        exit_time is None or exit_bar_time is None or exit_time < entry_time
+        or (recorded_exit_time is not None and exit_bar_time != exit_time)
+    ):
+        return empty
+    entry_index = None
+    for index in range(exit_index + 1):
+        if _timestamp(_time_at(df, index)) == entry_time:
+            entry_index = index
+            break
+    if entry_index is None:
+        return empty
+
+    direction_name = position.get("direction")
+    if direction_name not in {"bullish", "bearish"}:
+        return empty
+    direction = 1 if direction_name == "bullish" else -1
+    try:
+        quantity = float(position["quantity"])
+        entry_price = float(position["entry_price"])
+        stop_price = float(position["stop_price"])
+        stop_distance = abs(entry_price - stop_price)
+    except (KeyError, TypeError, ValueError):
+        return empty
+    if (
+        not math.isfinite(quantity) or quantity <= 0
+        or not math.isfinite(entry_price) or entry_price <= 0
+        or not math.isfinite(stop_price) or stop_price <= 0
+        or not math.isfinite(stop_distance) or stop_distance <= 0
+    ):
+        return empty
+    lower_timeframe = str(interval).lower() in {"1m", "5m", "15m"}
+    worst = None
+    eligible_bars = 0
+    invalid_eligible_bar = False
+    for index in range(entry_index, exit_index + 1):
+        if not lower_timeframe and index == exit_index:
+            continue
+        bar_time = _timestamp(_time_at(df, index))
+        if bar_time is not None and (bar_time < entry_time or bar_time > exit_time):
+            continue
+        eligible_bars += 1
+        try:
+            open_price = float(df["open"].iloc[index])
+            high = float(df["high"].iloc[index])
+            low = float(df["low"].iloc[index])
+            close = float(df["close"].iloc[index])
+        except (KeyError, TypeError, ValueError, IndexError):
+            invalid_eligible_bar = True
+            continue
+        prices = [open_price, high, low, close]
+        if (
+            bar_time is None
+            or not all(math.isfinite(value) and value > 0 for value in prices)
+            or high < max(open_price, close, low)
+            or low > min(open_price, close, high)
+        ):
+            invalid_eligible_bar = True
+            continue
+        extreme = high if direction == -1 else low
+        price_delta = direction * (extreme - entry_price)
+        candidate_pnl = price_delta * quantity
+        if not math.isfinite(candidate_pnl):
+            invalid_eligible_bar = True
+            continue
+        if candidate_pnl >= 0:
+            continue
+        r_multiple = price_delta / stop_distance
+        if worst is None or candidate_pnl < worst[0]:
+            worst = (candidate_pnl, index, extreme, r_multiple, bar_time)
+
+    searched = eligible_bars > 0 and not invalid_eligible_bar
+    if not searched:
+        return empty
+    if worst is None:
+        return {**empty, "worst_exit_never_in_loss": True}
+    candidate_pnl, index, extreme, r_multiple, bar_time = worst
+    after_entry_ms = max(0, int((bar_time - entry_time).total_seconds() * 1000))
+    return {
+        "worst_exit_time": _iso(bar_time),
+        "worst_exit_price": extreme,
+        "worst_pnl": candidate_pnl,
+        "worst_r": r_multiple,
+        "worst_exit_after_entry_ms": after_entry_ms,
+        "worst_exit_never_in_loss": False,
+    }
+
+
 def _evaluate_bar(state: dict[str, Any], df: pd.DataFrame, bar_index: int, interval: str = "1h") -> None:
     position = state["open"]
     if position is None:
@@ -341,6 +465,7 @@ def _evaluate_bar(state: dict[str, Any], df: pd.DataFrame, bar_index: int, inter
         }
     )
     position.update(_best_exit_fields(position, df, bar_index, interval))
+    position.update(_worst_exit_fields(position, df, bar_index, interval))
     state["equity"] = float(state["equity"]) + pnl
     state["open"] = None
     _update_drawdown(state)
@@ -362,6 +487,8 @@ def _trade_json(position: dict[str, Any]) -> dict[str, Any]:
     out = dict(position)
     for key in BEST_EXIT_FIELDS:
         out.setdefault(key, None)
+    for key in WORST_EXIT_FIELDS:
+        out.setdefault(key, None)
     for key in price_fields:
         if key in out:
             out[key] = _round(out[key], 4)
@@ -369,11 +496,12 @@ def _trade_json(position: dict[str, Any]) -> dict[str, Any]:
         out[key] = _round(out.get(key), 8)
     for key in ("equity_before", "risk_amount", "pnl", "unrealized_pnl"):
         out[key] = _round(out.get(key), 2)
-    for key in ("pnl_r", "unrealized_r", "best_r"):
+    for key in ("pnl_r", "unrealized_r", "best_r", "worst_r"):
         out[key] = _round(out.get(key), 4)
-    for key in ("best_pnl",):
+    for key in ("best_pnl", "worst_pnl"):
         out[key] = _round(out.get(key), 2)
     out["best_exit_price"] = _round(out.get("best_exit_price"), 4)
+    out["worst_exit_price"] = _round(out.get("worst_exit_price"), 4)
     out.pop("raw_entry_price", None)
     return out
 

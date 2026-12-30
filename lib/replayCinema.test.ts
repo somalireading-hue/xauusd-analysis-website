@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { H, W, barsWideForStage, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, titleFacts, updateBubbleText, viewAt } from "./replayCinema"
+import { H, W, barsWideForStage, bestExitReached, bestExitSentence, layoutPriceTags, levelLineSpan, measureFrame, playAt, prepare, project, stageFor, titleFacts, updateBubbleText, viewAt } from "./replayCinema"
 import { buildScene, mulberry32, pnlAt, type Scene } from "./replayScene"
 import type { ReplayBar } from "./replayModel"
 
@@ -95,6 +95,48 @@ test("entry, SL and TP stay inside the fitted view during the run and payoff", (
       assert.ok(p.y >= -5 && p.y <= H + 5, `t=${t} level ${price.toFixed(2)} projects to y=${p.y.toFixed(0)}, outside the stage`)
     }
   }
+})
+
+test("in-window candles are not clipped by the stage edge during the entry/callout zoom", () => {
+  const { scene } = fixture()
+  // The wide desktop stage is the layout that clipped: its ~42-bar window at
+  // entry time still contains the whole pre-entry fall, so the fit range sits
+  // mostly above the entry price while the camera centres on the entry.
+  const stage = stageFor(1920, 1080)
+  const frame = prepare(scene, stage)
+  for (const t of [5.2, 6.2, 6.8, 8.0]) {
+    const view = viewAt(frame, t)
+    const play = playAt(frame, t)
+    const half = Math.max(1, view.bars) / 2
+    const lo = Math.max(0, Math.ceil(view.cx - half))
+    const hi = Math.min(play.index, Math.floor(view.cx + half))
+    for (let i = lo; i <= hi; i += 1) {
+      const bar = scene.bars[i]
+      for (const price of [bar.h, bar.l]) {
+        const p = project(view, i, price, stage)
+        assert.ok(p.y >= -2 && p.y <= stage.h + 2, `t=${t} bar ${i} price ${price.toFixed(2)} projects to y=${p.y.toFixed(0)}, outside the stage`)
+      }
+    }
+  }
+})
+
+test("level-line spans run horizontally across the trade span and clip to the stage", () => {
+  const { scene } = fixture()
+  const frame = prepare(scene)
+  const view = viewAt(frame, 13)
+  for (const price of [scene.entryPrice, scene.stopPrice as number, scene.targetPrice as number]) {
+    const span = levelLineSpan(view, frame.entryIndex, frame.exitIndex, price, { w: W, h: H })
+    assert.ok(span.visible, `level ${price.toFixed(2)} should be drawable at t=13`)
+    // Constant-price in world space: the screen slope is exactly the camera
+    // rotation, so the line tilts with the candles instead of fighting them.
+    const expectedDy = (span.x2 - span.x1) * Math.tan(view.rot)
+    assert.ok(Math.abs((span.y2 - span.y1) - expectedDy) < 0.01, `level ${price.toFixed(2)} slope does not match camera rotation: dy=${(span.y2 - span.y1).toFixed(2)} expected=${expectedDy.toFixed(2)}`)
+    assert.ok(span.x1 >= 0 && span.x2 <= W && span.x2 > span.x1, `span ${span.x1.toFixed(0)}..${span.x2.toFixed(0)} not clipped inside the stage`)
+  }
+  // A level far outside the visible price range must report invisible rather
+  // than drawing a line across unrelated action.
+  const offscreen = levelLineSpan(view, frame.entryIndex, frame.exitIndex, scene.entryPrice + 5000, { w: W, h: H })
+  assert.equal(offscreen.visible, false)
 })
 
 test("the newest candle is followed near the centre of the frame", () => {

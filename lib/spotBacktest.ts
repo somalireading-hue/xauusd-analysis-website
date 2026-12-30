@@ -99,7 +99,10 @@ export interface SpotBacktestOptions {
   saveSkipped?: "admin-required" | "admin-not-configured" | null
 }
 
-const PYTHON_TIMEOUT_MS = 120_000
+// The Next.js route allows 300s (app/api/backtest-spot/route.ts); the abort
+// sits below it so a slow-but-valid six-month backtest is not cut off early
+// while the route still has budget to surface the service error cleanly.
+const PYTHON_TIMEOUT_MS = 270_000
 const MIN_CANDLES = 30
 const RANGE_READ_LIMIT = 6000
 
@@ -107,20 +110,24 @@ const fail = (status: number, error: string): SpotBacktestOutcome =>
   ({ status, body: { ok: false, error } })
 
 /**
- * Content identity of a spot backtest run: interval + requested range +
- * every candle (time, OHLC, volume) + rule ids. Identical data and rules
- * always hash identically, which is what makes re-runs idempotent.
+ * Content identity of ONE account row of a spot backtest run: interval +
+ * requested range + every candle (time, OHLC, volume) + that account's
+ * strategy id. The hash is per row because the unique content_hash index is
+ * per row: stamping all nine rows with a single run hash violates the index
+ * on the second insert. Identical data + rules still hash identically per
+ * account, which is what makes re-runs idempotent.
  */
 export function spotBacktestContentHash(
   interval: SpotBacktestInterval,
   fromMs: number | null | undefined,
   toMs: number | null | undefined,
   candles: CandleRow[],
+  strategyId: string,
 ): string {
   const hash = createHash("sha256")
   hash.update(JSON.stringify([
     "XAU/USD", "spot", interval, fromMs ?? null, toMs ?? null,
-    STRATEGIES.map((spec) => spec.id),
+    strategyId,
     candles.map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume ?? null]),
   ]))
   return hash.digest("hex")
@@ -238,7 +245,13 @@ async function saveSpotBacktestRun(
     }
   }
 
-  const hash = spotBacktestContentHash(interval, ctx.fromMs, ctx.toMs, candles)
+  // One hash per account row (see spotBacktestContentHash). The existing-run
+  // lookup keys off the first account's hash; identical re-runs resolve to
+  // the run that is already stored.
+  const rowHashes = rows.map((row) =>
+    spotBacktestContentHash(interval, ctx.fromMs, ctx.toMs, candles, String(row.strategy_id)),
+  )
+  const hash = rowHashes[0]
   const hasHash = await saveClientHasHashColumn(saveClient)
 
   // Idempotent re-run: identical data + rules => keep the existing run.
@@ -275,7 +288,7 @@ async function saveSpotBacktestRun(
   const fromIso = ctx.fromMs != null ? new Date(ctx.fromMs).toISOString() : null
   const toIso = ctx.toMs != null ? new Date(ctx.toMs).toISOString() : null
   const insertRows = hasHash
-    ? rows.map((row) => ({ ...row, content_hash: hash, range_start: fromIso, range_end: toIso }))
+    ? rows.map((row, index) => ({ ...row, content_hash: rowHashes[index], range_start: fromIso, range_end: toIso }))
     : rows
 
   const { error: insertError } = await saveClient.from("strategy_backtests").insert(insertRows)

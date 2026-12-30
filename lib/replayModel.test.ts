@@ -5,6 +5,7 @@ import {
   PHASE_INTRO_END,
   PHASE_REVEAL_END,
   analyzeBestExit,
+  analyzeWorstExit,
   buildReplayWindow,
   computeTradeMath,
   formatHoldDuration,
@@ -403,6 +404,78 @@ test("invalid execution risk cannot produce a best-exit result", () => {
   assert.equal(result.searched, false)
   assert.equal(result.bestExit, null)
   assert.equal(result.neverInProfit, false)
+})
+
+test("worst exit for a short uses the highest high inside the trade only, winners included", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 150, l: 99, c: 100 }, // context is outside the trade
+    { t: T0 + HOUR, o: 100, h: 101, l: 99, c: 100 },
+    { t: T0 + 2 * HOUR, o: 100, h: 110, l: 90, c: 95 },
+    { t: T0 + 3 * HOUR, o: 95, h: 999, l: 80, c: 90 }, // coarse exit wick is excluded
+    { t: T0 + 4 * HOUR, o: 90, h: 120, l: 70, c: 80 }, // after exit is excluded
+  ]
+  const result = analyzeWorstExit({
+    bars, entryIndex: 1, exitIndex: 3, entryPrice: 100, direction: "bearish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, entryTimeMs: bars[1].t, resolution: "1h",
+  })
+  assert.equal(result.exitBarExcluded, true)
+  assert.equal(result.searched, true)
+  assert.equal(result.neverInLoss, false)
+  assert.equal(result.worstExit?.barIndex, 2)
+  assert.equal(result.worstExit?.price, 110)
+  assert.equal(result.worstExit?.pnl, -20)
+  assert.equal(result.worstExit?.r, -1)
+  assert.equal(result.worstExit?.afterEntryMs, HOUR)
+  assert.equal(result.worstExit?.time, new Date(bars[2].t).toISOString())
+})
+
+test("worst exit for a long uses the lowest low and reports Never in loss when never underwater", () => {
+  const bars: ReplayBar[] = [
+    { t: T0, o: 100, h: 101, l: 100, c: 101 },
+    { t: T0 + 300_000, o: 101, h: 105, l: 95, c: 104 },
+    { t: T0 + 600_000, o: 104, h: 110, l: 103, c: 106 },
+  ]
+  const result = analyzeWorstExit({
+    bars, entryIndex: 0, exitIndex: 2, entryPrice: 100, direction: "bullish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, entryTimeMs: bars[0].t, resolution: "5m",
+  })
+  assert.equal(result.exitBarExcluded, false)
+  assert.equal(result.searched, true)
+  assert.equal(result.worstExit?.barIndex, 1)
+  assert.equal(result.worstExit?.price, 95)
+  assert.equal(result.worstExit?.pnl, -10)
+
+  const never = analyzeWorstExit({
+    bars: bars.map((bar) => ({ ...bar, l: 100 })),
+    entryIndex: 0, exitIndex: 2, entryPrice: 100, direction: "bullish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, resolution: "1h",
+  })
+  assert.equal(never.worstExit, null)
+  assert.equal(never.searched, true)
+  assert.equal(never.neverInLoss, true)
+})
+
+test("worst exit cannot borrow a coarse exit bar nor survive an invalid eligible bar", () => {
+  const oneBar = analyzeWorstExit({
+    bars: [{ t: T0, o: 100, h: 110, l: 90, c: 95 }], entryIndex: 0, exitIndex: 0,
+    entryPrice: 100, direction: "bearish", quantity: 2, stakeUsd: 100, riskPerUnit: 10,
+    resolution: "1h",
+  })
+  assert.equal(oneBar.worstExit, null)
+  assert.equal(oneBar.searched, false)
+  assert.equal(oneBar.neverInLoss, false)
+
+  const invalid = analyzeWorstExit({
+    bars: [
+      { t: T0, o: 100, h: 101, l: Number.NaN, c: 100 },
+      { t: T0 + HOUR, o: 100, h: 105, l: 90, c: 95 },
+    ],
+    entryIndex: 0, exitIndex: 1, entryPrice: 100, direction: "bullish",
+    quantity: 2, stakeUsd: 100, riskPerUnit: 10, resolution: "1h",
+  })
+  assert.equal(invalid.worstExit, null)
+  assert.equal(invalid.searched, false)
+  assert.equal(invalid.neverInLoss, false)
 })
 
 test("native spot replay identity is canonical and cannot select futures fallback", async () => {

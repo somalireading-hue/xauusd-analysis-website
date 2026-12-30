@@ -559,8 +559,9 @@ def test_flickering_exhaustion_cannot_resell_the_same_break():
     degraded = {"scan": True, "sweep": True, "signal": False}
 
     trades = []
-    # The break is consumed while fresh; afterwards only its age grows.
-    for scan_age in (0, 3, 7, 11):
+    # The break is consumed while fresh; afterwards only its age grows past
+    # SIGNAL_FRESH_BARS (8), so the same episode can never re-arm a trade.
+    for scan_age in (0, 9, 13, 17):
         flags = full if scan_age % 2 else degraded
         analysis = {
             "signals": _confluence_rows(flags, scan_age=scan_age if flags["scan"] else 0),
@@ -682,3 +683,78 @@ def test_best_exit_producer_rejects_an_off_grid_recorded_exit_boundary():
     fields = _best_exit_fields(position, df, 1, "5m")
     assert fields["best_exit_time"] is None
     assert fields["best_exit_never_in_profit"] is None
+
+
+def _worst_exit_position(direction="bearish", pnl=30.0):
+    position = _best_exit_position(direction)
+    position["pnl"] = pnl
+    return position
+
+
+def test_worst_exit_producer_covers_winners_and_excludes_the_coarse_exit_bar():
+    from lib.strategy_backtest import _trade_json, _worst_exit_fields
+
+    df = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=4, freq="1h", tz="UTC"),
+            "open": [100.0, 99.0, 95.0, 105.0],
+            "high": [101.0, 110.0, 103.0, 999.0],
+            "low": [99.0, 90.0, 95.0, 1.0],
+            "close": [100.0, 95.0, 100.0, 105.0],
+        }
+    )
+    # A winning short whose trade first ran 10 against it (high 110 on bar 1).
+    fields = _worst_exit_fields(_worst_exit_position(), df, 3, "1h")
+    assert fields["worst_exit_time"] == "2026-01-01T01:00:00+00:00"
+    assert fields["worst_exit_price"] == 110.0
+    assert fields["worst_pnl"] == -20.0
+    assert fields["worst_r"] == -1.0
+    assert fields["worst_exit_after_entry_ms"] == 3_600_000
+    assert fields["worst_exit_never_in_loss"] is False
+    serialized = _trade_json({**_worst_exit_position(), **fields})
+    assert serialized["worst_exit_time"] == fields["worst_exit_time"]
+    assert serialized["worst_pnl"] == -20.0
+    assert serialized["worst_r"] == -1.0
+
+
+def test_worst_exit_producer_uses_low_for_long_and_never_in_loss_when_unfavourable_never_happens():
+    from lib.strategy_backtest import _worst_exit_fields
+
+    df = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=3, freq="1h", tz="UTC"),
+            "open": [100.0, 101.0, 102.0],
+            "high": [101.0, 102.0, 103.0],
+            "low": [100.0, 90.0, 101.0],
+            "close": [100.0, 101.0, 102.0],
+        }
+    )
+    fields = _worst_exit_fields(_worst_exit_position("bullish"), df, 2, "1h")
+    assert fields["worst_exit_price"] == 90.0
+    assert fields["worst_pnl"] == -20.0
+    assert fields["worst_r"] == -1.0
+
+    unfavourable = df.copy()
+    # Lows never below the 100 entry: the long was never underwater.
+    unfavourable["low"] = [100.0, 101.0, 102.0]
+    never = _worst_exit_fields(_worst_exit_position("bullish"), unfavourable, 2, "1h")
+    assert never["worst_exit_time"] is None
+    assert never["worst_exit_never_in_loss"] is True
+
+
+def test_worst_exit_does_not_claim_never_from_an_empty_search():
+    from lib.strategy_backtest import _worst_exit_fields
+
+    one_bar = pd.DataFrame(
+        {
+            "time": pd.date_range("2026-01-01", periods=1, freq="1h", tz="UTC"),
+            "open": [100.0],
+            "high": [110.0],
+            "low": [95.0],
+            "close": [100.0],
+        }
+    )
+    # The only coarse bar is the ambiguous exit bar: no eligible evidence.
+    empty = _worst_exit_fields(_worst_exit_position(), one_bar, 0, "1h")
+    assert empty["worst_exit_never_in_loss"] is None
+    assert empty["worst_exit_time"] is None

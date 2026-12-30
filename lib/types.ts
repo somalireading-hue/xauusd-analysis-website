@@ -144,7 +144,17 @@ export interface BestExitFields {
   best_exit_never_in_profit?: boolean | null
 }
 
-export interface BacktestTrade extends BestExitFields {
+/** Optional worst-excursion fields; mirror of BestExitFields for every closed trade. */
+export interface WorstExitFields {
+  worst_exit_time?: string | null
+  worst_exit_price?: number | null
+  worst_pnl?: number | null
+  worst_r?: number | null
+  worst_exit_after_entry_ms?: number | null
+  worst_exit_never_in_loss?: boolean | null
+}
+
+export interface BacktestTrade extends BestExitFields, WorstExitFields {
   strategy_id: string
   strategy_name: string
   setup_key: string
@@ -227,7 +237,7 @@ export interface StrategyBacktestRow {
   error?: string | null
 }
 
-export interface PaperPositionRow extends BestExitFields {
+export interface PaperPositionRow extends BestExitFields, WorstExitFields {
   id?: number
   symbol: string
   interval: string
