@@ -99,10 +99,12 @@ function mockCtraderDb(closedHours = 3) {
   const rows: Record<string, any[]> = { xauusd_analysis_candles: h1Rows, xauusd_candles: m1Rows }
   return {
     from(table: string) {
+      let page: any[] | null = null
       const chain: any = {
         select: () => chain, eq: () => chain, order: () => chain, limit: () => chain,
+        range: (from: number, to: number) => { page = (rows[table] ?? []).slice(from, to + 1); return chain },
         then: (resolve: any, reject: any) =>
-          Promise.resolve({ data: rows[table] ?? [], error: null }).then(resolve, reject),
+          Promise.resolve({ data: page ?? (rows[table] ?? []), error: null }).then(resolve, reject),
       }
       return chain
     },

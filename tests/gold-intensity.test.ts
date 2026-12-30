@@ -597,6 +597,7 @@ test("spot venue bars use cTrader M5 plus the complete current M1 tail", async (
     from(table: string) {
       calls.tables.push(table)
       const rows = table === "xauusd_candles" ? m1Rows : table === "xauusd_analysis_candles" ? analysisRows : []
+      let page: unknown[] | null = null
       const builder: Record<string, unknown> = {
         select(cols: string) {
           calls.selects.push(cols)
@@ -608,8 +609,9 @@ test("spot venue bars use cTrader M5 plus the complete current M1 tail", async (
         },
         order() { return builder },
         limit() { return builder },
+        range(from: number, to: number) { page = rows.slice(from, to + 1); return builder },
         then(onFulfilled: (v: { data: unknown[]; error: null }) => unknown) {
-          return Promise.resolve({ data: rows, error: null }).then(onFulfilled)
+          return Promise.resolve({ data: page ?? rows, error: null }).then(onFulfilled)
         },
       }
       return builder

@@ -104,17 +104,22 @@ function spotScanMock(tables: string[], writes: string[]) {
   const analysisRows = ctraderAnalysisRows()
   const builderFor = (table: string) => {
     tables.push(table)
+    let page: any[] | null = null
     const builder: any = {
       select: () => builder,
       eq: () => builder,
       order: () => builder,
       limit: () => builder,
+      range: (from: number, to: number) => {
+        page = (table === "xauusd_analysis_candles" ? analysisRows : []).slice(from, to + 1)
+        return builder
+      },
       maybeSingle: async () => ({ data: null, error: null }),
       insert: () => { writes.push(`${table}:insert`); return Promise.resolve({ error: null }) },
       upsert: () => { writes.push(`${table}:upsert`); return Promise.resolve({ error: null }) },
       delete: () => { writes.push(`${table}:delete`); return builder },
       then: (resolve: any, reject: any) => Promise.resolve({
-        data: table === "xauusd_analysis_candles" ? analysisRows : [],
+        data: page ?? (table === "xauusd_analysis_candles" ? analysisRows : []),
         error: null,
       }).then(resolve, reject),
     }
