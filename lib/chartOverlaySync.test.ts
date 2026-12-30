@@ -153,8 +153,26 @@ test("cached scan overlays are NOT hidden in provider mode", () => {
 
   assert.equal(resolved.markers.length, 3)
   assert.equal(resolved.lines.length, 3)
+  assert.ok(resolved.lines.every((line) => line.axisLabelVisible === false), "cached axis tags must not overprint")
+  assert.deepEqual(resolved.lines.map((line) => line.price), [3644, 3628.5, 3652])
   assert.equal(resolved.zones.length, 1)
   assert.equal(resolved.contours.length, 1)
+})
+
+test("cached level labels move to a readout without changing PO3 or Module 2 lines", () => {
+  const closed = makeBars(1_700_000_000, 30)
+  const lines: ChartPriceLine[] = [
+    { price: 3600, title: "BOS", axisLabelVisible: true },
+    { price: 3545, title: "CHoCH" },
+  ]
+  const cached = resolveDisplayedOverlays({ lines }, closed, null, true)
+  assert.deepEqual(cached.lines.map((line) => line.axisLabelVisible), [false, false])
+  assert.deepEqual(cached.lines.map((line) => line.title), ["BOS", "CHoCH"])
+
+  const nonCached = resolveDisplayedOverlays({ lines }, closed, null, false)
+  assert.deepEqual(nonCached.lines, lines)
+  assert.equal(nonCached.lines[0].axisLabelVisible, true)
+  assert.equal(nonCached.lines[1].axisLabelVisible, undefined)
 })
 
 test("markers align to exact drawn closed bar times and never to missing or forming timestamps", () => {

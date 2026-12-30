@@ -730,6 +730,7 @@ export default function CandleChart({
     cachedOverlays,
   )
   const guideLegendKeys: LabelGuideKey[] = hasLabelGuide ? buildLegendKeys(labelGuide ?? [], displayMarkers) : []
+  const cachedLevelReadout = cachedOverlays && displayLines.length > 0 ? displayLines : null
   const guideLegendColors: Partial<Record<LabelGuideKey, string>> = {}
   if (hasLabelGuide) {
     for (const ema of displayEmas) {
@@ -852,7 +853,7 @@ export default function CandleChart({
       if (yRel < 0 || yRel > paneHeight + 4) return
 
       const regions = buildAxisTagHitRegions(
-        displayLines,
+        cachedLevelReadout ? [] : displayLines,
         allowedKeys,
         xRel,
         (p) => {
@@ -1354,6 +1355,18 @@ export default function CandleChart({
     <figure className="chart-figure">
       {title ? <figcaption>{title}</figcaption> : null}
       <div ref={ref} className="chart-container" style={{ height }} />
+      {cachedLevelReadout ? (
+        <div className="chart-level-readout" aria-label="Cached scan price levels">
+          <span className="chart-level-readout-title">PRICE LEVELS</span>
+          {cachedLevelReadout.map((line, index) => (
+            <span className="chart-level-item" key={`${line.price}-${index}`}>
+              <i style={{ background: line.color ?? "#f5c542" }} aria-hidden="true" />
+              <span>{line.title ?? "LEVEL"}</span>
+              <strong>${line.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+            </span>
+          ))}
+        </div>
+      ) : null}
       {statusBadge}
       {guideLegendKeys.length ? (
         <LabelGuideBar
