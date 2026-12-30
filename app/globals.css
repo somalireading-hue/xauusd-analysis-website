@@ -67,6 +67,8 @@ html, body {
   color: #e2e8f0;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   margin: 0;
 }
 
@@ -5030,17 +5032,24 @@ h3 .label-tip-plain.m2-h3-tip,
   .strategy-lab .strategy-table tr { display: block; margin: 10px; border: 1px solid #243043; border-radius: 10px; background: rgba(15, 21, 34, 0.72); overflow: hidden; }
   .strategy-lab .strategy-table td {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
     gap: 14px;
+    min-width: 0;
     padding: 7px 12px;
     border-bottom: 1px solid #16202f;
     text-align: right;
+    /* The base table rule sets nowrap, which inflates each stacked row's
+       min-content past narrow phones and clips values at the card edge. */
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .strategy-lab .strategy-table td:last-child { border-bottom: 0; }
   .strategy-lab .strategy-table td::before {
     content: attr(data-label);
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
     color: #8ea2bd;
     font-size: 9.5px;
     font-weight: 700;
@@ -5049,5 +5058,8 @@ h3 .label-tip-plain.m2-h3-tip,
     text-align: left;
   }
   .strategy-lab .strategy-table td > span { text-align: right; }
-  .strategy-lab .strategy-table td small { display: block; text-align: right; }
+  .strategy-lab .strategy-table td > * { min-width: 0; }
+  /* Sub-values (entry arrow, S/T levels, quantity) sit under the main value,
+     right-aligned, instead of widening the row side-by-side. */
+  .strategy-lab .strategy-table td small { display: block; flex: 1 1 100%; text-align: right; }
 }
