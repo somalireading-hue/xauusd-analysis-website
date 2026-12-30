@@ -412,6 +412,20 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [spotResult, setSpotResult] = useState<SpotBacktestSuccess | null>(null)
+  // Mirrors the server's 30s compute-only cooldown so repeat presses wait
+  // politely (countdown on the button) instead of hitting a 429 error.
+  const [coolUntil, setCoolUntil] = useState(0)
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!coolUntil) return
+    const id = window.setInterval(() => {
+      const now = Date.now()
+      setNowTick(now)
+      if (now >= coolUntil) window.clearInterval(id)
+    }, 250)
+    return () => window.clearInterval(id)
+  }, [coolUntil])
+  const coolSecs = coolUntil ? Math.max(0, Math.ceil((coolUntil - nowTick) / 1000)) : 0
   const [selectedId, setSelectedId] = useState(STRATEGIES[0].id)
   const [showAllClosed, setShowAllClosed] = useState(false)
   const [showAllBt, setShowAllBt] = useState(false)
@@ -484,7 +498,8 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
   const btTradesShown = showAllBt ? selectedTradesSorted : selectedTradesSorted.slice(0, RECENT_BT_TRADES)
 
   async function runSpotBacktest() {
-    if (busy) return
+    if (busy || coolUntil > Date.now()) return
+    const startedAt = Date.now()
     setBusy(true)
     setFeedback(null)
     const payload: Record<string, string> = { interval: tf }
@@ -510,13 +525,27 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
       let { response, result } = await post(false)
       if (response.ok && result?.ok && result.saveSkipped === "admin-required") {
         // Compute-only answer: ask for the key once and retry so the run saves.
+        const computed = result as SpotBacktestSuccess
         try {
           const retry = await post(true)
-          response = retry.response
-          result = retry.result
+          if (retry.response.ok && retry.result?.ok) {
+            response = retry.response
+            result = retry.result
+          } else if (retry.response.status === 429) {
+            const wait = typeof retry.result?.retryAfter === "number" ? retry.result.retryAfter : 30
+            setSpotResult(computed)
+            setCoolUntil(Date.now() + wait * 1000)
+            setFeedback({ error: false, message: `Results computed (not saved yet) — saving is rate-limited; press Run again in ${wait}s and the save will go through.` })
+            return
+          } else {
+            setSpotResult(computed)
+            setFeedback({ error: true, message: `Computed, but saving failed: ${retry.result?.error ?? `HTTP ${retry.response.status}`} — the results below are NOT saved.` })
+            return
+          }
         } catch (cause) {
           if (cause instanceof AdminKeyCancelledError) {
             setSpotResult(result as SpotBacktestSuccess)
+            setCoolUntil(startedAt + 30_000)
             setFeedback({ error: false, message: "Save cancelled — showing the computed results (not saved)." })
             return
           }
@@ -524,7 +553,13 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         }
       }
       if (!response.ok || !result?.ok) {
-        setFeedback({ error: true, message: result?.error ?? `Backtest failed (HTTP ${response.status})` })
+        if (response.status === 429) {
+          const wait = typeof result?.retryAfter === "number" ? result.retryAfter : 30
+          setCoolUntil(Date.now() + wait * 1000)
+          setFeedback({ error: false, message: `A backtest just ran — please wait ${wait}s, then press Run again.` })
+        } else {
+          setFeedback({ error: true, message: result?.error ?? `Backtest failed (HTTP ${response.status})` })
+        }
       } else {
         const done = result as SpotBacktestSuccess
         setSpotResult(done)
@@ -541,6 +576,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
             ? `✓ Backtest complete · ${done.candleCount} candles · NOT saved (STRATEGY_ADMIN_KEY is not configured on the server)`
             : `✓ Backtest complete · ${done.candleCount} candles · NOT saved (admin key required to save)` })
         }
+        setCoolUntil(startedAt + 30_000)
         router.refresh()
       }
     } catch (cause) {
@@ -736,14 +772,14 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
               onChange={(e) => setToDate(e.target.value)}
             />
           </label>
-          <button type="button" className="backtest-button" onClick={runSpotBacktest} disabled={busy}>
-            {busy ? "Running backtest…" : `Run ${tf.toUpperCase()} backtest`}
+          <button type="button" className="backtest-button" onClick={runSpotBacktest} disabled={busy || coolSecs > 0}>
+            {busy ? "Running backtest…" : coolSecs > 0 ? `Wait ${coolSecs}s to run again` : `Run ${tf.toUpperCase()} backtest`}
           </button>
         </div>
         {busy ? (
           <div className="lab-progress" role="status" aria-label="Backtest running">
             <div className="lab-progress-bar" />
-            <span>Computing on cTrader spot candles — this can take about 30 seconds. Results save automatically when finished.</span>
+            <span>Computing on cTrader spot candles — this can take about 30 seconds. If saving asks for the admin key, enter it when prompted.</span>
           </div>
         ) : null}
         {feedback ? (
