@@ -1,7 +1,7 @@
 import { getAnonClient } from "./supabase"
 import { readFuturesCandles, readSpotCandles } from "./candle-store"
 import { readCtraderSpotCandles } from "./ctraderSpot"
-import { analyzeBestExit, type ReplayBar } from "./replayModel"
+import { analyzeBestExit, analyzeWorstExit, type ReplayBar } from "./replayModel"
 import { STRATEGIES } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import type {
@@ -20,6 +20,7 @@ import type {
   PaperPositionRow,
   PaperAccountRow,
   BestExitFields,
+  WorstExitFields,
   BacktestTrade,
   SpotLabData,
   SpotLabScan,
@@ -260,11 +261,13 @@ async function getSpotDashboardData(supabase: any, interval: string): Promise<Da
     trades: row.trades.map((trade) => ({
       ...trade,
       ...bestExitFieldsForTrade(trade, candles, interval),
+      ...worstExitFieldsForTrade(trade, candles, interval),
     })),
   }))
   const paperPositions = ((paperRes.data as PaperPositionRow[]) ?? []).map((position) => ({
     ...position,
     ...bestExitFieldsForTrade(position, candles, interval),
+    ...worstExitFieldsForTrade(position, candles, interval),
   }))
 
   return {
@@ -362,6 +365,73 @@ export function bestExitFieldsForTrade(
   }
 }
 
+/**
+ * Worst-excursion twin of `bestExitFieldsForTrade`. Runs for every closed
+ * trade (winners included); producer rows with any stored worst key —
+ * including explicit nulls — are authoritative and never backfilled.
+ */
+export function worstExitFieldsForTrade(
+  trade: BacktestTrade | PaperPositionRow,
+  candles: CandleRow[],
+  interval: string,
+): WorstExitFields {
+  const hasStoredWorstExit = [
+    trade.worst_exit_time,
+    trade.worst_exit_price,
+    trade.worst_pnl,
+    trade.worst_r,
+    trade.worst_exit_after_entry_ms,
+    trade.worst_exit_never_in_loss,
+  ].some((value) => value !== undefined)
+  if (hasStoredWorstExit || trade.status !== "closed") return {}
+  if (trade.pnl == null || !Number.isFinite(Number(trade.pnl))) return {}
+  const entryMs = Date.parse(String(trade.entry_time ?? ""))
+  const exitMs = Date.parse(String(trade.exit_time ?? ""))
+  const entryPrice = Number(trade.entry_price)
+  const quantity = Number(trade.quantity)
+  const stopPrice = Number(trade.stop_price)
+  if (
+    !Number.isFinite(entryMs) || !Number.isFinite(exitMs) || exitMs < entryMs ||
+    !Number.isFinite(entryPrice) || entryPrice <= 0 ||
+    !Number.isFinite(quantity) || quantity <= 0 ||
+    !Number.isFinite(stopPrice) || stopPrice <= 0
+  ) return {}
+  const bars: ReplayBar[] = candles
+    .map((candle) => ({
+      t: Date.parse(candle.time),
+      o: Number(candle.open), h: Number(candle.high), l: Number(candle.low), c: Number(candle.close),
+    }))
+    .filter((bar) => Number.isFinite(bar.t) && [bar.o, bar.h, bar.l, bar.c].every((value) => Number.isFinite(value) && value > 0))
+    .sort((a, b) => a.t - b.t)
+  const entryIndex = bars.findIndex((bar) => bar.t === entryMs)
+  const exitIndex = bars.findIndex((bar) => bar.t === exitMs)
+  if (entryIndex < 0 || exitIndex < 0 || exitIndex < entryIndex || exitIndex >= bars.length) return {}
+  const riskPerUnit = Math.abs(entryPrice - stopPrice)
+  const stakeUsd = Number(trade.risk_amount) > 0 ? Number(trade.risk_amount) : riskPerUnit * quantity
+  const analysis = analyzeWorstExit({
+    bars,
+    entryIndex,
+    exitIndex,
+    entryPrice,
+    direction: trade.direction,
+    quantity,
+    stakeUsd,
+    riskPerUnit,
+    entryTimeMs: entryMs,
+    exitTimeMs: exitMs,
+    resolution: interval,
+  })
+  if (!analysis.searched) return {}
+  return {
+    worst_exit_time: analysis.worstExit?.time ?? null,
+    worst_exit_price: analysis.worstExit?.price ?? null,
+    worst_pnl: analysis.worstExit?.pnl ?? null,
+    worst_r: analysis.worstExit?.r ?? null,
+    worst_exit_after_entry_ms: analysis.worstExit?.afterEntryMs ?? null,
+    worst_exit_never_in_loss: analysis.neverInLoss,
+  }
+}
+
 async function getFuturesDashboardData(supabase: any, interval: string): Promise<DashboardData> {
   const [
     candlesRes,
@@ -455,11 +525,13 @@ async function getFuturesDashboardData(supabase: any, interval: string): Promise
     trades: row.trades.map((trade) => ({
       ...trade,
       ...bestExitFieldsForTrade(trade, candlesRes.candles, interval),
+      ...worstExitFieldsForTrade(trade, candlesRes.candles, interval),
     })),
   }))
   const paperPositions = ((paperRes.data as PaperPositionRow[]) ?? []).map((position) => ({
     ...position,
     ...bestExitFieldsForTrade(position, candlesRes.candles, interval),
+    ...worstExitFieldsForTrade(position, candlesRes.candles, interval),
   }))
 
   return {

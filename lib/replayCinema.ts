@@ -214,6 +214,68 @@ export function project(view: View, index: number, price: number, stage?: Stage)
 }
 
 /**
+ * Screen span of one horizontal price level between two bar indices,
+ * clipped to the stage width. Pure geometry (exported for tests): under a
+ * level camera the endpoints share a y, so the drawn line is horizontal.
+ */
+export function levelLineSpan(
+  view: View,
+  fromIndex: number,
+  toIndex: number,
+  price: number,
+  stage?: Stage,
+): { x1: number; y1: number; x2: number; y2: number; visible: boolean } {
+  const w = stage?.w ?? SW
+  const h = stage?.h ?? SH
+  const a = project(view, fromIndex, price, { w, h })
+  const b = project(view, toIndex, price, { w, h })
+  if (!Number.isFinite(a.x + a.y + b.x + b.y) || Math.abs(b.x - a.x) <= 1e-9) {
+    return { x1: 0, y1: 0, x2: 0, y2: 0, visible: false }
+  }
+  const tAt = (x: number) => (x - a.x) / (b.x - a.x)
+  let t0 = Math.max(0, Math.min(1, tAt(0)))
+  let t1 = Math.max(0, Math.min(1, tAt(w)))
+  if (t1 < t0) { const swap = t0; t0 = t1; t1 = swap }
+  const x1 = a.x + (b.x - a.x) * t0
+  const y1 = a.y + (b.y - a.y) * t0
+  const x2 = a.x + (b.x - a.x) * t1
+  const y2 = a.y + (b.y - a.y) * t1
+  const visible = x2 > x1 + 1 && y1 >= -40 && y1 <= h + 40 && y2 >= -40 && y2 <= h + 40
+  return { x1, y1, x2, y2, visible }
+}
+
+/**
+ * Horizontal ENTRY / SL / TP lines across the trade span, drawn under the
+ * candles. The right-hand tags alone forced the eye off-chart to price the
+ * trade; the lines anchor entry, stop and target to the candles they belong
+ * to. Faint during the early zoom, full strength once the levels blend in.
+ */
+function drawLevelLines(ctx: C2D, view: View, frame: Frame, t: number, play: Play, alphaMul = 1) {
+  if (play.index < frame.entryIndex) return
+  const { scene } = frame
+  const toIndex = Math.max(frame.entryIndex, frame.exitIndex)
+  const alpha = (0.45 + 0.55 * levelsK(t)) * alphaMul
+  const levels: Array<{ price: number; color: string }> = [{ price: scene.entryPrice, color: "#00E5FF" }]
+  if (scene.stopPrice != null) levels.push({ price: scene.stopPrice, color: RED })
+  if (scene.targetPrice != null) levels.push({ price: scene.targetPrice, color: GREEN })
+  ctx.save()
+  ctx.setLineDash([26, 16])
+  ctx.lineCap = "round"
+  ctx.lineWidth = 3
+  for (const level of levels) {
+    const span = levelLineSpan(view, frame.entryIndex, toIndex, level.price)
+    if (!span.visible) continue
+    ctx.globalAlpha = alpha
+    ctx.strokeStyle = level.color
+    ctx.beginPath()
+    ctx.moveTo(span.x1, span.y1)
+    ctx.lineTo(span.x2, span.y2)
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+/**
  * Resolve the right-hand price rail without allowing tags to collide with one
  * another. `desiredY` is the projected centre; `y` in the result is the tag's
  * top edge. The caller supplies a top bound below the P&L and a bottom bound
@@ -472,8 +534,12 @@ function rawView(frame: Frame, t: number): View {
   const fit = windowFitRange(frame, play, t, v.cx, v.bars)
   // Centre on the fitted range (candles + entry + SL/TP) as the levels blend
   // in, so the latest candle and every level stay inside the frame instead of
-  // drifting off the top or bottom edge during the run and payoff.
-  const cy = mix(v.cy, (fit.low + fit.high) / 2, levelsK(t) * 0.85)
+  // drifting off the top or bottom edge during the run and payoff. The bias
+  // has a 0.5 floor even during the warp/entry zoom: that window's ink often
+  // sits almost entirely on one side of the entry (e.g. the fall into a
+  // short), and centring purely on the entry price pushed those candles off
+  // the top edge while the lower half of the stage stayed empty.
+  const cy = mix(v.cy, (fit.low + fit.high) / 2, Math.max(0.5, levelsK(t) * 0.85))
   return { ...v, cy, ypp: FILL / fit.range }
 }
 
@@ -909,6 +975,7 @@ function drawPriceLevels(ctx: C2D, view: View, frame: Frame, t: number, play: Pl
  */
 function drawCandles(ctx: C2D, view: View, frame: Frame, t: number, play: Play, opts: CandleOpts = {}) {
   if (play.index < 0) return
+  drawLevelLines(ctx, view, frame, t, play, opts.alpha ?? 1)
   const alpha = opts.alpha ?? 1
   const half = view.bars / 2
   const first = opts.from ?? Math.max(0, Math.floor(view.cx - half) - 2)

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { bestExitFieldsForTrade, getDashboardDataWithClient, spotLabWarnings, type DashboardMarket } from "./fetch"
+import { bestExitFieldsForTrade, getDashboardDataWithClient, spotLabWarnings, worstExitFieldsForTrade, type DashboardMarket } from "./fetch"
 import { STRATEGIES } from "./strategies"
 
 function mockDashboardClient(rows: Record<string, any[]> = {}) {
@@ -150,6 +150,49 @@ test("dashboard backfills bounded best-exit fields and skips a coarse exit wick"
   assert.equal(fields.best_r, 1)
   assert.equal(fields.best_exit_after_entry_ms, 3_600_000)
   assert.equal(fields.best_exit_never_in_profit, false)
+})
+
+test("dashboard backfills worst-excursion fields for winners too and skips a coarse exit wick", () => {
+  const trade = {
+    status: "closed", pnl: 25, direction: "bullish",
+    entry_time: "2026-01-01T00:00:00.000Z", exit_time: "2026-01-01T02:00:00.000Z",
+    entry_price: 100, quantity: 2, stop_price: 90, risk_amount: 20,
+  } as any
+  const candles = [
+    { time: "2026-01-01T00:00:00.000Z", open: 100, high: 101, low: 100, close: 101 },
+    { time: "2026-01-01T01:00:00.000Z", open: 101, high: 103, low: 90, close: 102 },
+    { time: "2026-01-01T02:00:00.000Z", open: 102, high: 110, low: 1, close: 108 },
+  ].map((candle) => ({ ...candle, symbol: "GC=F", interval: "1h", source: "futures", volume: 1 })) as any
+  const fields = worstExitFieldsForTrade(trade, candles, "1h")
+  assert.equal(fields.worst_exit_time, "2026-01-01T01:00:00.000Z")
+  assert.equal(fields.worst_exit_price, 90)
+  assert.equal(fields.worst_pnl, -20)
+  assert.equal(fields.worst_r, -1)
+  assert.equal(fields.worst_exit_after_entry_ms, 3_600_000)
+  assert.equal(fields.worst_exit_never_in_loss, false)
+})
+
+test("worst backfill respects explicit producer nulls and reports Never in loss", () => {
+  const candles = [
+    { time: "2026-01-01T00:00:00.000Z", open: 100, high: 101, low: 100, close: 101 },
+    { time: "2026-01-01T01:00:00.000Z", open: 101, high: 103, low: 101, close: 102 },
+  ].map((candle) => ({ ...candle, symbol: "GC=F", interval: "1h", source: "futures", volume: 1 })) as any
+  const base = {
+    status: "closed", pnl: 25, direction: "bullish",
+    entry_time: "2026-01-01T00:00:00.000Z", exit_time: "2026-01-01T01:00:00.000Z",
+    entry_price: 100, quantity: 2, stop_price: 90, risk_amount: 20,
+  } as any
+  const never = worstExitFieldsForTrade(base, candles, "1h")
+  assert.equal(never.worst_exit_never_in_loss, true)
+  assert.equal(never.worst_exit_price, null)
+  assert.equal(never.worst_pnl, null)
+
+  const stored = {
+    ...base,
+    worst_exit_time: null, worst_exit_price: null, worst_pnl: null, worst_r: null,
+    worst_exit_after_entry_ms: null, worst_exit_never_in_loss: null,
+  } as any
+  assert.deepEqual(worstExitFieldsForTrade(stored, candles, "1h"), {})
 })
 
 test("dashboard backfill does not overwrite explicit unknown producer evidence", () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { runSpotBacktest } from "../lib/spotBacktest"
+import { runSpotBacktest, spotBacktestContentHash } from "../lib/spotBacktest"
 
 /** Supabase-like client serving closed H1 cTrader rows ending at the last closed hour. */
 function mockDb(count: number) {
@@ -139,4 +139,23 @@ test("spot backtest surfaces Python service errors without inventing results", a
     assert.equal(out.body.ok, false)
     assert.match((out.body as { error: string }).error, /analysis exploded/)
   })
+})
+
+test("spot backtest content hash is per account row: distinct per strategy, stable on rerun", () => {
+  const candles = [
+    { time: "2026-01-01T00:00:00.000Z", open: 100, high: 101, low: 99, close: 100, volume: 5 },
+    { time: "2026-01-01T01:00:00.000Z", open: 100, high: 102, low: 99, close: 101, volume: 7 },
+  ] as any
+  const a01 = spotBacktestContentHash("1h", null, null, candles, "direction-baseline")
+  const a01Again = spotBacktestContentHash("1h", null, null, candles, "direction-baseline")
+  const a02 = spotBacktestContentHash("1h", null, null, candles, "two-of-three")
+  // Identical rerun resolves to the same hash (idempotent duplicate detection),
+  // while the nine account rows of one run never collide under the unique
+  // content_hash index.
+  assert.equal(a01, a01Again)
+  assert.notEqual(a01, a02)
+  const changed = [...candles]
+  changed[1] = { ...changed[1], close: 102 }
+  assert.notEqual(a01, spotBacktestContentHash("1h", null, null, changed, "direction-baseline"))
+  assert.notEqual(a01, spotBacktestContentHash("4h", null, null, candles, "direction-baseline"))
 })

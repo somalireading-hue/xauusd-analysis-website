@@ -118,6 +118,33 @@ function BestExitCells({ trade }: { trade: BacktestTrade | PaperPositionRow }) {
   )
 }
 
+function worstExitTableValues(trade: BacktestTrade | PaperPositionRow): string[] {
+  const never = trade.worst_exit_never_in_loss === true
+  const time = never
+    ? "Never in loss"
+    : trade.worst_exit_time
+      ? `${dateTime(trade.worst_exit_time)} UTC`
+      : "—"
+  const price = never ? "—" : number(trade.worst_exit_price)
+  const pnl = never ? "Never in loss" : money(trade.worst_pnl)
+  const r = never || trade.worst_r == null ? "—" : `${number(trade.worst_r, 2)}R`
+  return [time, price, pnl, r]
+}
+
+function WorstExitCells({ trade }: { trade: BacktestTrade | PaperPositionRow }) {
+  const [time, price, pnl, r] = worstExitTableValues(trade)
+  const numericPnl = !String(pnl).includes("Never") && trade.worst_pnl != null
+  const numericR = trade.worst_r != null && trade.worst_exit_never_in_loss !== true
+  return (
+    <>
+      <td data-label="Worst exit time"><span>{time}</span>{trade.worst_exit_never_in_loss === true ? <small>hindsight</small> : null}</td>
+      <td data-label="Worst exit price">{price}</td>
+      <td data-label="Worst P&L" className={numericPnl ? (trade.worst_pnl! >= 0 ? "positive" : "negative") : undefined}>{pnl}</td>
+      <td data-label="Worst R" className={numericR ? (trade.worst_r! >= 0 ? "positive" : "negative") : undefined}>{r}</td>
+    </>
+  )
+}
+
 function ReplayCell({
   disabled,
   reason,
@@ -157,7 +184,7 @@ function paperMetrics(position: PaperPositionRow) {
 }
 
 function paperTableRows(positions: PaperPositionRow[]): string[][] {
-  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R"]
+  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "Exit price", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R", "Worst exit time", "Worst exit price", "Worst P&L", "Worst R"]
   const rows = positions.slice(0, 150).map((position) => {
     const { pnl, r, accountLabel } = paperMetrics(position)
     return [
@@ -172,9 +199,15 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
         : position.status === "open"
           ? `${number(position.mark_price)} · ${position.exit_reason ?? "mark-to-market"}`
           : "— · not activated",
+      position.status === "closed"
+        ? number(position.exit_price)
+        : position.status === "open"
+          ? number(position.mark_price)
+          : "—",
       r == null ? "—" : `${number(r, 2)}R`,
       money(pnl),
       ...bestExitTableValues(position),
+      ...worstExitTableValues(position),
     ]
   })
   return [header, ...rows]
@@ -182,7 +215,7 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
 
 function tradeTableRows(trades: BacktestTrade[]): string[][] {
   const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time))).slice(0, 150)
-  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Result", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R"]
+  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Exit price", "Result", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R", "Worst exit time", "Worst exit price", "Worst P&L", "Worst R"]
   const rows = ordered.map((trade) => [
     dateTime(trade.signal_time),
     dateTime(trade.entry_time),
@@ -191,10 +224,12 @@ function tradeTableRows(trades: BacktestTrade[]): string[][] {
     number(trade.stop_price),
     number(trade.target_price),
     trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`,
+    trade.status === "closed" ? number(trade.exit_price) : `mark ${number(trade.mark_price)}`,
     trade.status === "open" ? "OPEN" : (trade.exit_reason?.toUpperCase() ?? "—"),
     `${number(trade.pnl_r ?? trade.unrealized_r, 2)}R`,
     money(trade.pnl ?? trade.unrealized_pnl),
     ...bestExitTableValues(trade),
+    ...worstExitTableValues(trade),
   ])
   return [header, ...rows]
 }
@@ -219,7 +254,7 @@ function BacktestTradeRows({
       <div className="strategy-table-scroll">
         <table className="strategy-table trade-table">
           <thead>
-            <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Replay</th></tr>
+            <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Exit price</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Worst exit time</th><th>Worst exit price</th><th>Worst P&amp;L</th><th>Worst R</th><th>Replay</th></tr>
           </thead>
           <tbody>
             {ordered.map((trade) => (
@@ -228,10 +263,12 @@ function BacktestTradeRows({
                 <td data-label="Side"><span className={`direction-pill ${trade.direction}`}>{trade.direction.toUpperCase()}</span></td>
                 <td data-label="Entry / levels"><span>{number(trade.entry_price)}</span><small>S {number(trade.stop_price)} · T {number(trade.target_price)}</small></td>
                 <td data-label="Exit"><span>{trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`}</span><small>{trade.exit_reason ?? `${number(trade.quantity, 6)} XAU`}</small></td>
+                <td data-label="Exit price">{trade.status === "closed" ? number(trade.exit_price) : `mark ${number(trade.mark_price)}`}</td>
                 <td data-label="Result"><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
                 <td data-label="R" className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
                 <td data-label="P&L" className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
                 <BestExitCells trade={trade} />
+                <WorstExitCells trade={trade} />
                 <ReplayCell
                   disabled={!trade.entry_time || !replayEnabled}
                   reason={
@@ -296,7 +333,7 @@ function PaperPositionRows({
       <div className="strategy-table-scroll">
         <table className="strategy-table paper-table trade-table">
           <thead>
-            <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Replay</th></tr>
+            <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>Exit price</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Worst exit time</th><th>Worst exit price</th><th>Worst P&amp;L</th><th>Worst R</th><th>Replay</th></tr>
           </thead>
           <tbody>
             {positions.map((position) => {
@@ -308,9 +345,11 @@ function PaperPositionRows({
                   <td data-label="Status"><span className={`status-pill ${position.status}`}>{position.status.toUpperCase()}</span></td>
                   <td data-label="Entry / levels"><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}</small></td>
                   <td data-label="Exit / mark"><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
+                  <td data-label="Exit price">{position.status === "closed" ? number(position.exit_price) : position.status === "open" ? number(position.mark_price) : "—"}</td>
                   <td data-label="R" className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
                   <td data-label="P&L" className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
                   <BestExitCells trade={position} />
+                  <WorstExitCells trade={position} />
                   <ReplayCell
                     disabled={position.status === "pending" || position.status === "expired" || position.entry_price == null}
                     reason={
