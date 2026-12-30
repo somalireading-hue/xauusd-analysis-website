@@ -19,18 +19,18 @@ test("ScanFeedbackNote renders ok/skipped/error as wrapping status spans with de
     <ScanFeedbackNote
       feedback={{
         kind: "ok",
-        message: "Saved closed candles: GC=F 1H 451 · 4H 121 | XAU/USD 1H 500 · 4H 120",
-        details: "GC=F 1H: Saved 451 closed candles",
+        message: "Saved closed candles: XAU/USD 1H 500 · 4H 120",
+        details: "XAU/USD 1H: Saved 500 closed spot candles",
       }}
     />,
   )
   assert.match(ok, /class="run-scan-ok run-scan-feedback"/)
   assert.match(ok, /role="status"/)
-  assert.match(ok, /title="GC=F 1H: Saved 451 closed candles"/)
-  assert.match(ok, /Saved closed candles: GC=F 1H 451 · 4H 121/)
+  assert.match(ok, /title="XAU\/USD 1H: Saved 500 closed spot candles"/)
+  assert.match(ok, /Saved closed candles: XAU\/USD 1H 500 · 4H 120/)
 
   const skipped = renderToStaticMarkup(
-    <ScanFeedbackNote feedback={{ kind: "skipped", message: "No new scan needed — all 4 snapshots are fresh or on cooldown." }} />,
+    <ScanFeedbackNote feedback={{ kind: "skipped", message: "No new scan needed — all 2 XAU/USD spot snapshots are fresh or on cooldown." }} />,
   )
   assert.match(skipped, /class="run-scan-skip run-scan-feedback"/)
   assert.match(skipped, /role="status"/)
@@ -50,7 +50,7 @@ test("RefreshButton renders feedback as a sibling outside .run-scan", () => {
   assert.ok(runDiv >= 0 && runDivEnd > runDiv && feedbackRender > runDivEnd, "feedback must be a sibling after .run-scan, not nested beside the button inside it")
 })
 
-test("mobile topbar uses explicit grid rows so brand, 1H/4H, Run scan, ticker, and feedback never collide or clip", () => {
+test("mobile topbar uses explicit grid rows so brand, 1H/4H, Run spot scan, ticker, and feedback never collide or clip", () => {
   const css = readFileSync("app/globals.css", "utf8")
   assert.ok(css.length > 80_000, `globals.css must keep full styles (${css.length} bytes)`)
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { bestExitFieldsForTrade, getDashboardDataWithClient, type DashboardMarket } from "./fetch"
+import { bestExitFieldsForTrade, getDashboardDataWithClient, spotLabWarnings, type DashboardMarket } from "./fetch"
 import { STRATEGIES } from "./strategies"
 
 function mockDashboardClient(rows: Record<string, any[]> = {}) {
@@ -16,6 +16,7 @@ function mockDashboardClient(rows: Record<string, any[]> = {}) {
           filters.push({ table, column, value })
           return chain
         },
+        neq: () => chain,
         order: () => chain,
         limit: () => chain,
         range: (from: number, to: number) => { page = (rows[table] ?? []).slice(from, to + 1); return chain },
@@ -208,4 +209,57 @@ test("dashboard backfill refuses an off-grid recorded boundary", () => {
     { time: "2026-01-01T02:00:00.000Z", open: 100, high: 101, low: 99, close: 100 },
   ].map((candle) => ({ ...candle, symbol: "GC=F", interval: "1h", source: "futures", volume: 1 })) as any
   assert.deepEqual(bestExitFieldsForTrade(trade, candles, "1h"), {})
+})
+
+
+test("spotLabWarnings stays silent when candles and scans are healthy", () => {
+  const now = Date.parse("2026-12-30T20:15:00Z")
+  const warnings = spotLabWarnings({
+    nowMs: now,
+    lastCandleAt: "2026-12-30T19:00:00.000Z",
+    lastM1At: "2026-12-30T20:14:00.000Z",
+    scans: [{ interval: "1h", status: "ok", startedAt: null, finishedAt: "2026-12-30T20:09:10Z", previousFinishedAt: null, error: null, setups: [] }],
+    gapWarning: null,
+  })
+  assert.deepEqual(warnings, [])
+})
+
+test("spotLabWarnings does not false-warn over a closure (stale M1 tail)", () => {
+  const now = Date.parse("2026-12-26T12:00:00Z") // Christmas closure
+  const warnings = spotLabWarnings({
+    nowMs: now,
+    lastCandleAt: "2026-12-24T18:00:00.000Z",
+    lastM1At: "2026-12-24T18:44:00.000Z",
+    scans: [],
+    gapWarning: null,
+  })
+  assert.deepEqual(warnings, [])
+})
+
+test("spotLabWarnings flags stale candles only when the market is provably open", () => {
+  const now = Date.parse("2026-12-30T20:15:00Z")
+  const warnings = spotLabWarnings({
+    nowMs: now,
+    lastCandleAt: "2026-12-30T16:00:00.000Z",
+    lastM1At: "2026-12-30T20:14:00.000Z",
+    scans: [],
+    gapWarning: null,
+  })
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /Spot candles stale/)
+})
+
+test("spotLabWarnings surfaces gap warnings and failed scans first", () => {
+  const now = Date.parse("2026-12-30T20:15:00Z")
+  const warnings = spotLabWarnings({
+    nowMs: now,
+    lastCandleAt: "2026-12-30T19:00:00.000Z",
+    lastM1At: "2026-12-30T20:14:00.000Z",
+    scans: [{ interval: "4h", status: "error", startedAt: null, finishedAt: null, previousFinishedAt: null, error: "boom", setups: [] }],
+    gapWarning: { at: "2026-12-30T19:12:00Z", detail: "H1 hole of 1501 minutes" },
+  })
+  assert.equal(warnings.length, 2)
+  assert.match(warnings[0], /Candle gap warning/)
+  assert.match(warnings[0], /1501 minutes/)
+  assert.match(warnings[1], /4H scan failed \(error\): boom/)
 })

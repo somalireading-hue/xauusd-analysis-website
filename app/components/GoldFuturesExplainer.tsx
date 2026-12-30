@@ -16,8 +16,11 @@ function money(value: number): string {
 function LiveBasisStrip() {
   const shared = useOptionalCurrentQuoteState()
   const quotes = shared?.data.quotes ?? []
-  const spot = quotes.find((q) => q.kind === "spot" && q.symbol === "XAU/USD" && q.provider === "Twelve Data")
-  const fut = quotes.find((q) => q.kind === "futures" && q.symbol === "GC=F" && q.provider === "Yahoo Finance")
+  // Provider-agnostic spot lookup: the spot quote can come from Twelve Data
+  // or from the fresher cTrader database tail; filtering to one name made
+  // this box declare the price unavailable while the card above showed it.
+  const spot = quotes.find((q) => q.kind === "spot" && q.symbol === "XAU/USD")
+  const fut = quotes.find((q) => q.kind === "futures" && q.symbol === "GC=F")
 
   const hasBoth = spot?.price != null && Number.isFinite(spot.price) && spot.price > 0
     && fut?.price != null && Number.isFinite(fut.price) && fut.price > 0
@@ -36,7 +39,7 @@ function LiveBasisStrip() {
       <div className="gf-live-head">Live comparison from the two feeds above right now</div>
       <div className="gf-live-pair">
         <div>
-          <span>Spot XAU/USD · Twelve Data</span>
+          <span>Spot XAU/USD · {spot?.provider ?? "Twelve Data"}</span>
           <strong>{spot?.price != null ? money(spot.price) : "—"}</strong>
         </div>
         <div>
@@ -83,8 +86,8 @@ function Body(): ReactNode {
         <h4>Where each gold number on this site comes from</h4>
         <ul className="gf-source-list">
           <li>
-            <strong>XAU/USD spot</strong> (live gold price card, spot charts, PO3, Module 2): price card <b>Twelve Data</b>; candles/charts <b>cTrader API via database history</b>.
-            {" "}The `GOLD PRICE` card calls Twelve Data&apos;s price endpoint; spot candles, charts, PO3 and Module 2 bars come from cTrader history stored in Supabase (Edge-synced from the cTrader Open API).
+            <strong>XAU/USD spot</strong> (live gold price card, spot charts, PO3, Module 2): live price from <b>Twelve Data</b>, or from the fresher <b>cTrader database tail</b> when that is more recent; candles/charts <b>cTrader API via database history</b>.
+            {" "}The `GOLD PRICE` card shows whichever of Twelve Data&apos;s price endpoint or the cTrader database tail was fetched most recently (the card names its source); spot candles, charts, PO3 and Module 2 bars come from cTrader history stored in Supabase (Edge-synced from the cTrader Open API).
           </li>
           <li>
             <strong>GC=F live futures card</strong> (`GOLD FUTURES` above, currently labelled <b>Gold Feb 27</b>): <b>Yahoo Finance</b> COMEX gold futures (verified CME/COMEX instrument).

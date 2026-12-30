@@ -1344,7 +1344,7 @@ export default function CandleChart({
   if (chartData.length === 0 && !formingMode) {
     return (
       <div className="chart-empty" style={{ height }}>
-        <p>No candles yet — press <strong>Run scan</strong> in the header, or let the daily cron rescan.</p>
+        <p>No candles yet — press <strong>Run spot scan</strong> in the header, or let the daily cron rescan.</p>
         {statusBadge}
       </div>
     )

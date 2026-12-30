@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { H, W, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, viewAt } from "./replayCinema"
+import { H, W, barsWideForStage, bestExitReached, bestExitSentence, layoutPriceTags, measureFrame, playAt, prepare, project, stageFor, titleFacts, updateBubbleText, viewAt } from "./replayCinema"
 import { buildScene, mulberry32, pnlAt, type Scene } from "./replayScene"
 import type { ReplayBar } from "./replayModel"
 
@@ -47,24 +47,53 @@ function fixture(): { scene: Scene; entry: number; exit: number } {
   return { scene, entry: scene.entryIndex, exit: scene.exit.index }
 }
 
-test("the vertical fit is taken from the candles in view, so they fill ~half the stage", () => {
+test("the vertical fit keeps candles substantial, and no single candle towers once SL/TP are in the fit", () => {
   const { scene } = fixture()
   const frame = prepare(scene)
   for (const t of [5.2, 6.0, 7.0, 9.0, 11.0, 13.0, 15.5]) {
     const ink = measureFrame(frame, t)
-    assert.ok(ink.inkHeightFrac >= 0.45, `t=${t} candles cover ${(ink.inkHeightFrac * 100).toFixed(0)}% of the stage`)
-    assert.ok(ink.inkHeightFrac <= 0.60, `t=${t} candles cover ${(ink.inkHeightFrac * 100).toFixed(0)}% of the stage`)
+    assert.ok(ink.inkHeightFrac >= 0.15, `t=${t} candles cover only ${(ink.inkHeightFrac * 100).toFixed(0)}% of the stage`)
+    assert.ok(ink.inkHeightFrac <= 0.72, `t=${t} candles cover ${(ink.inkHeightFrac * 100).toFixed(0)}% of the stage`)
+  }
+  // Tall-candle guard: from the callout onward the fit includes SL/TP, so a
+  // normal bar (including the exit bar) keeps a normal share of the stage.
+  for (const t of [7.0, 9.0, 11.0, 13.0, 15.5, 18.0, 20.5]) {
+    const ink = measureFrame(frame, t)
+    assert.ok(ink.maxBarHeightFrac <= 0.62, `t=${t} tallest candle covers ${(ink.maxBarHeightFrac * 100).toFixed(0)}% of the stage`)
   }
 })
 
-test("12-20 candles are on screen and bodies stay 18-30 px wide", () => {
+test("candle density follows the stage: 30-50 across a wide desktop stage, fewer on a tall phone stage", () => {
+  const { scene } = fixture()
+  // Poster/phone stage (1080 design px wide): clamped-minimum density.
+  const poster = prepare(scene)
+  for (const t of [10, 12, 14, 16]) {
+    const ink = measureFrame(poster, t)
+    assert.ok(ink.candlesOnScreen >= 8, `only ${ink.candlesOnScreen} candles drew at t=${t}`)
+    assert.ok(ink.barsInView >= 11 && ink.barsInView <= 20, `t=${t} has ${ink.barsInView.toFixed(1)} bars in view`)
+    // Bodies take ~62% of the pitch (normal-chart proportions), not thin sticks.
+    assert.ok(ink.bodyWidthPx >= 28 && ink.bodyWidthPx <= 58, `t=${t} body is ${ink.bodyWidthPx.toFixed(0)} px`)
+  }
+  // Wide desktop stage (16:9 box): about thirty to fifty candles across.
+  const desktopStage = stageFor(1920, 1080)
+  const desktop = prepare(scene, desktopStage)
+  for (const t of [12, 14, 16]) {
+    const ink = measureFrame(desktop, t, desktopStage)
+    assert.ok(ink.barsInView >= 30 && ink.barsInView <= 50, `desktop t=${t} has ${ink.barsInView.toFixed(1)} bars in view`)
+  }
+  assert.ok(barsWideForStage(1080) < barsWideForStage(desktopStage.w), "phone density must stay below desktop density")
+})
+
+test("entry, SL and TP stay inside the fitted view during the run and payoff", () => {
   const { scene } = fixture()
   const frame = prepare(scene)
-  for (const t of [7.0, 9.0, 11.0, 13.0, 15.0]) {
-    const ink = measureFrame(frame, t)
-    assert.ok(ink.candlesOnScreen >= 6, `only ${ink.candlesOnScreen} candles drew at t=${t}`)
-    assert.ok(ink.barsInView >= 12 && ink.barsInView <= 20, `t=${t} has ${ink.barsInView.toFixed(1)} bars in view`)
-    assert.ok(ink.bodyWidthPx >= 18 && ink.bodyWidthPx <= 30, `t=${t} body is ${ink.bodyWidthPx.toFixed(0)} px`)
+  const levels = [scene.entryPrice, scene.stopPrice as number, scene.targetPrice as number]
+  for (const t of [10, 13, 16, 19, 21]) {
+    const view = viewAt(frame, t)
+    for (const price of levels) {
+      const p = project(view, frame.entryIndex, price, { w: W, h: H })
+      assert.ok(p.y >= -5 && p.y <= H + 5, `t=${t} level ${price.toFixed(2)} projects to y=${p.y.toFixed(0)}, outside the stage`)
+    }
   }
 })
 
@@ -179,4 +208,42 @@ test("the gold marker waits for its candle wick and the payoff sentence uses UTC
   scene.bestExit = null
   scene.bestExitNeverInProfit = true
   assert.equal(bestExitSentence(scene), "Best exit: Never in profit (hindsight)")
+})
+
+
+test("title facts show entry-side information only — never the outcome", () => {
+  const { scene } = fixture()
+  const facts = titleFacts(scene)
+  assert.match(facts.main, /^SHORT @ /)
+  assert.match(facts.sub, /ENTRY /)
+  assert.match(facts.sub, /SL /)
+  assert.match(facts.sub, /TP /)
+  assert.match(facts.pill, /^RISK \$/)
+  const rendered = `${facts.main} ${facts.sub} ${facts.pill}`
+  assert.ok(!rendered.includes("PROFIT") && !rendered.includes("LOSS"), "no outcome label in title")
+  assert.ok(!rendered.includes(scene.finalPnl.toFixed(2)), "final P&L must not leak into the title")
+  assert.ok(!rendered.includes(`${Math.abs(scene.finalPct).toFixed(2)}%`), "final pct must not leak into the title")
+})
+
+test("update bubble shows live R from the playhead until exit, final R only at/after exit", () => {
+  const { scene } = fixture()
+  const risk = Math.abs(scene.entryPrice - (scene.stopPrice ?? scene.entryPrice))
+  assert.ok(risk > 0)
+  // At entry price: live R is zero, and it is NOT the final outcome.
+  assert.equal(updateBubbleText(scene, scene.entryPrice, scene.entryIndex), "now +0.00R")
+  // Bearish trade, price 0.5R below entry: live +0.50R.
+  assert.equal(
+    updateBubbleText(scene, scene.entryPrice - 0.5 * risk, scene.entryIndex + 2),
+    "now +0.50R",
+  )
+  // Price 0.25R above entry (against the short): live -0.25R.
+  assert.equal(
+    updateBubbleText(scene, scene.entryPrice + 0.25 * risk, scene.entryIndex + 1),
+    "now \u22120.25R",
+  )
+  // At and after the exit bar the recorded final R is shown.
+  const atExit = updateBubbleText(scene, scene.entryPrice, scene.exit.index)
+  assert.ok(atExit?.startsWith("final "), `expected final R at exit, got ${atExit}`)
+  const afterExit = updateBubbleText(scene, scene.entryPrice, scene.exit.index + 3)
+  assert.ok(afterExit?.startsWith("final "), `expected final R after exit, got ${afterExit}`)
 })

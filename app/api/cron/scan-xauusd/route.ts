@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server"
 import { getServiceClient } from "@/lib/supabase"
-import { runAllScans, scanSummary } from "@/lib/scan"
+import { runSpotScans, scanSummary } from "@/lib/scan"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
 export const dynamic = "force-dynamic"
 
 /**
- * Vercel Schedule → XAU/USD SMC scanner.
+ * Vercel Schedule → XAU/USD spot SMC scanner (spot only: scheduled runs
+ * create no GC=F trades or signals; GC=F price data is updated by the
+ * separate quote/feed crons, never by this scan).
  *
  * Auth: the Schedule sends `Authorization: Bearer $CRON_SECRET` when that
  * environment variable is configured. Fail-closed — a missing secret or
@@ -34,7 +36,7 @@ export async function GET(req: Request) {
     )
   }
 
-  const results = await runAllScans(supabase)
+  const results = await runSpotScans(supabase)
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },

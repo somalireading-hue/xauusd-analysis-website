@@ -40,7 +40,22 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
         body: JSON.stringify({ force: true }),
       })
       const data = await resp.json().catch(() => null)
-      setFeedback(buildScanFeedback(resp.ok, resp.status, data))
+      if (resp.status === 401) {
+        // Wrong key: say so plainly. The cached key was already discarded by
+        // fetchWithStrategyAdmin, so the next press asks again. The key
+        // itself is never stored beyond this tab's memory or shown anywhere.
+        setFeedback({
+          kind: "error",
+          message: "Admin key incorrect — scan not run. Press Run spot scan and enter the correct key.",
+        })
+      } else if (resp.status === 503) {
+        setFeedback({
+          kind: "error",
+          message: "Manual scans are not enabled on the server (admin key not configured).",
+        })
+      } else {
+        setFeedback(buildScanFeedback(resp.ok, resp.status, data))
+      }
     } catch (e) {
       setFeedback({
         kind: e instanceof AdminKeyCancelledError ? "skipped" : "error",
@@ -54,16 +69,16 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
     }
   }
 
-  const busyLabel = busy ? "Scanning…" : "Run scan"
+  const busyLabel = busy ? "Scanning…" : "Run spot scan"
 
   return (
     <>
       <div className="run-scan">
-        <button type="button" onClick={run} disabled={busy || !adminConfigured} aria-label="Run scan now">
+        <button type="button" onClick={run} disabled={busy || !adminConfigured} aria-label="Run XAU/USD spot scan now">
           {busyLabel}
         </button>
         <span className="run-scan-note">
-          {adminConfigured ? "GC=F + XAU/USD · 1H/4H · admin key · 20s cooldown" : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
+          {adminConfigured ? "XAU/USD spot only · 1H/4H · admin key · 20s cooldown" : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
         </span>
       </div>
       {feedback ? <ScanFeedbackNote feedback={feedback} /> : null}

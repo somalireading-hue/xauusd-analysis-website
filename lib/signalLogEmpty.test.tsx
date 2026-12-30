@@ -16,6 +16,6 @@ test("SignalLog says scan completed (with UTC time) instead of asking to press R
 test("SignalLog shows first-scan prompt only before any scan exists", () => {
   const html = renderToStaticMarkup(<SignalLog signals={[]} scannedAt={null} interval="4h" />)
   assert.match(html, /\[AWAITING\]/)
-  assert.match(html, /Run scan/)
+  assert.match(html, /Run spot scan/)
   assert.doesNotMatch(html, /\[SCANNED\]/)
 })

@@ -130,6 +130,8 @@ export interface StrategySetup {
   stop_atrs: number
   target_r: number
   rules?: StrategySpec
+  confluence_ages?: Record<string, number>
+  stale_flags?: string[]
 }
 
 /** Optional hindsight fields persisted inside backtest JSON or journal rows. */
@@ -288,6 +290,43 @@ export interface ScanRunRow {
   strategy_setups: StrategySetup[] | null
   data_quality?: Record<string, unknown> | null
   operation_run_id?: string | null
+}
+
+/** Latest scheduled scan for one interval, for the Strategy Lab status bar. */
+export interface SpotLabScan {
+  interval: string
+  status: string
+  startedAt: string | null
+  finishedAt: string | null
+  /** Finish time of the scan before this one (cadence estimate input). */
+  previousFinishedAt: string | null
+  /** Last scheduler check (claimed scan or skipped ping) — the 15-minute cadence heartbeat. */
+  lastPingAt?: string | null
+  error: string | null
+  setups: StrategySetup[]
+}
+
+/**
+ * Everything the spot-only Strategy Lab renders: status (price placeholders
+ * are filled by the page from the live quote feed), forward-test journal,
+ * latest setups with rejection reasons, and the latest saved backtest run
+ * per interval. All XAU/USD spot; GC=F data is never selected here.
+ */
+export interface SpotLabData {
+  price: number | null
+  priceProvider: string | null
+  priceAt: string | null
+  lastCandleAt: string | null
+  lastCandleClose: number | null
+  lastM1At: string | null
+  scans: SpotLabScan[]
+  gapWarning: { at: string | null; detail: string } | null
+  warnings: string[]
+  positions: PaperPositionRow[]
+  accounts: PaperAccountRow[]
+  backtestRuns: { "1h": StrategyBacktestRow[]; "4h": StrategyBacktestRow[] }
+  candleRanges: Record<"1h" | "4h", { count: number; first: string | null; last: string | null }>
+  error: string | null
 }
 
 export interface PreviousHighLowRow {

@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server"
 import { authorizeStrategyAdmin } from "@/lib/admin-auth"
 import { getServiceClient } from "@/lib/supabase"
-import { runAllScans, scanSummary } from "@/lib/scan"
+import { runSpotScans, scanSummary } from "@/lib/scan"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
 export const dynamic = "force-dynamic"
 
-/** Dashboard manual scan. Cron uses its separate CRON_SECRET authorization. */
+/** Dashboard manual scan — XAU/USD spot only (GC=F is never scanned from the
+ *  button). Cron uses its separate CRON_SECRET authorization. */
 export async function POST(req: Request) {
   const auth = authorizeStrategyAdmin(req)
   if ("response" in auth) return auth.response
@@ -22,7 +23,7 @@ export async function POST(req: Request) {
     )
   }
 
-  const results = await runAllScans(supabase, { force, adminKey: auth.key })
+  const results = await runSpotScans(supabase, { force, adminKey: auth.key })
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },

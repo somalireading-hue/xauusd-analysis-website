@@ -283,6 +283,40 @@ function insertScanError(
   }).then(undefined, () => undefined)
 }
 
+/**
+ * Record a scheduler check that the candle-aware claim skipped because the
+ * latest closed candle was already saved. The forward test is pinged every
+ * 15 minutes (Vercel Schedule); claimed scans (status "ok"/"error") are the
+ * real runs. Skip rows make that 15-minute cadence provable in scan_runs
+ * instead of invisible. Best-effort only: a failed ping write must never
+ * affect scanning, and readers separate claimed scans from pings.
+ */
+function insertScanPing(
+  supabase: any,
+  interval: string,
+  runId: string,
+  started: number,
+  note: string,
+  symbol = SYMBOL,
+  source = "futures",
+) {
+  try {
+    return supabase.from("scan_runs").insert({
+      symbol,
+      interval,
+      operation_run_id: runId,
+      status: "skipped",
+      data_rows: 0,
+      source,
+      error: note.slice(0, 500),
+      started_at: new Date(started).toISOString(),
+      finished_at: new Date().toISOString(),
+    }).then(undefined, () => undefined)
+  } catch {
+    return Promise.resolve()
+  }
+}
+
 async function confirmScanSave(supabase: any, runId: string, interval: string): Promise<{
   rows: number
   source: string
@@ -460,6 +494,7 @@ export async function runFuturesInterval(
     if (!claim) return fail("Scan claim returned no state")
     if (claim.status !== "claimed") {
       if (claim.status === "error") return fail(claim.reason ?? "Scan claim failed")
+      await insertScanPing(supabase, interval, runId, started, claim.reason ?? claim.status)
       return {
         interval,
         status: "skipped",
@@ -640,6 +675,7 @@ export async function runSpotInterval(
     if (!claim) return fail("Spot scan claim returned no state")
     if (claim.status !== "claimed") {
       if (claim.status === "error") return fail(claim.reason ?? "Spot scan claim failed")
+      await insertScanPing(supabase, interval, runId, started, claim.reason ?? claim.status, SPOT_SYMBOL, MARKET_SOURCE)
       return {
         interval,
         status: "skipped",
@@ -860,7 +896,7 @@ export interface RunOptions {
   adminKey?: string
   /** Select the storage identity explicitly. GC=F remains the backward-compatible default. */
   market?: "futures" | "spot"
-  /** Internal: freshness verdict computed once by runAllScans and shared by both spot intervals. */
+  /** Internal: freshness verdict computed once by runSpotScans and shared by both spot intervals. */
   spotFreshness?: SpotFreshnessVerdict | null
 }
 
@@ -883,10 +919,17 @@ export async function runSpotScan(supabase: any, options: Omit<RunOptions, "mark
   return runScan(supabase, { ...options, market: "spot" })
 }
 
-/** Refresh both independent dashboard snapshots without changing runScan's
- *  backward-compatible futures default. */
-export async function runAllScans(supabase: any, options: Omit<RunOptions, "market"> = {}): Promise<RunResult[]> {
-  const futuresPromise = runScan(supabase, { ...options, market: "futures" })
+/**
+ * Spot-only scan entry point used by BOTH the manual dashboard button and the
+ * 15-minute schedule (owner decision 2026-12-30: forward testing is XAU/USD
+ * spot only). GC=F is never scanned on this path: no GC=F setups, signals or
+ * journal entries are created by manual or scheduled scans. GC=F price data
+ * for information keeps flowing through the separate quote/feed crons, which
+ * never write journal rows. runFuturesInterval / runScan(market: "futures")
+ * stay exported for tests and explicit futures-only callers, but nothing
+ * user-facing schedules them any more.
+ */
+export async function runSpotScans(supabase: any, options: Omit<RunOptions, "market"> = {}): Promise<RunResult[]> {
   // Catch up missing spot candles before the spot scans run (even when a
   // scan claim later skips): the verdict then gates both spot intervals.
   let spotFreshness: SpotFreshnessVerdict | null | undefined
@@ -895,22 +938,12 @@ export async function runAllScans(supabase: any, options: Omit<RunOptions, "mark
   } catch {
     spotFreshness = undefined // each spot interval retries inline and fails honestly
   }
-  const [futures, spot] = await Promise.all([
-    futuresPromise,
-    runScan(supabase, { ...options, market: "spot", spotFreshness }),
-  ])
-  return [
-    ...futures.map((result) => ({
-      ...result,
-      symbol: result.symbol ?? SYMBOL,
-      source: result.source ?? "futures",
-    })),
-    ...spot.map((result) => ({
-      ...result,
-      symbol: result.symbol ?? SPOT_SYMBOL,
-      source: result.source ?? MARKET_SOURCE,
-    })),
-  ]
+  const spot = await runScan(supabase, { ...options, market: "spot", spotFreshness })
+  return spot.map((result) => ({
+    ...result,
+    symbol: result.symbol ?? SPOT_SYMBOL,
+    source: result.source ?? MARKET_SOURCE,
+  }))
 }
 
 /** The legacy interval name is retained for integrations; new code should select
@@ -921,9 +954,9 @@ export async function runInterval(supabase: any, interval: string, force = false
 
 export function scanSummary(results: RunResult[]) {
   const anyOk = results.some((result) => result.status === "ok")
-  // Legacy futures results omitted source; treat that omission as futures,
-  // while requiring every combined-run result to have a known market after
-  // runAllScans normalizes it.
+  // Legacy futures results omitted source; treat that omission as futures.
+  // Spot-only runs (the manual button and the schedule) simply have no
+  // futures rows, which is healthy by construction.
   const futures = results.filter((result) => !result.source || result.source === "futures")
   const spot = results.filter((result) => result.source === "spot")
   const hasFutures = futures.length > 0

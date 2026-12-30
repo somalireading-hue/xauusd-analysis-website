@@ -22,11 +22,14 @@ export interface ScanFeedbackSummary {
   details?: string
 }
 
-const EXPECTED_INTERVALS = 4
+/** Spot-only scans: XAU/USD 1H + 4H. GC=F is no longer scanned. */
+const EXPECTED_INTERVALS = 2
 
 function rowSymbol(row: ScanResultRow): string {
   if (row.symbol) return row.symbol
-  return row.source === "spot" ? "XAU/USD" : "GC=F"
+  // Legacy rows without a symbol: only an explicit futures source is GC=F;
+  // the spot-only scan path always reports XAU/USD.
+  return row.source === "futures" ? "GC=F" : "XAU/USD"
 }
 
 function rowLabel(row: ScanResultRow): string {

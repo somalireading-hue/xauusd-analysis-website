@@ -21,6 +21,8 @@ import type {
   PaperAccountRow,
   BestExitFields,
   BacktestTrade,
+  SpotLabData,
+  SpotLabScan,
 } from "./types"
 
 export const FUTURES_SYMBOL = "GC=F"
@@ -142,6 +144,8 @@ function latestRunRequest(supabase: any, symbol: string, interval: string, sourc
     .eq("symbol", symbol)
     .eq("interval", interval)
   if (source) request = request.eq("source", source)
+  // Scheduler pings (status "skipped") are cadence heartbeats, never the latest run.
+  request = request.neq("status", "skipped")
   return request
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
@@ -501,4 +505,239 @@ export async function getDashboardData(interval = "1h", market: DashboardMarket 
   const supabase = getAnonClient()
   if (!supabase) return emptyData(interval, market)
   return getDashboardDataWithClient(supabase, interval, market)
+}
+
+
+export function emptySpotLabData(error: string | null): SpotLabData {
+  return {
+    price: null,
+    priceProvider: null,
+    priceAt: null,
+    lastCandleAt: null,
+    lastCandleClose: null,
+    lastM1At: null,
+    scans: [],
+    gapWarning: null,
+    warnings: error ? [error] : [],
+    positions: [],
+    accounts: [],
+    backtestRuns: { "1h": [], "4h": [] },
+    candleRanges: {
+      "1h": { count: 0, first: null, last: null },
+      "4h": { count: 0, first: null, last: null },
+    },
+    error,
+  }
+}
+
+/**
+ * Pure warning derivation for the Lab status bar: recorded candle-gap
+ * warning first, then failed scans, then staleness — where "market open"
+ * evidence is a fresh 1-minute tail, so closures/holidays never false-warn.
+ */
+export function spotLabWarnings(input: {
+  nowMs: number
+  lastCandleAt: string | null
+  lastM1At: string | null
+  scans: SpotLabScan[]
+  gapWarning: { at: string | null; detail: string } | null
+}): string[] {
+  const warnings: string[] = []
+  if (input.gapWarning) {
+    warnings.push(
+      `Candle gap warning${input.gapWarning.at ? ` (${input.gapWarning.at})` : ""}: ${input.gapWarning.detail}`,
+    )
+  }
+  for (const scan of input.scans) {
+    if (scan.status && scan.status !== "ok") {
+      warnings.push(`${scan.interval.toUpperCase()} scan failed (${scan.status})${scan.error ? `: ${scan.error}` : ""}`)
+    }
+  }
+  const m1Ms = input.lastM1At ? Date.parse(input.lastM1At) : Number.NaN
+  const marketEvidence = Number.isFinite(m1Ms) && input.nowMs - m1Ms <= 30 * 60_000
+  const lastMs = input.lastCandleAt ? Date.parse(input.lastCandleAt) : Number.NaN
+  if (!input.lastCandleAt || !Number.isFinite(lastMs)) {
+    warnings.push("No closed spot 1H candle history available")
+  } else if (marketEvidence && input.nowMs - lastMs > 2 * 3_600_000) {
+    warnings.push(`Spot candles stale: last closed 1H bar ${input.lastCandleAt} while 1-minute data is current`)
+  }
+  return warnings
+}
+
+async function latestSpotLabScans(supabase: any, interval: string): Promise<{ scans: SpotLabScan[]; error: string | null }> {
+  const { data, error } = await supabase
+    .from("scan_runs")
+    .select("*")
+    .eq("symbol", MARKET_SYMBOL)
+    .eq("interval", interval)
+    .eq("source", MARKET_SOURCE)
+    .order("finished_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(6)
+  if (error) return { scans: [], error: error.message }
+  const rows = ((data ?? []) as ScanRunRow[]).filter(
+    (row) => row.symbol === MARKET_SYMBOL && row.interval === interval && row.source === MARKET_SOURCE,
+  )
+  if (!rows.length) return { scans: [], error: null }
+  // Claimed scans ("ok"/"error") carry the setups; "skipped" rows are the
+  // 15-minute scheduler pings between new candles (cadence heartbeat only).
+  const claimed = rows.filter((row) => row.status !== "skipped")
+  const shown = claimed[0] ?? rows[0]
+  const previousClaimed = claimed[1] ?? null
+  return {
+    scans: [{
+      interval,
+      status: shown.status,
+      startedAt: shown.started_at ?? null,
+      finishedAt: shown.finished_at ?? shown.created_at ?? null,
+      previousFinishedAt: previousClaimed?.finished_at ?? previousClaimed?.created_at ?? null,
+      lastPingAt: rows[0].finished_at ?? rows[0].created_at ?? null,
+      error: shown.error ?? null,
+      setups: Array.isArray(shown.strategy_setups) ? shown.strategy_setups : [],
+    }],
+    error: null,
+  }
+}
+
+async function latestSpotBacktestRunForLab(
+  supabase: any,
+  interval: "1h" | "4h",
+): Promise<{ rows: StrategyBacktestRow[]; error: string | null }> {
+  const { data, error } = await supabase
+    .from("strategy_backtests")
+    .select("*")
+    .eq("symbol", MARKET_SYMBOL)
+    .eq("interval", interval)
+    .eq("source", MARKET_SOURCE)
+    .order("run_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(90)
+  if (error) return { rows: [], error: error.message }
+  const rows = ((data ?? []) as StrategyBacktestRow[]).filter(
+    (row) => row.symbol === MARKET_SYMBOL && row.interval === interval && row.source === MARKET_SOURCE,
+  )
+  const selected = selectLatestBacktestRun(rows)
+  return { rows: selected.rows, error: selected.error }
+}
+
+/**
+ * Spot-only data bundle for the Strategy Lab: latest scans (both intervals,
+ * with setups and rejection reasons), the spot paper journal and accounts,
+ * the latest saved backtest run per interval, candle ranges, the recorded
+ * candle-gap warning, and derived status warnings. Price fields are left
+ * null for the page to fill from the live quote feed. Never reads GC=F.
+ */
+export async function getSpotLabDataWithClient(supabase: any): Promise<SpotLabData> {
+  const now = Date.now()
+  const intervals = ["1h", "4h"] as const
+
+  const scanResults = await Promise.all(intervals.map((interval) => latestSpotLabScans(supabase, interval)))
+  const scans = scanResults.flatMap((result) => result.scans)
+
+  const [positionsByInterval, accountsByInterval, backtestResults, candleReads, m1Res, metaRes] = await Promise.all([
+    Promise.all(intervals.map(async (interval) => {
+      const { data, error } = await supabase
+        .from("paper_positions")
+        .select("*")
+        .eq("symbol", MARKET_SYMBOL)
+        .eq("interval", interval)
+        .eq("source", MARKET_SOURCE)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(250)
+      const rows = ((data ?? []) as PaperPositionRow[]).filter(
+        (row) => row.symbol === MARKET_SYMBOL && row.interval === interval && row.source === MARKET_SOURCE,
+      )
+      return { rows, error: error?.message ?? null }
+    })),
+    Promise.all(intervals.map(async (interval) => {
+      const { data, error } = await supabase
+        .from("paper_accounts")
+        .select("symbol, interval, source, strategy_id, realized_equity, closed_trades, updated_at")
+        .eq("symbol", MARKET_SYMBOL)
+        .eq("interval", interval)
+        .eq("source", MARKET_SOURCE)
+        .order("strategy_id", { ascending: true })
+        .limit(9)
+      const rows = ((data ?? []) as PaperAccountRow[]).filter(
+        (row) => row.symbol === MARKET_SYMBOL && row.interval === interval && row.source === MARKET_SOURCE,
+      )
+      return { rows, error: error?.message ?? null }
+    })),
+    Promise.all(intervals.map((interval) => latestSpotBacktestRunForLab(supabase, interval))),
+    Promise.all(intervals.map((interval) => readCtraderSpotCandles(supabase, interval, now, 6000))),
+    supabase.from("xauusd_candles").select("ts").order("ts", { ascending: false }).limit(1),
+    supabase.from("ctrader_meta").select("value, updated_at").eq("key", "spot_gap_warning").limit(1),
+  ])
+
+  const errors: string[] = []
+  for (const result of [...scanResults, ...positionsByInterval, ...accountsByInterval, ...backtestResults]) {
+    if (result.error) errors.push(result.error)
+  }
+  if (m1Res.error) errors.push(m1Res.error.message)
+  if (metaRes.error) errors.push(metaRes.error.message)
+
+  const candleRanges = {} as SpotLabData["candleRanges"]
+  intervals.forEach((interval, index) => {
+    const read = candleReads[index]
+    const candles = read?.candles ?? []
+    candleRanges[interval] = {
+      count: candles.length,
+      first: candles[0]?.time ?? null,
+      last: candles[candles.length - 1]?.time ?? null,
+    }
+    if (read?.error) errors.push(read.error)
+  })
+  const lastH1 = candleReads[0]?.candles?.[candleReads[0].candles.length - 1] ?? null
+  const lastCandleAt = lastH1?.time ?? null
+  const lastCandleClose = lastH1 ? Number(lastH1.close) : null
+  const lastM1At = m1Res.data?.[0]?.ts ? new Date(m1Res.data[0].ts).toISOString() : null
+
+  let gapWarning: SpotLabData["gapWarning"] = null
+  const metaRow = metaRes.data?.[0]
+  if (metaRow) {
+    const value = (metaRow.value ?? {}) as Record<string, unknown>
+    const detail = typeof value.detail === "string"
+      ? value.detail
+      : typeof value.message === "string"
+        ? value.message
+        : "Spot candle gap detected — see ctrader_meta.spot_gap_warning"
+    const at = typeof value.at === "string" ? value.at : (metaRow.updated_at ?? null)
+    gapWarning = { at, detail }
+  }
+
+  const positions = positionsByInterval.flatMap((result) => result.rows)
+  const accounts = accountsByInterval.flatMap((result) => result.rows)
+  const backtestRuns = {
+    "1h": backtestResults[0]?.rows ?? [],
+    "4h": backtestResults[1]?.rows ?? [],
+  }
+  const error = errors[0] ?? null
+
+  return {
+    price: null,
+    priceProvider: null,
+    priceAt: null,
+    lastCandleAt,
+    lastCandleClose: Number.isFinite(lastCandleClose) ? lastCandleClose : null,
+    lastM1At,
+    scans,
+    gapWarning,
+    warnings: spotLabWarnings({ nowMs: now, lastCandleAt, lastM1At, scans, gapWarning }),
+    positions,
+    accounts,
+    backtestRuns,
+    candleRanges,
+    error,
+  }
+}
+
+export async function getSpotLabData(): Promise<SpotLabData> {
+  const supabase = getAnonClient()
+  if (!supabase) return emptySpotLabData("Supabase is not configured")
+  try {
+    return await getSpotLabDataWithClient(supabase)
+  } catch (cause) {
+    return emptySpotLabData(cause instanceof Error ? cause.message : String(cause))
+  }
 }

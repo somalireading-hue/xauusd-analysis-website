@@ -72,10 +72,10 @@ export default function SignalLog({
           <p>
             [SCANNED] Last scan <strong>{utcDateTime(scannedAt)}</strong> completed — none of the three confluence rules
             fired in the last 20 closed {intervalLabel} bars yet, so there are 0 signal rows to show.
-            Fresh SCAN / SWEEP / SIGNAL rows are saved here automatically when a rule triggers (no need to press Run scan again for the same bar).
+            Fresh SCAN / SWEEP / SIGNAL rows are saved here automatically when a rule triggers (no need to press Run spot scan again for the same bar).
           </p>
         ) : (
-          <p>[AWAITING] Waiting for the first scan — press <strong>Run scan</strong> in the header to generate SCAN / SWEEP / SIGNAL rows.</p>
+          <p>[AWAITING] Waiting for the first scan — press <strong>Run spot scan</strong> in the header to generate SCAN / SWEEP / SIGNAL rows.</p>
         )}
       </div>
     )

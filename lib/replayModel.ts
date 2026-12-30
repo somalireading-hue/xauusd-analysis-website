@@ -488,3 +488,33 @@ export interface ReplayPayload {
   notes?: string[]
   error?: string
 }
+
+/**
+ * Coverage rule for replay series selection: a candidate series may be used
+ * only if it actually contains the trade's entry bar (and, for a closed
+ * trade, the exit bar). Availability alone is not coverage — a 1m cache that
+ * starts after the trade entered must fall through to the trade's own
+ * interval series, and if nothing covers the window the route refuses
+ * instead of substituting bars from another day. `bars` must be time-sorted.
+ */
+export function seriesCoversWindow(
+  bars: ReplayBar[],
+  entryMs: number | null,
+  exitMs: number | null,
+  stepMs: number,
+): boolean {
+  if (!bars.length || !(stepMs > 0)) return false
+  if (entryMs == null) return true
+  if (bars[0].t > entryMs) return false
+  const hasBarAt = (ms: number) => bars.some((bar) => bar.t <= ms && ms < bar.t + stepMs)
+  if (!hasBarAt(entryMs)) return false
+  if (exitMs != null && (bars[bars.length - 1].t < exitMs || !hasBarAt(exitMs))) return false
+  return true
+}
+
+/** Short human range label for refusal messages, e.g. "2026-12-24 18:35 → 2026-12-30 14:44 UTC (2000 bars)". */
+export function seriesRangeLabel(bars: ReplayBar[]): string {
+  if (!bars.length) return "no bars"
+  const fmt = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ")
+  return `${fmt(bars[0].t)} → ${fmt(bars[bars.length - 1].t)} UTC (${bars.length} bars)`
+}

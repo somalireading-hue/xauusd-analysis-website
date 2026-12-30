@@ -12,9 +12,10 @@ import {
 } from "./CurrentQuotes"
 
 function LivePricesView({ data, refreshFailed }: CurrentQuoteState) {
-  const spot = data.quotes.find((quote) =>
-    quote.kind === "spot" && quote.symbol === "XAU/USD" && quote.provider === "Twelve Data"
-  )
+  // Provider-agnostic: the spot quote may legitimately arrive from Twelve
+  // Data or from the fresher cTrader database tail (see lib/quoteModel.ts).
+  // Filtering by one provider name blanked the ticker whenever cTrader won.
+  const spot = data.quotes.find((quote) => quote.kind === "spot" && quote.symbol === "XAU/USD")
   const latest = spot?.price ?? null
   const previousSpot = useRef<number | null>(null)
 
