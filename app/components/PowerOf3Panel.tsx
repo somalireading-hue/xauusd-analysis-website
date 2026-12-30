@@ -138,7 +138,11 @@ export default function PowerOf3Panel({
   // Keep the chart readable: the table retains the wider history, while the
   // chart focuses on the four most recent sessions instead of eight.
   const chartSessions = visibleSessions.slice(-4)
-  const recentLabelSessions = result.sessions.slice(-2)
+  // Priority follows the sessions actually visible in the chart tail. Using the
+  // full result here can hide every label when the latest result is off-canvas.
+  const recentLabelSessions = chartSessions.slice(-2)
+  const chartTradeSession = [...chartSessions].reverse().find((session) => session.trade) ?? null
+  const chartTrade = chartTradeSession?.trade ?? null
   let currentLabelsVisible = false
   let currentLabelPriority = 1
   const markers = new Map<number, ChartMarker>()
@@ -154,9 +158,9 @@ export default function PowerOf3Panel({
     if (priority < currentPriority) return
     markers.set(marker.time, {
       ...marker,
-      // Older sessions keep their shapes but collapse text labels. The two
-      // latest sessions retain full-opacity text subject to collision layout.
-      text: currentLabelsVisible ? marker.text : undefined,
+      // Keep every marker's text candidate. The shared collision layout hides
+      // only labels that cannot fit instead of deleting older sessions up front.
+      text: marker.text,
       labelPriority: priority + currentLabelPriority,
     })
     markerPriority.set(marker.time, priority)
@@ -165,11 +169,14 @@ export default function PowerOf3Panel({
   const addTrendLine = (line: TrendLineSpec) => {
     if (![line.fromTime, line.fromPrice, line.toTime, line.toPrice].every(Number.isFinite)) return
     if (line.toTime <= line.fromTime) return
-    const label = currentLabelsVisible ? line.label : undefined
+    const label = line.label
     trendLines.push({
       ...line,
       label,
-      ...(label ? { labelOpacity: 1, labelPriority: currentLabelPriority } : {}),
+      ...(label ? {
+        labelOpacity: currentLabelsVisible ? 1 : 0.45,
+        labelPriority: currentLabelPriority,
+      } : {}),
     })
   }
 
@@ -201,7 +208,7 @@ export default function PowerOf3Panel({
     if (session.entryWindowTime) {
       verticalLines.push({
         time: session.entryWindowTime,
-        title: currentLabelsVisible ? `${String(settings.entryHour).padStart(2, "0")}:00` : undefined,
+        title: `${String(settings.entryHour).padStart(2, "0")}:00`,
         labelPriority: currentLabelPriority,
         color: trade ? "#f5c542" : "#64748b",
         dashed: true,
@@ -237,6 +244,7 @@ export default function PowerOf3Panel({
         toPrice: accumulation.high,
         color: "rgba(96, 165, 250, 0.65)",
         dashed: true,
+        label: `A high ${money(accumulation.high)}`,
       })
       addTrendLine({
         fromTime: accumulation.startTime,
@@ -245,6 +253,7 @@ export default function PowerOf3Panel({
         toPrice: accumulation.low,
         color: "rgba(96, 165, 250, 0.65)",
         dashed: true,
+        label: `A low ${money(accumulation.low)}`,
       })
     }
 
@@ -255,6 +264,7 @@ export default function PowerOf3Panel({
       toPrice: session.openPrice,
       color: "rgba(148, 163, 184, 0.48)",
       dashed: true,
+      label: `O ${money(session.openPrice)}`,
     })
 
     if (chartManipulation) {
@@ -278,6 +288,7 @@ export default function PowerOf3Panel({
         color: pending ? "#94a3b8" : "#f59e0b",
         dashed: true,
         width: 1.5,
+        label: `${pending ? "M?" : "M"} ${money(chartManipulation.sweepPrice)}`,
       })
     }
 
@@ -343,17 +354,17 @@ export default function PowerOf3Panel({
       }
 
       if (isLatestLevels) {
-        // Values and direction are in the current-trade card. Axis tags are
-        // disabled because nearby prices otherwise overprint one another.
+        // Keep the numeric axis tags as well as the chart-side readout. The
+        // shared chart still avoids drawing a duplicate last-price tag.
         priceLines.push(
           {
             price: trade.price,
             color: biasColor,
             lineStyle: LineStyle.Solid,
             title: bullish ? "PO3 LONG" : "PO3 SHORT",
-            axisLabelVisible: false,
+            axisLabelVisible: true,
           },
-          { price: trade.stop, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "PO3 STOP", axisLabelVisible: false },
+          { price: trade.stop, color: "#ff5f7e", lineStyle: LineStyle.Dashed, title: "PO3 STOP", axisLabelVisible: true },
         )
         if (trade.target != null) {
           priceLines.push({
@@ -361,7 +372,7 @@ export default function PowerOf3Panel({
             color: "#f5c542",
             lineStyle: LineStyle.Dotted,
             title: "RANGE TARGET",
-            axisLabelVisible: false,
+            axisLabelVisible: true,
           })
         }
       } else {
@@ -374,6 +385,7 @@ export default function PowerOf3Panel({
           color: biasColor,
           dashed: false,
           width: 1.5,
+          label: `${bullish ? "LONG" : "SHORT"} ${money(trade.price)}`,
         })
         addTrendLine({
           fromTime: trade.time,
@@ -382,6 +394,7 @@ export default function PowerOf3Panel({
           toPrice: trade.stop,
           color: "#ff5f7e",
           dashed: true,
+          label: `STOP ${money(trade.stop)}`,
         })
         if (trade.target != null) {
           addTrendLine({
@@ -391,6 +404,7 @@ export default function PowerOf3Panel({
             toPrice: trade.target,
             color: "#f5c542",
             dashed: true,
+            label: `TARGET ${money(trade.target)}`,
           })
         }
       }
@@ -418,6 +432,7 @@ export default function PowerOf3Panel({
         color: biasColor,
         dashed: false,
         width: 2,
+        label: `D ${money(distribution.price)}`,
       })
     }
   }
@@ -499,7 +514,7 @@ export default function PowerOf3Panel({
         <span>
           <strong>{historicalOnly
             ? "HISTORICAL CACHED SUPABASE SNAPSHOT"
-            : liveHistory ? "LIVE TWELVE DATA SPOT HISTORY" : "CLOSED-CANDLE ENGINE"}</strong>
+            : liveHistory ? "LIVE CTRADER SPOT HISTORY" : "CLOSED-CANDLE ENGINE"}</strong>
           {" · "}snapshot {snapshotLabel} UTC{liveHistory ? ` · fetched ${formatPo3Time(Date.parse(liveHistory.fetchedAt) / 1000, "UTC")} UTC` : ""}
         </span>
         <span>
@@ -545,6 +560,40 @@ export default function PowerOf3Panel({
             candleRangeOnly
             labelGuide={PO3_CHART_LABEL_GUIDE}
           />
+          {chartTrade && chartTradeSession ? (
+            <div className={`po3-chart-trade ${chartTrade.direction}`} role="group" aria-label="Latest visible PO3 entry details">
+              <div className="po3-chart-trade-title">
+                <strong>{chartTrade.direction === "bullish" ? "LONG" : "SHORT"}</strong>
+                <span>{chartTradeSession.key} · {clock(chartTrade.time, settings.timeZone)} · latest visible closed-candle record</span>
+              </div>
+              <dl className="po3-level-grid">
+                <div><dt>Entry</dt><dd>{money(chartTrade.price)}</dd></div>
+                <div><dt>Stop</dt><dd>{money(chartTrade.stop)}</dd></div>
+                <div><dt>Range target</dt><dd>{money(chartTrade.target)}</dd></div>
+                <div><dt>Risk distance / oz</dt><dd>{money(chartTrade.risk)}</dd></div>
+              </dl>
+            </div>
+          ) : null}
+          <div className="po3-chart-legend" role="group" aria-label="Power of 3 chart legend">
+            <span className="po3-chart-legend-context">
+              {historicalOnly
+                ? "Historical cached snapshot"
+                : liveHistory
+                  ? "Live cTrader spot history"
+                  : "Closed-candle engine"}{" · "}
+              {intervalLabel} · {settings.timeZone} · snapshot {snapshotLabel} UTC
+            </span>
+            <span><i className="legend-o" aria-hidden="true" />O · session open</span>
+            <span><i className="legend-a" aria-hidden="true" />A · accumulation</span>
+            <span><i className="legend-m" aria-hidden="true" />M / M? · sweep / pending</span>
+            <span><i className="legend-r" aria-hidden="true" />R / R? · reclaim / pending</span>
+            <span><i className="legend-d" aria-hidden="true" />D · distribution</span>
+            <span><i className="legend-entry" aria-hidden="true" />LONG / SHORT · entry</span>
+            <span><i className="legend-entry-line" aria-hidden="true" />Entry / D path</span>
+            <span><i className="legend-entry-time" aria-hidden="true" />Entry gate</span>
+            <span><i className="legend-stop" aria-hidden="true" />Sweep stop</span>
+            <span><i className="legend-target" aria-hidden="true" />Range target</span>
+          </div>
         </div>
 
         <aside className="po3-side">

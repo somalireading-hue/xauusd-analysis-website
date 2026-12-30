@@ -38,6 +38,9 @@ test("nonempty PO3 panel renders its chart, historical entry record and session 
   assert.match(html, /chart-container/)
   assert.match(html, /height:250px/)
   assert.doesNotMatch(html, /height:560px/)
+  assert.match(html, /Power of 3 — accumulation, manipulation and marked entries/)
+  assert.match(html, /po3-chart-legend/)
+  assert.match(html, /po3-chart-trade/)
   assert.match(html, /po3-session-table/)
   assert.match(text, /10 AM Power of 3 · Trade Map/)
   assert.match(text, /Open > Low > High/)
@@ -52,6 +55,54 @@ test("nonempty PO3 panel renders its chart, historical entry record and session 
   assert.match(text, new RegExp(trade.target!.toFixed(2)))
   assert.match(text, /D CONFIRMED/)
   assert.doesNotMatch(text, /No complete session open/)
+  assert.match(text, /O · session open/)
+  assert.match(text, /A · accumulation/)
+  assert.match(text, /M \/ M\? · sweep \/ pending/)
+  assert.match(text, /R \/ R\? · reclaim \/ pending/)
+  assert.match(text, /D · distribution/)
+  assert.match(text, /LONG \/ SHORT · entry/)
+  assert.match(text, /Entry gate/)
+  assert.match(text, /Sweep stop/)
+  assert.match(text, /Range target/)
+  assert.match(text, /latest visible closed-candle record/)
+  assert.match(text, /Risk distance \/ oz/)
+  assert.match(text, new RegExp(trade.risk.toFixed(2)))
+  assert.match(text, /snapshot .* UTC/)
+})
+
+test("live PO3 chart identifies cTrader and keeps chart context visible", () => {
+  const { bars, asOf } = powerOf3Fixture()
+  const result = analyzePowerOf3(bars, { asOf })
+  const html = renderToStaticMarkup(
+    <PowerOf3Panel
+      result={result}
+      selectedInterval="1h"
+      defaultExpanded
+      liveHistory={{ fetchedAt: new Date(asOf).toISOString(), truncated: false, hasForming: false }}
+    />,
+  )
+  const text = textOf(html)
+
+  assert.match(text, /LIVE CTRADER SPOT HISTORY/)
+  assert.match(text, /Live cTrader spot history/)
+  assert.doesNotMatch(text, /TWELVE DATA SPOT HISTORY/)
+  assert.match(text, /snapshot .* UTC/)
+})
+
+test("unavailable PO3 history also identifies cTrader rather than Twelve Data", () => {
+  const { bars, asOf } = powerOf3Fixture()
+  const result = analyzePowerOf3(bars, { asOf })
+  const html = renderToStaticMarkup(
+    <LivePowerOf3Panel
+      fallbackResult={{ ...result, candles: [], sessions: [] }}
+      options={{}}
+      selectedInterval="1h"
+    />,
+  )
+  const text = textOf(html)
+
+  assert.match(text, /PO3 UNAVAILABLE · CTRADER SPOT HISTORY/)
+  assert.doesNotMatch(text, /TWELVE DATA SPOT HISTORY/)
 })
 
 test("unavailable live history keeps historical phases and previous opens visible", () => {

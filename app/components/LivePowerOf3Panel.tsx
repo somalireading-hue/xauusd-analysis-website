@@ -31,7 +31,7 @@ function UnavailablePo3({
         <span className="po3-engine-badge">LIVE HISTORY REQUIRED</span>
       </div>
       <div className="po3-analysis-context" role="status" aria-live="polite">
-        <span><strong>PO3 UNAVAILABLE · TWELVE DATA SPOT HISTORY</strong></span>
+        <span><strong>PO3 UNAVAILABLE · CTRADER SPOT HISTORY</strong></span>
         <span>{error}</span>
       </div>
       <div className="po3-state-card">
