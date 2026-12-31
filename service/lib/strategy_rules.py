@@ -36,12 +36,14 @@ DEFAULT_STRATEGY_ID = "full-momentum"
 #        the ranking minimum, while 8 bars still bars a stale episode from
 #        re-arming (see the flicker test) and lets a sweep that precedes its
 #        break by up to 8 candles complete 3/3.
-#   4H -> 2 bars (8h): preserves the tighter higher-timeframe baseline.
+#   4H -> 3 bars (12h): 2 bars starved 4H confluence accounts (only a
+#        handful of trades in six months); 3 bars restores the expected
+#        trade opportunities while still barring stale episodes.
 #   any other interval -> 2 bars.
 # An explicit SIGNAL_FRESH_BARS env var (0-20) pins the bound for every
 # timeframe (operator override). SIGNAL_FRESH_BARS keeps its historical
 # env-or-8 value for back-compatible imports.
-FRESH_BARS_BY_INTERVAL = {"1h": 8, "60m": 8, "4h": 2, "240m": 2}
+FRESH_BARS_BY_INTERVAL = {"1h": 8, "60m": 8, "4h": 3, "240m": 3}
 DEFAULT_FRESH_BARS = 2
 SIGNAL_FRESH_BARS = max(0, min(20, int(os.environ.get("SIGNAL_FRESH_BARS", "8"))))
 
@@ -328,6 +330,31 @@ def signal_context(analysis: dict[str, Any], signal_time=None, interval: str | N
     }
 
 
+# Per-strategy default exit profiles used when a run requests exit_mode
+# "auto": baseline/high-frequency setups bank scale-out legs to cut
+# drawdowns; high-confluence trend/filter setups ride the fixed target so
+# winning momentum is not clipped at +1R. Everywhere else (fixed/scale_out
+# run modes) the requested mode applies to all strategies.
+EXIT_PROFILES: dict[str, str] = {
+    "direction-baseline": "scale_out",
+    "two-of-three": "scale_out",
+    "full-confluence": "fixed",
+    "full-momentum": "fixed",
+    "two-momentum": "scale_out",
+    "full-ema": "fixed",
+    "full-rsi": "fixed",
+    "two-ema-rsi": "scale_out",
+    "strict-all": "fixed",
+}
+
+
+def resolve_exit_mode(strategy_id: str, exit_mode: str) -> str:
+    """Concrete per-strategy exit mode for a run-level request."""
+    if exit_mode == "auto":
+        return EXIT_PROFILES.get(strategy_id, "fixed")
+    return exit_mode
+
+
 def _rounded_or_none(value, digits: int):
     try:
         number = float(value)
@@ -343,7 +370,7 @@ def evaluate_strategies(
     exit_mode: str = "fixed",
 ) -> list[dict[str, Any]]:
     """Evaluate all nine accounts against one point-in-time analysis snapshot."""
-    if exit_mode not in ("fixed", "scale_out"):
+    if exit_mode not in ("fixed", "scale_out", "auto"):
         raise ValueError(f"unsupported exit mode: {exit_mode}")
     if df is None or len(df) == 0:
         return []
@@ -401,6 +428,7 @@ def evaluate_strategies(
             valid = False
             reason = "Signal event identity is missing, duplicated, or malformed"
 
+        resolved_exit_mode = resolve_exit_mode(spec["id"], exit_mode)
         setup_key_source = f"{spec['id']}|{signal_time}|{signals['fingerprint']}|{direction}"
         setup_key = hashlib.sha256(setup_key_source.encode("utf-8")).hexdigest()[:24]
         setups.append(
@@ -419,7 +447,7 @@ def evaluate_strategies(
                 "confluence_ages": signals["ages"],
                 "stale_flags": signals["stale_flags"],
                 "fresh_bars": fresh_bars,
-                "exit_mode": exit_mode,
+                "exit_mode": resolved_exit_mode,
                 "momentum": momentum,
                 "rsi": _rounded_or_none(indicators["rsi"], 4),
                 "ema20": _rounded_or_none(indicators["ema20"], 4),
@@ -427,7 +455,7 @@ def evaluate_strategies(
                 "atr": _rounded_or_none(indicators["atr"], 6),
                 "entry_reference": _rounded_or_none(indicators["close"], 4),
                 "stop_atrs": STOP_ATRS,
-                "target_r": 3.0 if exit_mode == "scale_out" else TARGET_R,
+                "target_r": 3.0 if resolved_exit_mode == "scale_out" else TARGET_R,
                 "rules": dict(spec),
             }
         )

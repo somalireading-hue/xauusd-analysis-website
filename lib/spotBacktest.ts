@@ -26,9 +26,9 @@ import { createHash, randomUUID } from "node:crypto"
 import { accountError } from "./backtest"
 import { readCtraderSpotCandles } from "./ctraderSpot"
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
-import { EXIT_MODES, STRATEGIES, strategyById, type ExitMode } from "./strategies"
+import { RUN_EXIT_MODES, STRATEGIES, strategyById, type ExitMode, type RunExitMode } from "./strategies"
 
-export type { ExitMode }
+export type { ExitMode, RunExitMode }
 import type { BacktestTrade, CandleRow, StrategyBacktestRow } from "./types"
 
 export type SpotBacktestInterval = "1h" | "4h"
@@ -66,8 +66,9 @@ export interface SpotBacktestSuccess {
   source: "spot"
   provider: "ctrader"
   interval: SpotBacktestInterval
-  /** Exit mode actually computed ("fixed" legacy +2R, or "scale_out" legs). */
-  exitMode: ExitMode
+  /** Exit mode requested/computed: "fixed" (legacy +2R), "scale_out"
+   *  (legs for all), or "auto" (per-strategy profiles). */
+  exitMode: RunExitMode
   environment: string | null
   candleCount: number
   firstCandle: string
@@ -95,7 +96,7 @@ export type SpotBacktestOutcome =
 export interface SpotBacktestOptions {
   /** "fixed" (legacy single +2R target, default) or "scale_out"
    *  (50% @ +1R, 25% @ +2R, 25% runner @ +3R with tightening stop). */
-  exitMode?: ExitMode
+  exitMode?: RunExitMode
   /** Inclusive window start (ms). Null/undefined = earliest available. */
   fromMs?: number | null
   /** Exclusive window end (ms). Null/undefined = latest available. */
@@ -130,7 +131,7 @@ export function spotBacktestContentHash(
   toMs: number | null | undefined,
   candles: CandleRow[],
   strategyId: string,
-  exitMode: ExitMode = "fixed",
+  exitMode: RunExitMode = "fixed",
 ): string {
   const hash = createHash("sha256")
   // Fixed-mode hashes stay byte-identical to the legacy scheme so already
@@ -179,7 +180,7 @@ async function saveSpotBacktestRun(
   saveClient: any,
   ctx: {
     interval: SpotBacktestInterval
-    exitMode: ExitMode
+    exitMode: RunExitMode
     candles: CandleRow[]
     quality: { invalid: number; duplicates: number; excludedFuture: number; excludedIncomplete: number; validatedAt?: string } | null
     payloadRows: SpotBacktestAccountRow[]
@@ -332,9 +333,9 @@ export async function runSpotBacktest(
   interval: SpotBacktestInterval,
   options: SpotBacktestOptions = {},
 ): Promise<SpotBacktestOutcome> {
-  const exitMode: ExitMode = options.exitMode ?? "fixed"
-  if (!(EXIT_MODES as readonly string[]).includes(exitMode)) {
-    return fail(400, `exit_mode must be fixed or scale_out`)
+  const exitMode: RunExitMode = options.exitMode ?? "fixed"
+  if (!(RUN_EXIT_MODES as readonly string[]).includes(exitMode)) {
+    return fail(400, `exit_mode must be fixed, scale_out, or auto`)
   }
   const fromMs = options.fromMs ?? null
   const toMs = options.toMs ?? null

@@ -10,7 +10,7 @@
  * "PREVIEW" chip whenever this module supplied the data.
  */
 
-import { STRATEGIES } from "./strategies"
+import { profileExitMode, STRATEGIES, type RunExitMode } from "./strategies"
 import type { SpotBacktestAccountRow, SpotBacktestSuccess } from "./spotBacktest"
 import type {
   BacktestTrade,
@@ -332,7 +332,7 @@ function buildFixtureRun(
   windowStartMs: number,
   bars: number,
   runAtMs: number,
-  exitMode: "fixed" | "scale_out" = "fixed",
+  exitMode: RunExitMode = "fixed",
 ): StrategyBacktestRow[] {
   const plan = interval === "1h" ? PLAN_1H : PLAN_4H
   const stepMs = interval === "1h" ? HOUR_MS : 4 * HOUR_MS
@@ -344,7 +344,7 @@ function buildFixtureRun(
       includeOpen: spec.id === "direction-baseline",
       windowStartMs,
       bars,
-      exitMode,
+      exitMode: exitMode === "auto" ? profileExitMode(spec.id) : exitMode,
     })
     return {
       run_id: `fixture-${interval}-run`,
@@ -639,7 +639,7 @@ export function fixtureSpotBacktest(
   interval: "1h" | "4h",
   fromMs: number | null,
   toMs: number | null,
-  exitMode: "fixed" | "scale_out" = "fixed",
+  exitMode: RunExitMode = "fixed",
   nowMs: number = Date.now(),
 ): SpotBacktestSuccess {
   const stepMs = interval === "1h" ? HOUR_MS : 4 * HOUR_MS

@@ -5007,6 +5007,9 @@ h3 .label-tip-plain.m2-h3-tip,
   cursor: pointer;
 }
 .lab-exitmode button.active { background: rgba(46, 245, 138, 0.16); border-color: #2ef58a; color: #8df5bb; }
+.lab-profile-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; border: 1px solid #2b3c55; font-size: 10px; font-weight: 700; letter-spacing: 0.03em; color: #b6c4d8; white-space: nowrap; }
+.lab-profile-badge.mode-scale_out { border-color: rgba(46, 245, 138, 0.4); color: #8df5bb; background: rgba(46, 245, 138, 0.1); }
+.lab-profile-badge.mode-fixed { border-color: rgba(34, 211, 238, 0.35); color: #7df3ff; background: rgba(34, 211, 238, 0.08); }
 .lab-light { color: #3d4c63; font-size: 11px; }
 .lab-light.on { color: #2ef58a; }
 .lab-accts {
@@ -5096,4 +5099,5 @@ h3 .label-tip-plain.m2-h3-tip,
   /* Sub-values (entry arrow, S/T levels, quantity) sit under the main value,
      right-aligned, instead of widening the row side-by-side. */
   .strategy-lab .strategy-table td small { display: block; flex: 1 1 100%; text-align: right; }
+  .strategy-lab .strategy-table td .lab-profile-badge { white-space: nowrap; }
 }

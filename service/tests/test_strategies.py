@@ -772,8 +772,8 @@ def test_signal_fresh_bars_by_interval(monkeypatch):
     monkeypatch.delenv("SIGNAL_FRESH_BARS", raising=False)
     assert signal_fresh_bars("1h") == 8
     assert signal_fresh_bars("60m") == 8
-    assert signal_fresh_bars("4h") == 2
-    assert signal_fresh_bars("240m") == 2
+    assert signal_fresh_bars("4h") == 3
+    assert signal_fresh_bars("240m") == 3
     assert signal_fresh_bars("1d") == 2
     assert signal_fresh_bars(None) == 2
     monkeypatch.setenv("SIGNAL_FRESH_BARS", "5")
@@ -786,15 +786,15 @@ def test_signal_fresh_bars_by_interval(monkeypatch):
 def test_freshness_bound_is_timeframe_specific():
     df = _frame()
     fresh = {"scan": True, "sweep": True, "signal": True}
-    analysis = {"signals": _confluence_rows(fresh, scan_age=3, sweep_age=0), "momentum": {"state": "BEARISH"}}
+    analysis = {"signals": _confluence_rows(fresh, scan_age=4, sweep_age=0), "momentum": {"state": "BEARISH"}}
     wrapped = _current_analysis(analysis, df)
     h1 = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df, interval="1h")}
     h4 = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df, interval="4h")}
     assert h1[DEFAULT_STRATEGY_ID]["valid"] is True
     assert h1[DEFAULT_STRATEGY_ID]["fresh_bars"] == 8
     assert h4[DEFAULT_STRATEGY_ID]["valid"] is False
-    assert h4[DEFAULT_STRATEGY_ID]["fresh_bars"] == 2
-    assert "older than 2 bars" in h4[DEFAULT_STRATEGY_ID]["reason"]
+    assert h4[DEFAULT_STRATEGY_ID]["fresh_bars"] == 3
+    assert "older than 3 bars" in h4[DEFAULT_STRATEGY_ID]["reason"]
 
 
 def test_evaluate_stamps_exit_mode_and_runner_target():
@@ -808,6 +808,14 @@ def test_evaluate_stamps_exit_mode_and_runner_target():
     assert fixed[DEFAULT_STRATEGY_ID]["target_r"] == TARGET_R
     assert scale_out[DEFAULT_STRATEGY_ID]["exit_mode"] == "scale_out"
     assert scale_out[DEFAULT_STRATEGY_ID]["target_r"] == 3.0
+    # auto: stamped per-strategy profile (full-momentum rides the fixed target)
+    auto = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df, exit_mode="auto")}
+    assert auto[DEFAULT_STRATEGY_ID]["exit_mode"] == "fixed"
+    assert auto[DEFAULT_STRATEGY_ID]["target_r"] == TARGET_R
+    assert auto["direction-baseline"]["exit_mode"] == "scale_out"
+    assert auto["direction-baseline"]["target_r"] == 3.0
+    assert auto["two-momentum"]["exit_mode"] == "scale_out"
+    assert auto["strict-all"]["exit_mode"] == "fixed"
 
 
 # ---------------------------------------------------------------------------
@@ -817,6 +825,43 @@ def test_evaluate_stamps_exit_mode_and_runner_target():
 # initial stop = 157.032, legs at 163.032 / 166.032 / 169.032, post-leg1
 # stop = 158.532, break-even stop = 160.064.
 # ---------------------------------------------------------------------------
+
+
+def test_auto_mode_applies_per_strategy_profiles_in_backtest():
+    def analyzer(prefix, **kwargs):
+        frame = prefix.copy()
+        valid_ids = {"direction-baseline", "full-momentum"}
+        return {
+            "meta": {},
+            "strategy_setups": [
+                _setup(spec, frame, valid=spec["id"] in valid_ids and len(prefix) == 60)
+                for spec in STRATEGIES
+            ],
+        }
+
+    df = _frame(70)
+    _set_bar(df, 61, 161.0, 164.0, 161.0, 163.0)
+    _set_bar(df, 62, 162.0, 167.0, 162.0, 165.0)
+    _set_bar(df, 63, 165.0, 170.0, 165.0, 168.0)
+    rows = run_backtest(df, min_history=60, analyzer=analyzer, exit_mode="auto")
+    assumptions = next(iter(rows))["assumptions"]
+    assert assumptions["exit_mode"] == "auto"
+    assert assumptions["exit_profiles"]["direction-baseline"] == "scale_out"
+    assert assumptions["exit_profiles"]["full-momentum"] == "fixed"
+
+    baseline = next(row for row in rows if row["strategy_id"] == "direction-baseline")
+    trade = baseline["trades"][0]
+    assert trade["exit_mode"] == "scale_out"
+    assert len(trade["legs"]) == 3
+    assert trade["target_r"] == 3.0
+
+    momentum = next(row for row in rows if row["strategy_id"] == "full-momentum")
+    fixed_trade = momentum["trades"][0]
+    assert fixed_trade["exit_mode"] == "fixed"
+    assert not fixed_trade.get("legs")
+    assert fixed_trade["target_r"] == TARGET_R
+    assert fixed_trade["status"] == "closed"
+    assert fixed_trade["exit_reason"] == "target"
 
 
 def _scale_out_result(df):
