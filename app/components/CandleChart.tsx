@@ -709,6 +709,9 @@ export default function CandleChart({
   const chartData: ChartCandle[] = liveHistory?.candles ?? data
   const formingCandle = liveHistory?.forming ?? null
   const liveCandleError = liveHistory?.error ?? "Loading live provider history"
+  const liveCandleErrorDisplay = /TypeError|fetch failed|ECONN|network|ENOTFOUND|timeout|Failed to fetch/i.test(liveCandleError)
+    ? "Live provider history temporarily unavailable — showing verified closed candles only"
+    : liveCandleError
   // Keep cached scan overlays visible on live provider candles. Align timestamps
   // to the closed bars actually drawn (never the forming bar for cached scan rows)
   // and recompute EMAs on those closed bars so lines reach the live edge.
@@ -899,7 +902,7 @@ export default function CandleChart({
       ) : (
         <>
           <strong>— —</strong>
-          <span>{liveCandleError}</span>
+          <span title={liveCandleError}>{liveCandleErrorDisplay}</span>
         </>
       )}
       {liveHistory?.truncated ? <span>HISTORY GAP · ONLY VALIDATED DISPLAY ROWS SHOWN</span> : null}

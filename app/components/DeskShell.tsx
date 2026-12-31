@@ -305,7 +305,7 @@ export default function DeskShell(props: DeskShellProps) {
           : "Strategy Lab — hypothetical 9-account backtests & paper journal"
 
   return (
-    <div className="desk-shell">
+    <main id="main-content" className="desk-shell">
       {/* Compact sticky top bar — brand, live spot quote, interval & refresh */}
       <header className="desk-topbar">
         <div className="desk-topbar-main">
@@ -457,7 +457,7 @@ export default function DeskShell(props: DeskShellProps) {
           </div>
         ) : null}
       </div>
-    </div>
+    </main>
   )
 }
 

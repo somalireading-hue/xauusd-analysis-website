@@ -34,6 +34,7 @@ import { LiveCandleProvider } from "@/app/components/LiveCandles"
 import SignalLog from "@/app/components/SignalLog"
 import StrategyLab from "@/app/components/StrategyLab"
 import RefreshButton from "@/app/components/RefreshButton"
+import StatusBanner from "@/app/components/StatusBanner"
 import { dashboardSnapshotMs, getDashboardData, getSpotLabData } from "@/lib/fetch"
 import { getLiveCandleHistory } from "@/lib/liveCandles"
 import { getCurrentQuotes } from "@/lib/quotes"
@@ -604,20 +605,23 @@ export default async function Page({
               }
               setupBannerSlot={
                 !isConfigured() ? (
-                  <div className="setup-banner" role="alert">
-                    <h2>Supabase is not configured</h2>
-                    <p>
-                      Dashboard needs <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>{" "}
-                      (anon, read-only). See <strong>README → Environment</strong>, then redeploy.
-                    </p>
-                  </div>
+                  <StatusBanner
+                    tone="warn"
+                    title="Market data source not connected"
+                    message="Connect the read-only Supabase data source to enable live gold charts and scans. No sample prices are shown in the meantime."
+                    detail="Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY (anon, read-only). See README → Environment, then redeploy."
+                  />
                 ) : null
               }
               errorBannerSlot={
                 data.error || po3Data.error ? (
-                  <div className="error-banner" role="alert">
-                    Dashboard data issue: <code>{data.error ?? po3Data.error}</code> — showing partial data.
-                  </div>
+                  <StatusBanner
+                    title="Some market data is temporarily unavailable"
+                    message="Charts and signals are showing the last verified snapshot. Nothing is invented or filled from a different feed."
+                    detail={data.error ?? po3Data.error}
+                    retryHref="/"
+                    retryLabel="Reload data"
+                  />
                 ) : null
               }
               riskSlot={<RiskMap plan={riskPlan} />}

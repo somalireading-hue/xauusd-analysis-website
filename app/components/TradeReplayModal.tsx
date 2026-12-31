@@ -613,11 +613,11 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-[#050807]/94 px-6 text-center">
               <p className="font-mono text-[11px] font-bold uppercase tracking-widest text-[#FF4D64]">Replay unavailable</p>
               <p className="font-mono text-[11px] leading-relaxed text-[#cbd5e1]">{error}</p>
-              <p className="font-mono text-[10px] text-[#7b8a9d]">No candles are invented to fill the gap.</p>
+              <p className="font-mono text-[11px] text-[#7b8a9d]">No candles are invented to fill the gap.</p>
             </div>
           ) : null}
           {recording ? (
-            <div className="absolute left-3 top-3 flex items-center gap-2 rounded-md bg-[#050807]/85 px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-widest text-[#FF4D64]">
+            <div className="absolute left-3 top-3 flex items-center gap-2 rounded-md bg-[#050807]/85 px-2 py-1 font-mono text-[11px] font-bold uppercase tracking-widest text-[#FF4D64]">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#FF4D64]" /> REC
             </div>
           ) : null}
@@ -630,7 +630,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
             <div className="h-full rounded-full bg-gradient-to-r from-[#2EF58A] to-[#00f0ff]" style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider">
               <button type="button" onClick={restart} disabled={loading || Boolean(error) || recording} className="rounded-md border border-[#263449] bg-[#121826] px-2 py-1 text-[#cbd5e1] hover:border-[#2EF58A]/60 hover:text-white disabled:opacity-40">
                 ⟲ Restart
               </button>
@@ -641,7 +641,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
                 {audioOn ? "🔊 Audio" : "🔇 Audio"}
               </button>
             </div>
-            <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
+            <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider">
               <div className="flex overflow-hidden rounded-md border border-[#263449]">
                 {(["cinematic", "card"] as const).map((option) => (
                   <button
@@ -681,7 +681,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
               ))}
             </div>
           ) : null}
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[9.5px] uppercase tracking-wider text-[#5b6b82]">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[9.5px] uppercase tracking-wider text-[#94a3b8]">
             <span className="truncate">
               {trade.strategyName} · {trade.direction === "bullish" ? "LONG" : "SHORT"} ·{" "}
               {trade.entryPrice != null ? `entry ${trade.entryPrice.toFixed(2)}` : "no entry"} · risk {formatUsd(stake, { digits: 0 })}
@@ -694,7 +694,7 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
               {(trade.stopAdjustments ?? []).length ? ` · SL→ ${(trade.stopAdjustments ?? []).map((adj) => adj.toPrice.toFixed(2)).join(" → ")}` : ""}
             </p>
           ) : null}
-          <p className="text-center font-mono text-[9px] leading-relaxed text-[#5b6b82]">
+          <p className="text-center font-mono text-[9px] leading-relaxed text-[#94a3b8]">
             Sizing: risk = 1% of equity ÷ (1.5×ATR stop distance + exit-slippage buffer). R is measured on the planned stop distance, so slipped fills can land slightly beyond ±1R / ±2R.
           </p>
         </div>

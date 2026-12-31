@@ -74,11 +74,17 @@ export default function RefreshButton({ interval, adminConfigured }: { interval:
   return (
     <>
       <div className="run-scan">
-        <button type="button" onClick={run} disabled={busy || !adminConfigured} aria-label="Run XAU/USD spot scan now">
+        <button
+          type="button"
+          onClick={run}
+          disabled={busy || !adminConfigured}
+          aria-label="Run XAU/USD spot scan now"
+          title={adminConfigured ? "Run a verified XAU/USD spot scan (20s cooldown)" : "Manual scans are restricted to administrators (STRATEGY_ADMIN_KEY on the server)"}
+        >
           {busyLabel}
         </button>
         <span className="run-scan-note">
-          {adminConfigured ? "XAU/USD spot only · 1H/4H · admin key · 20s cooldown" : "Set STRATEGY_ADMIN_KEY to enable manual scans"}
+          {adminConfigured ? "XAU/USD spot only · 1H/4H · 20s cooldown" : "Manual scans restricted to administrators"}
         </span>
       </div>
       {feedback ? <ScanFeedbackNote feedback={feedback} /> : null}

@@ -11,13 +11,8 @@ export const dynamic = "force-dynamic"
 
 export default function CtraderLivePage() {
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-6xl flex-col gap-4 px-4 py-6">
+    <main id="main-content" className="ui-shell mx-auto flex w-full max-w-6xl flex-col gap-4">
       <XauusdLiveChart />
-      <p style={{ margin: 0, fontSize: 13.5 }}>
-        <a href="/broker-test" style={{ color: "#89b9f5" }}>
-          Broker connection &amp; order test →
-        </a>
-      </p>
     </main>
   )
 }
