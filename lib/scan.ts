@@ -7,7 +7,7 @@ import { readSpotCandles } from "./candle-store"
 import { CTRADER_SPOT_PROVIDER, CTRADER_SPOT_SOURCE, readCtraderSpotCandles } from "./ctraderSpot"
 import { ensureSpotCandlesFresh, type SpotFreshnessVerdict } from "./spotFreshness"
 import { candleSeconds, resolveRunExitMode, SCALE_OUT_RUNNER_TARGET_R, STOP_ATRS, STRATEGIES, TARGET_R, type RunExitMode } from "./strategies"
-import { runBrokerExecPass } from "./brokerExec"
+import { runBrokerExecPass, type BrokerExecPassSummary } from "./brokerExec"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation"
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
@@ -167,6 +167,8 @@ export interface RunResult {
     rejectedSetups: number
     invalidSetups: number
   }
+  /** cTrader demo mirror summary for this scan invocation (spot scans only). */
+  brokerExec?: BrokerExecPassSummary
 }
 
 interface ClaimResult {
@@ -950,11 +952,34 @@ export async function runSpotScans(supabase: any, options: Omit<RunOptions, "mar
     spotFreshness = undefined // each spot interval retries inline and fails honestly
   }
   const spot = await runScan(supabase, { ...options, market: "spot", spotFreshness })
-  return spot.map((result) => ({
+  const results = spot.map((result) => ({
     ...result,
     symbol: result.symbol ?? SPOT_SYMBOL,
     source: result.source ?? MARKET_SOURCE,
   }))
+  // Mirror activated XAU/USD paper positions to the cTrader demo account.
+  // Runs once per scan invocation, after both interval journal syncs above
+  // (the intervals run in parallel inside runScan, so hooking a single
+  // interval would race duplicate orders). Failures here never fail the
+  // scan: the pass records broker-side outcomes in broker_executions and
+  // we log only the sanitized summary (status + error codes, no payloads).
+  try {
+    const brokerExec = await runBrokerExecPass(supabase)
+    console.log("[broker-exec]", JSON.stringify({
+      status: brokerExec.status,
+      mode: brokerExec.mode,
+      items: brokerExec.items,
+      opened: brokerExec.opened,
+      actionsSent: brokerExec.actionsSent,
+      dryRunActions: brokerExec.dryRunActions,
+      skipped: brokerExec.skipped,
+      errors: brokerExec.errors,
+    }))
+    return results.map((result) => ({ ...result, brokerExec }))
+  } catch {
+    console.log("[broker-exec]", JSON.stringify({ status: "error", errors: ["EXEC_PASS_THREW"] }))
+    return results
+  }
 }
 
 /** The legacy interval name is retained for integrations; new code should select
