@@ -54,8 +54,11 @@ function hintFor(code: string): string {
   if (code === "EXEC_DEMO_ACCOUNT_AMBIGUOUS") {
     return "The token sees several demo/sandbox accounts. Set CTRADER_ACCOUNT_ID to the one you want to test with."
   }
+  if (/CLIENT/.test(code)) {
+    return "The broker rejected the Client ID/Secret. Sandbox-app tokens only work with THAT Sandbox app's own Client ID and Client Secret — set CTRADER_CLIENT_ID / CTRADER_CLIENT_SECRET (Preview environment) to the values from the same Sandbox application that issued these tokens, keep CTRADER_EXEC_HOST=sandbox, then redeploy."
+  }
   if (/UNAUTHORIZED|TOKEN/.test(code)) {
-    return "The access token was rejected (expired, wrong app, or wrong host for the token type). Check CTRADER_ACCESS_TOKEN / CTRADER_REFRESH_TOKEN and CTRADER_EXEC_HOST (sandbox for Sandbox-app tokens)."
+    return "The access token was rejected (expired, wrong app, or wrong host for the token type). Check CTRADER_ACCESS_TOKEN / CTRADER_REFRESH_TOKEN and CTRADER_EXEC_HOST (sandbox for Sandbox-app tokens), and that the Client ID/Secret belong to the same app as the tokens."
   }
   if (code === "INSUFFICIENT_MARGIN") {
     return "The account does not have enough margin for 1 lot (100 oz) of XAUUSD. Top up the sandbox/demo balance or test with a smaller size later."
@@ -102,7 +105,23 @@ export default function BrokerTestPanel({ adminConfigured }: { adminConfigured: 
       return
     }
     const code = typeof data?.error === "string" ? data.error : "UNKNOWN_ERROR"
-    setMessage({ kind: "error", text: `${code} — ${hintFor(code)}` })
+    const stageByOperation: Record<number, string> = {
+      2100: "app authentication (Client ID/Secret)",
+      2102: "account authentication (access token)",
+      2106: "placing the order",
+      2110: "amending the position",
+      2111: "closing the position",
+      2114: "listing symbols",
+      2116: "loading symbol details",
+      2124: "listing open positions",
+      2149: "listing accounts behind the token",
+    }
+    const stage =
+      typeof data?.operation === "number" ? stageByOperation[data.operation] : undefined
+    setMessage({
+      kind: "error",
+      text: `${code}${stage ? ` (step failed: ${stage})` : ""} — ${hintFor(code)}`,
+    })
   }
 
   async function runProbe(): Promise<boolean> {

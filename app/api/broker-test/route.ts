@@ -45,20 +45,25 @@ export async function POST(req: Request) {
   try {
     if (action === "probe") {
       const result = await runBrokerTestProbe()
+      console.info("[broker-test] action=probe ok=true")
       return json({ ok: true, timestamp, ...result }, 200)
     }
     if (action === "sell_one_lot") {
       const result = await runBrokerTestSellOneLot({}, { confirm })
+      console.info("[broker-test] action=sell_one_lot ok=true positionId=%s", result.positionId)
       return json({ ok: true, timestamp, ...result }, 200)
     }
     if (action === "close_test_position") {
       const positionId = typeof body?.positionId === "string" ? body.positionId : ""
       const result = await runBrokerTestClosePosition({}, { confirm, positionId })
+      console.info("[broker-test] action=close_test_position ok=true positionId=%s", result.positionId)
       return json({ ok: true, timestamp, ...result }, 200)
     }
+    console.warn("[broker-test] action=%s ok=false error=unknown_action", action || "(missing)")
     return json({ ok: false, timestamp, error: "unknown_action" }, 400)
   } catch (error) {
     if (error instanceof BrokerTestError) {
+      console.warn("[broker-test] action=%s ok=false error=%s", action, error.code)
       return json({ ok: false, timestamp, error: error.code }, error.status)
     }
     if (error instanceof CTraderExecError) {
@@ -66,8 +71,15 @@ export async function POST(req: Request) {
       // values) and is a deployment problem (500); everything else is an
       // upstream/broker failure (502). Codes are sanitized enum-like strings.
       const status = error.code.startsWith("EXEC_CONFIG_MISSING") ? 500 : 502
+      console.warn(
+        "[broker-test] action=%s ok=false error=%s operation=%d",
+        action,
+        error.code,
+        error.operation,
+      )
       return json({ ok: false, timestamp, error: error.code, operation: error.operation }, status)
     }
+    console.warn("[broker-test] action=%s ok=false error=EXEC_INTERNAL_ERROR", action)
     return json({ ok: false, timestamp, error: "EXEC_INTERNAL_ERROR" }, 500)
   }
 }

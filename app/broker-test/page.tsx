@@ -39,7 +39,11 @@ export default function BrokerTestPage() {
         <li>
           <strong>Close test position</strong> only ever closes positions this page opened (label <code>xau-test-…</code>) — never paper-mirror or manual cTrader positions.
         </li>
-        <li>Sandbox-app tokens must be paired with <code>CTRADER_EXEC_HOST=sandbox</code>; production-app tokens with a demo account. Credentials live only in Vercel env vars.</li>
+        <li>
+          Sandbox-app tokens must be paired with <code>CTRADER_EXEC_HOST=sandbox</code> <em>and that same Sandbox app&apos;s</em> <code>CTRADER_CLIENT_ID</code> /{" "}
+          <code>CTRADER_CLIENT_SECRET</code> (a production app&apos;s pair will be rejected by the sandbox host). Production-app tokens pair with a demo account instead. Credentials live
+          only in Vercel env vars.
+        </li>
       </ul>
     </main>
   )
