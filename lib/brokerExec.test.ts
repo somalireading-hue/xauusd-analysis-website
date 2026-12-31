@@ -67,6 +67,10 @@ class FakeSocket implements SocketLike {
   sentTypes(): number[] {
     return this.sent.map((m) => Number(m.payloadType))
   }
+
+  inject(type: string, event: any): void {
+    this.emit(type, event)
+  }
 }
 
 function envelope(msg: any, payloadType: number, payload: any): any {
@@ -188,8 +192,13 @@ function brokerResponder(opts: BrokerScriptOptions = {}) {
 class FakeQuery {
   private filters: Array<(row: any) => boolean> = []
   private limitN: number | null = null
-  private mode: "select" | "upsert" = "select"
+  private mode: "select" | "upsert" | "insert" | "update" = "select"
   private upsertRow: any = null
+  private insertRow: any = null
+  private updateRow: any = null
+  private conflictCol: string | null = null
+  private conflictDoNothing = false
+  private singleMode = false
 
   constructor(private db: FakeDb, private table: string) {}
 
@@ -206,6 +215,37 @@ class FakeQuery {
   }
   not(col: string, _op: string, value: unknown): this {
     this.filters.push((row) => (value === null ? row[col] != null : row[col] !== value))
+    return this
+  }
+  is(col: string, value: unknown): this {
+    this.filters.push((row) => (value === null ? row[col] == null : row[col] === value))
+    return this
+  }
+  lt(col: string, value: unknown): this {
+    this.filters.push((row) => String(row[col]) < String(value))
+    return this
+  }
+  insert(row: any): this {
+    this.mode = "insert"
+    this.insertRow = row
+    return this
+  }
+  onConflict(col: string): this {
+    this.conflictCol = col
+    return this
+  }
+  doNothing(): this {
+    this.conflictDoNothing = true
+    return this
+  }
+  update(row: any): this {
+    this.mode = "update"
+    this.updateRow = row
+    return this
+  }
+  maybeSingle(): this {
+    this.limitN = 1
+    this.singleMode = true
     return this
   }
   order(): this {
@@ -226,11 +266,16 @@ class FakeQuery {
       .then(() => this.execute())
       .then(onFulfilled, onRejected)
   }
+  catch(onRejected?: any): Promise<any> {
+    return Promise.resolve()
+      .then(() => this.execute())
+      .then(undefined, onRejected)
+  }
 
   private execute(): { data: any; error: null } {
     this.db.queries += 1
+    const rows = this.db.tables[this.table]
     if (this.mode === "upsert") {
-      const rows = this.db.tables[this.table]
       const key = "paper_position_id"
       const idx = rows.findIndex((r: any) => r[key] === this.upsertRow[key])
       const stored = { ...this.upsertRow }
@@ -238,9 +283,27 @@ class FakeQuery {
       else rows.push(stored)
       return { data: null, error: null }
     }
-    let rows = this.db.tables[this.table].filter((row: any) => this.filters.every((f) => f(row)))
-    if (this.limitN != null) rows = rows.slice(0, this.limitN)
-    return { data: rows.map((r: any) => ({ ...r })), error: null }
+    if (this.mode === "insert") {
+      // Enforce the paper_position_id UNIQUE constraint like Postgres.
+      const key = this.conflictCol ?? "paper_position_id"
+      const clash = rows.some((r: any) => r[key] === this.insertRow[key])
+      if (clash && this.conflictDoNothing) return { data: [], error: null }
+      if (clash) return { data: [], error: { message: "duplicate key" } as any }
+      const stored = { ...this.insertRow }
+      rows.push(stored)
+      return { data: [stored], error: null }
+    }
+    if (this.mode === "update") {
+      const matched = rows.filter((row: any) => this.filters.every((f) => f(row)))
+      for (const row of matched) Object.assign(row, this.updateRow)
+      return { data: matched.map((r: any) => ({ ...r })), error: null }
+    }
+    let selected = rows.filter((row: any) => this.filters.every((f) => f(row)))
+    if (this.limitN != null) selected = selected.slice(0, this.limitN)
+    if (this.singleMode) {
+      return { data: selected.length > 0 ? selected[0] : null, error: null }
+    }
+    return { data: selected.map((r: any) => ({ ...r })), error: null }
   }
 }
 
@@ -328,6 +391,8 @@ function execRow(over: Partial<BrokerExecutionRow> = {}): BrokerExecutionRow {
     intended_payload: null,
     last_event: null,
     error: null,
+    attempts: 0,
+    claim_token: null,
     ...over,
   }
 }
@@ -706,7 +771,9 @@ test("planner: closed paper closes broker remainder; absent broker is terminal/m
     newOrdersUsedThisPass: 0,
     config: BASE_CONFIG,
   })
-  assert.equal(missing.skipReason, "BROKER_POSITION_MISSING")
+  // The paper is open but the broker position is absent from reconcile:
+  // the broker exited it (SL/TP or manual close) — a clean, expected event.
+  assert.equal(missing.skipReason, "BROKER_CLOSED_EXTERNALLY")
 })
 
 /* ------------------------------------------------------------------ engine */
@@ -781,7 +848,13 @@ test("engine: live-only token accounts abort the pass before any order", async (
   assert.equal(summary.status, "error")
   assert.ok(summary.errors.includes("EXEC_DEMO_ACCOUNT_NOT_FOUND"))
   assert.equal(sockets[0].sentTypes().includes(EXEC_PAYLOAD.NEW_ORDER_REQ), false)
-  assert.equal(db.tables.broker_executions.length, 0)
+  // The atomic claim inserted the reservation row before the session failed;
+  // the outer catch released the claim so the next pass can reclaim it.
+  assert.equal(db.tables.broker_executions.length, 1)
+  const claimed = db.tables.broker_executions[0]
+  assert.equal(claimed.status, "pending")
+  assert.equal(claimed.claim_token, null)
+  assert.equal(claimed.broker_position_id ?? null, null)
 })
 
 test("engine live leg sync: partial close then stop amend after a paper leg fill", async () => {
@@ -867,4 +940,193 @@ test("engine: a broker order error aborts the pass and records the failed row", 
   const row = db.tables.broker_executions.find((r: any) => r.paper_position_id === 101)
   assert.equal(row.status, "error")
   assert.equal(row.error, "INSUFFICIENT_MARGIN")
+})
+
+/* ----------------------------------------------------- audit remediation */
+
+test("engine: atomic claim prevents duplicate orders across overlapping passes", async () => {
+  // Pass A claims the paper and places the order.
+  const { db, sockets, deps } = makeEngineDeps({}, { ...EXEC_ENV, CTRADER_EXEC_DRY_RUN: "0" })
+  db.tables.paper_positions.push(paperRow())
+  const summaryA = await runBrokerExecPass(db, deps)
+  assert.equal(summaryA.opened, 1)
+  assert.equal(
+    sockets[0].sent.filter((m) => m.payloadType === EXEC_PAYLOAD.NEW_ORDER_REQ).length,
+    1,
+  )
+
+  // Pass B (a second invocation — e.g. manual click + cron overlap): the row
+  // is already mirrored with broker ids, so no new order is sent.
+  const { db: db2, sockets: sockets2, deps: deps2 } = makeEngineDeps(
+    {},
+    { ...EXEC_ENV, CTRADER_EXEC_DRY_RUN: "0" },
+  )
+  db2.tables.paper_positions.push(paperRow())
+  db2.tables.broker_executions.push(db.tables.broker_executions[0])
+  const summaryB = await runBrokerExecPass(db2, deps2)
+  assert.equal(summaryB.opened, 0)
+  assert.equal(
+    sockets2[0].sent.filter((m) => m.payloadType === EXEC_PAYLOAD.NEW_ORDER_REQ).length,
+    0,
+  )
+
+  // Pass C: the row is claimed by ANOTHER in-flight pass (claim_token set,
+  // no broker ids yet). The atomic gate must refuse the claim and send
+  // nothing — the duplicate-order window is closed.
+  const { db: db3, sockets: sockets3, deps: deps3 } = makeEngineDeps(
+    {},
+    { ...EXEC_ENV, CTRADER_EXEC_DRY_RUN: "0" },
+  )
+  db3.tables.paper_positions.push(paperRow())
+  db3.tables.broker_executions.push({
+    ...execRow(),
+    status: "pending",
+    broker_order_id: null,
+    broker_position_id: null,
+    attempts: 1,
+    claim_token: "other-in-flight-pass",
+  })
+  const summaryC = await runBrokerExecPass(db3, deps3)
+  assert.equal(summaryC.opened, 0)
+  assert.equal(
+    sockets3[0].sent.filter((m) => m.payloadType === EXEC_PAYLOAD.NEW_ORDER_REQ).length,
+    0,
+  )
+})
+
+test("engine: late fill (orphan event) reconciles a timed-out send", async () => {
+  const db = new FakeDb()
+  db.tables.paper_positions.push(paperRow())
+  // Row from a previous pass whose new-order send timed out (EXEC_TIMEOUT),
+  // currently owned by another in-flight pass so this pass cannot retry it.
+  db.tables.broker_executions.push({
+    ...execRow(),
+    status: "error",
+    error: "EXEC_TIMEOUT",
+    broker_order_id: null,
+    broker_position_id: null,
+    attempts: 1,
+    claim_token: "other-in-flight-pass",
+  })
+
+  let orphanSocket: FakeSocket | null = null
+  const sessionFactory = (url: string) => {
+    orphanSocket = new FakeSocket((msg: any) => {
+      if (msg.payloadType === EXEC_PAYLOAD.ACCOUNT_AUTH_REQ) {
+        const sock = orphanSocket!
+        // A late FILLED event for the paper's label arrives after the local
+        // request already timed out — the broker DID fill the order.
+        queueMicrotask(() =>
+          sock.inject("message", {
+            data: JSON.stringify({
+              clientMsgId: "late-fill-1",
+              payloadType: EXEC_PAYLOAD.EXECUTION_EVENT,
+              payload: {
+                executionType: 3,
+                position: {
+                  positionId: 9001,
+                  tradeData: { symbolId: 41, volume: 300, tradeSide: 1, label: "xau-lab-a01-1h-101" },
+                },
+                deal: { orderId: 5551, positionId: 9001, executionPrice: 4000.5 },
+              },
+            }),
+          }),
+        )
+        return envelope(msg, EXEC_PAYLOAD.ACCOUNT_AUTH_RES, { ctidTraderAccountId: msg.payload.ctidTraderAccountId })
+      }
+      return brokerResponder({})(msg)
+    })
+    return orphanSocket
+  }
+
+  const summary = await runBrokerExecPass(db, {
+    env: { ...EXEC_ENV, CTRADER_EXEC_DRY_RUN: "0" },
+    sessionFactory,
+  })
+  assert.equal(summary.status, "ok")
+  assert.equal(summary.opened, 0)
+  assert.equal(summary.reconciled, 1)
+  const row = db.tables.broker_executions[0]
+  assert.equal(row.status, "open")
+  assert.equal(row.broker_order_id, 5551)
+  assert.equal(row.broker_position_id, 9001)
+  assert.equal(row.error, null)
+})
+
+test("engine: max attempts cut-off prevents indefinite retries", async () => {
+  const { db, sockets, deps } = makeEngineDeps({}, { ...EXEC_ENV, CTRADER_EXEC_DRY_RUN: "0" })
+  db.tables.paper_positions.push(paperRow())
+  // Two failed sends already (attempts = 2): the claim must refuse and the
+  // row must be flagged permanently instead of re-sending every scan.
+  db.tables.broker_executions.push({
+    ...execRow(),
+    status: "error",
+    error: "EXEC_TIMEOUT",
+    broker_order_id: null,
+    broker_position_id: null,
+    attempts: 2,
+  })
+  const summary = await runBrokerExecPass(db, deps)
+  assert.equal(summary.opened, 0)
+  assert.equal(
+    sockets[0].sent.filter((m) => m.payloadType === EXEC_PAYLOAD.NEW_ORDER_REQ).length,
+    0,
+  )
+  const row = db.tables.broker_executions[0]
+  assert.equal(row.status, "error")
+  assert.equal(row.error, "MAX_ATTEMPTS_EXCEEDED")
+})
+
+test("planner: closed paper replays unacknowledged leg closes before remainder", () => {
+  const paper = paperRow({
+    status: "closed",
+    exit_time: "2026-12-30T09:00:00.000Z",
+    exit_price: 4015,
+    exit_reason: "stop",
+    legs: [
+      { leg: 1, fraction: 0.5, quantity: 1.665, target_price: 4030, exit_time: "2026-12-30T09:00:00.000Z", exit_price: 4030, exit_reason: "target", pnl: 50, pnl_r: 1 },
+    ],
+  })
+  const brokerPos = {
+    positionId: "9001",
+    symbolId: 41,
+    side: "BUY" as const,
+    volumeCents: 300,
+    entryPrice: 4000,
+    stopLoss: 3970,
+    takeProfit: null,
+    label: "xau-lab-a01-1h-101",
+    openTimestamp: null,
+  }
+  const plan = planExecActions({
+    paper,
+    exec: execRow({ legs_closed: 0 }),
+    symbol: SYMBOL,
+    brokerPosition: brokerPos,
+    openLiveCount: 1,
+    newOrdersUsedThisPass: 0,
+    config: BASE_CONFIG,
+  })
+  assert.deepEqual(
+    plan.actions.map((a) => a.kind),
+    ["close_leg", "close_remainder"],
+  )
+  assert.equal(plan.actions[0].leg, 1)
+  assert.equal(plan.actions[0].volumeCents, 100)
+  assert.equal(plan.actions[1].volumeCents, 300)
+
+  // Once leg 1 is acknowledged, only the remainder close remains.
+  const settled = planExecActions({
+    paper,
+    exec: execRow({ legs_closed: 1, closed_volume_cents: 100 }),
+    symbol: SYMBOL,
+    brokerPosition: brokerPos,
+    openLiveCount: 1,
+    newOrdersUsedThisPass: 0,
+    config: BASE_CONFIG,
+  })
+  assert.deepEqual(
+    settled.actions.map((a) => a.kind),
+    ["close_remainder"],
+  )
 })

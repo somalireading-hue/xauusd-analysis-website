@@ -356,6 +356,25 @@ export function summarizeExecutionEvents(events: readonly any[]): ExecutionSumma
   }
 }
 
+/**
+ * Parse an unsolicited execution event stashed by the session (a late fill
+ * that arrived after the local request timed out, or a second fill report).
+ * Used by the engine to reconcile a timed-out send that actually filled on
+ * the broker, so the next pass does not re-send the order.
+ */
+export function parseOrphanExecutionEvent(
+  raw: unknown,
+): { positionId: string | null; orderId: string | null; label: string | null } | null {
+  if (!raw || typeof raw !== "object") return null
+  const event = raw as any
+  const positionId =
+    asIdString(event.position?.positionId) ?? asIdString(event.deal?.positionId) ?? null
+  const orderId = asIdString(event.order?.orderId) ?? asIdString(event.deal?.orderId) ?? null
+  const label =
+    typeof event.position?.tradeData?.label === "string" ? event.position.tradeData.label : null
+  return { positionId, orderId, label }
+}
+
 // ---------------------------------------------------------------------------
 // Session
 // ---------------------------------------------------------------------------
