@@ -3,7 +3,11 @@ import { getServiceClient } from "@/lib/supabase"
 import { runSpotScans, scanSummary } from "@/lib/scan"
 
 export const runtime = "nodejs"
-export const maxDuration = 60
+// The scan + broker execution pass (up to 3 new orders, each with a 20s
+// execution timeout, plus leg closes/amends) needs real headroom; the exec
+// loop also enforces its own wall-clock budget so this is a ceiling, not a
+// target.
+export const maxDuration = 180
 export const dynamic = "force-dynamic"
 
 /**

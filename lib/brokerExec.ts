@@ -28,9 +28,11 @@
  * transitions as real sends.
  */
 
+import { randomUUID } from "node:crypto"
 import {
   CTraderExecError,
   createExecSessionFromEnv,
+  parseOrphanExecutionEvent,
   pickExecAccount,
   protocolVolumeForQuantity,
   refreshExecAccessToken,
@@ -59,7 +61,17 @@ export interface BrokerExecConfig {
   maxNewPerPass: number
   maxOpen: number
   labelPrefix: string
+  /** Wall-clock budget for the broker pass; the loop stops starting new
+   *  network calls once exceeded so the Vercel function stays under
+   *  maxDuration instead of being killed mid-call. */
+  timeBudgetMs: number
 }
+
+/** Order-send attempts allowed before a paper position fails permanently. */
+export const MAX_EXEC_ATTEMPTS = 2
+/** A claim older than this is considered stale (pass crashed mid-send) and
+ *  can be reclaimed by the next pass. */
+export const STALE_CLAIM_MS = 10 * 60 * 1000
 
 function clampIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
   const parsed = raw == null ? NaN : Number.parseInt(raw.trim(), 10)
@@ -78,6 +90,7 @@ export function readBrokerExecConfig(env: Record<string, string | undefined> = p
     maxNewPerPass: clampIntEnv(env.CTRADER_EXEC_MAX_NEW_PER_PASS, 3, 1, 20),
     maxOpen: clampIntEnv(env.CTRADER_EXEC_MAX_OPEN, 12, 1, 50),
     labelPrefix,
+    timeBudgetMs: clampIntEnv(env.CTRADER_EXEC_TIME_BUDGET_MS, 45_000, 1_000, 120_000),
   }
 }
 
@@ -192,22 +205,42 @@ export function planExecActions(args: {
     }
     if (args.brokerPosition === undefined) return skip("RECONCILE_UNAVAILABLE")
     if (args.brokerPosition == null) return { ...base, terminalClosed: true }
-    return {
-      ...base,
-      actions: [
-        {
-          kind: "close_remainder",
-          leg: null,
-          payload: {
-            positionId: Number(args.brokerPosition.positionId),
-            volume: args.brokerPosition.volumeCents,
-          },
-          volumeCents: args.brokerPosition.volumeCents,
-          stopLoss: null,
-          note: null,
+
+    // Replay any filled legs that were never acknowledged on the broker
+    // (e.g. leg 1 filled and the stop was hit in the SAME candle, so the
+    // paper closed before the mirror sent the partial close). The broker
+    // still holds the full position, so the partial closes must go out
+    // BEFORE the close_remainder, otherwise the whole position closes at
+    // the stale (un-amended) stop.
+    const actions: PlannedAction[] = []
+    for (const leg of filledLegs(paper)) {
+      if (leg.leg <= (exec.legs_closed ?? 0)) continue
+      const legVol = protocolVolumeForQuantity(leg.quantity, symbol)
+      if (legVol.belowMin) continue
+      actions.push({
+        kind: "close_leg",
+        leg: leg.leg,
+        payload: {
+          positionId: Number(args.brokerPosition.positionId),
+          volume: legVol.volumeCents,
         },
-      ],
+        volumeCents: legVol.volumeCents,
+        stopLoss: null,
+        note: null,
+      })
     }
+    actions.push({
+      kind: "close_remainder",
+      leg: null,
+      payload: {
+        positionId: Number(args.brokerPosition.positionId),
+        volume: args.brokerPosition.volumeCents,
+      },
+      volumeCents: args.brokerPosition.volumeCents,
+      stopLoss: null,
+      note: null,
+    })
+    return { ...base, actions }
   }
 
   if (paper.status !== "open" || paper.entry_price == null || paper.quantity == null || paper.quantity <= 0) {
@@ -281,7 +314,11 @@ export function planExecActions(args: {
   // --- Live mirror sync -------------------------------------------------------
   if (!exec.broker_position_id) return skip("MISSING_BROKER_POSITION_ID")
   if (args.brokerPosition === undefined) return skip("RECONCILE_UNAVAILABLE")
-  if (args.brokerPosition == null) return skip("BROKER_POSITION_MISSING")
+  // reconcilePositions returns every OPEN broker position. The paper is still
+  // open but the broker position is gone: the broker's own SL/TP (or a manual
+  // close) exited it intrabar. Record a clean, expected event instead of a
+  // generic error so the operator can see the paper/broker desync explicitly.
+  if (args.brokerPosition == null) return skip("BROKER_CLOSED_EXTERNALLY")
 
   const actions: PlannedAction[] = []
   const notes: string[] = []
@@ -333,6 +370,8 @@ export interface BrokerExecPassSummary {
   actionsSent: number
   dryRunActions: number
   skipped: number
+  /** Late broker fills reconciled from orphan events (timeout-with-fill). */
+  reconciled: number
   errors: string[]
 }
 
@@ -347,10 +386,117 @@ type DbClient = any
 async function upsertExecRow(supabase: DbClient, row: Record<string, unknown>): Promise<void> {
   const { error } = await supabase
     .from("broker_executions")
-    .upsert(row, { onConflict: "paper_position_id" })
+    .upsert({ ...row, updated_at: new Date().toISOString() }, { onConflict: "paper_position_id" })
   if (error) {
     throw new CTraderExecError("EXEC_DB_WRITE_FAILED", 0)
   }
+}
+
+// ---------------------------------------------------------------------------
+// Atomic claim (idempotency gate)
+// ---------------------------------------------------------------------------
+
+export interface ExecClaimResult {
+  claimed: boolean
+  reason: "CLAIMED" | "CLAIM_ALREADY_TAKEN" | "MAX_ATTEMPTS_EXCEEDED" | "NO_ROW"
+  row: BrokerExecutionRow | null
+}
+
+const CLAIM_COLUMNS = [
+  "id",
+  "paper_position_id",
+  "mode",
+  "status",
+  "broker_order_id",
+  "broker_position_id",
+  "legs_closed",
+  "last_stop_sent",
+  "closed_volume_cents",
+  "volume_cents",
+  "attempts",
+  "claim_token",
+] as const
+
+/**
+ * Atomically claim a paper position's broker work BEFORE any broker mutation
+ * is sent. This converts the `broker_executions.paper_position_id` UNIQUE
+ * constraint into a pre-execution gate:
+ *
+ *   - New orders: INSERT ... ON CONFLICT (paper_position_id) DO NOTHING.
+ *     Only the pass whose INSERT returns a row may send the order.
+ *   - Existing rows (sync actions, or a retry of a failed order): an atomic
+ *     UPDATE that takes `claim_token`. `isNewOrder` bounds retries via
+ *     `attempts`; sync claims never increment it.
+ *
+ * Returns CLAIM_ALREADY_TAKEN when another in-flight pass owns the row.
+ */
+export async function claimPaperForExec(
+  supabase: DbClient,
+  paperPositionId: number,
+  token: string,
+  isNewOrder: boolean,
+): Promise<ExecClaimResult> {
+  const nowIso = new Date().toISOString()
+
+  // 1) Insert-first gate for new orders.
+  const inserted = await supabase
+    .from("broker_executions")
+    .insert({
+      paper_position_id: paperPositionId,
+      mode: "live",
+      status: "pending",
+      intended_payload: null,
+      attempts: 1,
+      claim_token: token,
+      updated_at: nowIso,
+    })
+    .select(CLAIM_COLUMNS.join(", "))
+    .onConflict("paper_position_id")
+    .doNothing()
+  if (inserted.error) throw new CTraderExecError("EXEC_DB_CLAIM_FAILED", 0)
+  if (inserted.data?.length) {
+    return { claimed: true, reason: "CLAIMED", row: inserted.data[0] as BrokerExecutionRow }
+  }
+
+  // 2) Row already exists — load it for the attempts gate and claim state.
+  const { data: existing, error: existingError } = await supabase
+    .from("broker_executions")
+    .select("*")
+    .eq("paper_position_id", paperPositionId)
+    .maybeSingle()
+  if (existingError) throw new CTraderExecError("EXEC_DB_CLAIM_FAILED", 0)
+  if (!existing) return { claimed: false, reason: "NO_ROW", row: null }
+
+  if (isNewOrder && Number(existing.attempts ?? 0) >= MAX_EXEC_ATTEMPTS) {
+    return { claimed: false, reason: "MAX_ATTEMPTS_EXCEEDED", row: existing as BrokerExecutionRow }
+  }
+
+  // 3) Atomic claim of the existing row: fresh claim, own reclaim, or stale
+  //    reclaim (a previous pass crashed mid-send). The UPDATE's WHERE is
+  //    evaluated atomically — the first pass to match wins.
+  const patch: Record<string, unknown> = { claim_token: token, status: "pending", updated_at: nowIso }
+  if (isNewOrder) {
+    patch.attempts = Number(existing.attempts ?? 0) + 1
+    patch.intended_payload = null
+  }
+  const staleIso = new Date(Date.now() - STALE_CLAIM_MS).toISOString()
+  const attempts: Array<[string, string, unknown]> = [
+    ["is", "claim_token", null],
+    ["eq", "claim_token", token],
+    ["lt", "updated_at", staleIso],
+  ]
+  for (const [method, column, value] of attempts) {
+    const query: any = supabase
+      .from("broker_executions")
+      .update(patch)
+      .eq("paper_position_id", paperPositionId)
+      .in("status", ["pending", "open", "error", "skipped"])
+    query[method](column, value)
+    const { data, error } = await query.select(CLAIM_COLUMNS.join(", "))
+    if (error) throw new CTraderExecError("EXEC_DB_CLAIM_FAILED", 0)
+    if (data?.length) return { claimed: true, reason: "CLAIMED", row: data[0] as BrokerExecutionRow }
+  }
+  return { claimed: false, reason: "CLAIM_ALREADY_TAKEN", row: existing as BrokerExecutionRow }
 }
 
 function errorCodeOf(error: unknown): string {
@@ -375,6 +521,7 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
     actionsSent: 0,
     dryRunActions: 0,
     skipped: 0,
+    reconciled: 0,
     errors: [],
   }
   if (!config.enabled) {
@@ -394,10 +541,13 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
       .order("id", { ascending: true })
       .limit(100)
     if (papersError) throw new CTraderExecError("EXEC_DB_READ_FAILED", 0)
+    // Load pending/open rows (in-flight or synced positions) AND
+    // error/skipped rows (failed or skipped attempts) so the planner can
+    // bound retries via `attempts` instead of treating them as invisible.
     const { data: execs, error: execsError } = await supabase
       .from("broker_executions")
       .select("*")
-      .in("status", ["pending", "open"])
+      .in("status", ["pending", "open", "error", "skipped"])
       .limit(100)
     if (execsError) throw new CTraderExecError("EXEC_DB_READ_FAILED", 0)
 
@@ -440,6 +590,56 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
 
   summary.items = items.length
   if (items.length === 0) return summary
+
+  // --- Atomic claim phase (live mode only) -----------------------------------
+  // Before any broker socket work, atomically claim every paper position that
+  // needs a NEW ORDER. The INSERT ... ON CONFLICT DO NOTHING gate means two
+  // overlapping passes (cron + manual) can never both send the same order:
+  // only the pass whose INSERT returns a row proceeds. Papers owned by
+  // another in-flight pass are excluded without touching their row.
+  const passToken = randomUUID()
+  const claimedPaperIds = new Set<number>()
+  const excludedPaperIds = new Set<number>()
+  const labelToPaper = new Map<string, number>()
+  if (mode === "live") {
+    for (const item of items) {
+      const paperId = Number(item.paper.id)
+      labelToPaper.set(brokerLabel(config, paperId, paperLabelDescriptor(item.paper)), paperId)
+      if (item.paper.status !== "open") continue
+      // Already mirrored with a live broker position → sync candidate, not a
+      // new order. Sync claims happen per-item before their sends.
+      if (item.exec && item.exec.mode === "live" && item.exec.broker_position_id) continue
+
+      const claim = await claimPaperForExec(supabase, paperId, `${passToken}:${paperId}`, true)
+      if (claim.claimed) {
+        claimedPaperIds.add(paperId)
+        continue
+      }
+      if (claim.reason === "MAX_ATTEMPTS_EXCEEDED") {
+        // Permanent failure: record the terminal error row and exclude.
+        await upsertExecRow(supabase, {
+          paper_position_id: paperId,
+          mode: "live",
+          status: "error",
+          broker_order_id: claim.row?.broker_order_id ?? null,
+          broker_position_id: claim.row?.broker_position_id ?? null,
+          closed_volume_cents: claim.row?.closed_volume_cents ?? 0,
+          legs_closed: claim.row?.legs_closed ?? 0,
+          last_stop_sent: claim.row?.last_stop_sent ?? null,
+          intended_payload: null,
+          last_event: null,
+          error: "MAX_ATTEMPTS_EXCEEDED",
+          claim_token: null,
+        })
+        summary.skipped += 1
+      } else {
+        // CLAIM_ALREADY_TAKEN: another in-flight pass owns this paper. Do not
+        // write anything — its row is mid-flight and our write could clobber it.
+        summary.skipped += 1
+      }
+      excludedPaperIds.add(paperId)
+    }
+  }
 
   // --- Broker session ----------------------------------------------------------
   let session: CTraderExecSession
@@ -494,9 +694,62 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
     let openLiveCount = items.filter((i) => i.exec?.mode === "live" && i.exec?.status === "open").length
     let newOrdersUsed = 0
     let aborted = false
+    // Wall-clock budget: stop starting new network calls once exceeded so the
+    // function stays under Vercel's maxDuration instead of being killed
+    // mid-call (which would lose the broker ids and force a re-send).
+    const deadline = Date.now() + config.timeBudgetMs
+    const sentPositions = new Map<string, number>()
+
+    /**
+     * Consume unsolicited execution events (late fills that arrived after a
+     * local timeout, or second fill reports). A late fill for a timed-out
+     * send means the order DID execute on the broker: reconcile the row to
+     * "open" with the true broker ids so the next pass syncs instead of
+     * re-sending a duplicate order.
+     */
+    const reconcileOrphans = async (): Promise<void> => {
+      for (const orphan of session.takeOrphanEvents()) {
+        const parsed = parseOrphanExecutionEvent(orphan)
+        if (!parsed) continue
+        let paperId = parsed.label ? labelToPaper.get(parsed.label) ?? null : null
+        if (paperId == null && parsed.positionId) {
+          paperId = sentPositions.get(parsed.positionId) ?? null
+        }
+        if (paperId == null) continue
+        const { data: row } = await supabase
+          .from("broker_executions")
+          .select("*")
+          .eq("paper_position_id", paperId)
+          .maybeSingle()
+        if (!row) continue
+        if (row.status === "error" && !row.broker_position_id) {
+          await upsertExecRow(supabase, {
+            paper_position_id: paperId,
+            mode: "live",
+            status: "open",
+            broker_order_id: parsed.orderId != null ? Number(parsed.orderId) : null,
+            broker_position_id: parsed.positionId != null ? Number(parsed.positionId) : null,
+            closed_volume_cents: row.closed_volume_cents ?? 0,
+            legs_closed: row.legs_closed ?? 0,
+            last_stop_sent: row.last_stop_sent ?? null,
+            intended_payload: row.intended_payload ?? null,
+            last_event: { kind: "orphan_reconciled", positionId: parsed.positionId, orderId: parsed.orderId },
+            error: null,
+            claim_token: null,
+          })
+          summary.reconciled += 1
+        }
+      }
+    }
 
     for (const item of items) {
       if (aborted) break
+      if (excludedPaperIds.has(Number(item.paper.id))) continue
+      if (mode === "live" && Date.now() >= deadline) {
+        aborted = true
+        summary.errors.push("TIME_BUDGET_EXCEEDED")
+        break
+      }
       const { paper, exec } = item
       const paperId = Number(paper.id)
       const label = brokerLabel(config, paperId, paperLabelDescriptor(paper))
@@ -543,8 +796,14 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
           legs_closed: exec?.legs_closed ?? 0,
           last_stop_sent: exec?.last_stop_sent ?? null,
           intended_payload: null,
-          last_event: null,
+          // BROKER_CLOSED_EXTERNALLY: the paper is open but the broker
+          // position is gone (broker SL/TP or manual close) — record a
+          // clean, expected event instead of a generic error.
+          last_event: plan.skipReason === "BROKER_CLOSED_EXTERNALLY"
+            ? { kind: "broker_closed_externally" }
+            : null,
           error: plan.skipReason,
+          claim_token: null,
         })
         continue
       }
@@ -561,6 +820,7 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
             last_stop_sent: exec.last_stop_sent ?? null,
             intended_payload: null,
             error: null,
+            claim_token: null,
           })
         }
         continue
@@ -580,11 +840,25 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
           last_stop_sent: exec?.last_stop_sent ?? null,
           last_event: null,
           error: null,
+          claim_token: null,
         })
         continue
       }
 
       // --- Live send -------------------------------------------------------------
+      // Sync-only actions (close_leg / amend_sltp / close_remainder) mutate
+      // an already-open broker position. Claim the row atomically first so two
+      // overlapping passes cannot both close the same leg or remainder.
+      const hasNewOrderAction = plan.actions.some((a) => a.kind === "new_order")
+      if (!hasNewOrderAction) {
+        const syncClaim = await claimPaperForExec(supabase, paperId, `${passToken}:${paperId}`, false)
+        if (!syncClaim.claimed) {
+          summary.skipped += 1
+          summary.errors.push("CLAIM_ALREADY_TAKEN")
+          continue
+        }
+      }
+
       const rowState: Record<string, unknown> = {
         ...rowBase,
         mode: "live",
@@ -596,9 +870,13 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
         legs_closed: exec?.legs_closed ?? 0,
         last_stop_sent: exec?.last_stop_sent ?? null,
         error: null,
+        claim_token: null,
       }
       try {
         for (const action of plan.actions) {
+          if (Date.now() >= deadline) {
+            throw new CTraderExecError("TIME_BUDGET_EXCEEDED", 0)
+          }
           if (action.kind === "new_order") {
             const result = await session.newOrder({
               accountId: account.id,
@@ -625,6 +903,9 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
               executionPrice: result.executionPrice,
               executionType: result.executionType,
             }
+            // Remember the broker position for orphan reconciliation (late
+            // fill events that arrive after this request already resolved).
+            sentPositions.set(String(result.positionId), paperId)
             newOrdersUsed += 1
             openLiveCount += 1
             summary.opened += 1
@@ -664,22 +945,40 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
         }
         if (paper.status === "closed") rowState.status = "closed"
         await upsertExecRow(supabase, rowState)
+        // Consume any late broker events that arrived during this item
+        // (e.g. a second fill report) and reconcile timed-out sends.
+        await reconcileOrphans()
       } catch (error) {
         const code = errorCodeOf(error)
         summary.errors.push(code)
         summary.status = "error"
         try {
-          await upsertExecRow(supabase, { ...rowState, status: "error", error: code })
+          await upsertExecRow(supabase, { ...rowState, status: "error", error: code, claim_token: null })
         } catch {
           // DB write failure is already an operator-visible summary error.
         }
+        // A timeout may have been followed by a late fill on the broker —
+        // reconcile it now so the next pass does not re-send the order.
+        await reconcileOrphans().catch(() => undefined)
         aborted = true
       }
     }
+
+    // Final sweep for late events that arrived after the last item.
+    await reconcileOrphans().catch(() => undefined)
   } catch (error) {
     summary.status = "error"
     const code = errorCodeOf(error)
     if (!summary.errors.includes(code)) summary.errors.push(code)
+    // Release claims held for papers this pass never reached (session-level
+    // failure) so the next pass can reclaim them immediately.
+    for (const paperId of claimedPaperIds) {
+      await supabase
+        .from("broker_executions")
+        .update({ claim_token: null, updated_at: new Date().toISOString() })
+        .eq("paper_position_id", paperId)
+        .catch(() => undefined)
+    }
   } finally {
     await session.close().catch(() => undefined)
   }

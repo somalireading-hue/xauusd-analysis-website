@@ -340,6 +340,10 @@ export interface BrokerExecutionRow {
   intended_payload: unknown
   last_event: unknown
   error: string | null
+  /** Order-send attempts; >= MAX_EXEC_ATTEMPTS fails the position permanently. */
+  attempts: number
+  /** Owns the row for one in-flight pass (atomic claim token). */
+  claim_token: string | null
   created_at?: string
   updated_at?: string
 }

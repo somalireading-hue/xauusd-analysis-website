@@ -963,7 +963,18 @@ export async function runSpotScans(supabase: any, options: Omit<RunOptions, "mar
   // interval would race duplicate orders). Failures here never fail the
   // scan: the pass records broker-side outcomes in broker_executions and
   // we log only the sanitized summary (status + error codes, no payloads).
+  //
+  // Conditional execution: the paper journal only changes when a scan
+  // commits (save_spot_scan). If every interval was skipped, there are no
+  // new paper transitions to mirror, so the pass is not run — this also
+  // avoids opening a broker socket on cycles where nothing changed (and
+  // keeps overlapping cron/manual invocations from stacking passes).
   try {
+    const anyScanOk = results.some((result) => result.status === "ok")
+    if (!anyScanOk) {
+      console.log("[broker-exec]", JSON.stringify({ status: "skipped", reason: "NO_SCAN_WORK" }))
+      return results
+    }
     const brokerExec = await runBrokerExecPass(supabase)
     console.log("[broker-exec]", JSON.stringify({
       status: brokerExec.status,
@@ -973,6 +984,7 @@ export async function runSpotScans(supabase: any, options: Omit<RunOptions, "mar
       actionsSent: brokerExec.actionsSent,
       dryRunActions: brokerExec.dryRunActions,
       skipped: brokerExec.skipped,
+      reconciled: brokerExec.reconciled,
       errors: brokerExec.errors,
     }))
     return results.map((result) => ({ ...result, brokerExec }))
