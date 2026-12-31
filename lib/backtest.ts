@@ -22,6 +22,7 @@ import {
   STOP_ATRS,
   TARGET_R,
   strategyById,
+  type ExitMode,
 } from "./strategies"
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
@@ -188,7 +189,7 @@ function scaleOutTradeError(trade: BacktestTrade, candles: CandleRow[], signal: 
   return null
 }
 
-function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: CandleRow[], interval: string): string | null {
+function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: CandleRow[], interval: string, expectedExitMode?: ExitMode): string | null {
   const spec = strategyById(row.strategy_id)
   if (!spec || !trade || trade.strategy_id !== row.strategy_id || trade.strategy_name !== spec.name ||
       typeof trade.setup_key !== "string" || !trade.setup_key ||
@@ -213,6 +214,11 @@ function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: Can
   if (!positiveFields.every((value) => finite(value) && value > 0)) return "trade execution fields are not positive finite numbers"
   const isScaleOut = trade.exit_mode === "scale_out"
   if (trade.exit_mode != null && trade.exit_mode !== "fixed" && !isScaleOut) return "trade exit mode is invalid"
+  // The requested run mode is authoritative: a stale engine that omits (or
+  // mislabels) exit_mode must not silently save fixed trades as scale-out.
+  if (expectedExitMode && (trade.exit_mode ?? "fixed") !== expectedExitMode) {
+    return "trade exit mode does not match the requested exit mode"
+  }
   if (trade.stop_atrs !== STOP_ATRS || trade.target_r !== (isScaleOut ? SCALE_OUT_RUNNER_TARGET_R : TARGET_R)) {
     return "trade exit assumptions changed"
   }
@@ -277,7 +283,7 @@ function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: Can
   return null
 }
 
-export function accountError(row: StrategyBacktestRow, candles: CandleRow[], interval: string): string | null {
+export function accountError(row: StrategyBacktestRow, candles: CandleRow[], interval: string, expectedExitMode?: ExitMode): string | null {
   if (!row || typeof row !== "object" || !Array.isArray(candles) || candles.length === 0) {
     return "account or candle window is missing"
   }
@@ -299,6 +305,13 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   if (row.excluded_future_candles !== 0) return "account contains future-dated candle exclusions"
   if (!row.assumptions || typeof row.assumptions !== "object" || Array.isArray(row.assumptions)) {
     return "account assumptions are missing"
+  }
+  const assumptionsExitMode = (row.assumptions as Record<string, unknown>).exit_mode
+  if (expectedExitMode === "scale_out" && assumptionsExitMode !== "scale_out") {
+    return "account assumptions do not confirm the requested scale-out exit mode"
+  }
+  if (expectedExitMode === "fixed" && assumptionsExitMode != null && assumptionsExitMode !== "fixed") {
+    return "account assumptions exit mode does not match the requested exit mode"
   }
   const embeddedQuality = (row.assumptions as Record<string, unknown>).data_quality
   if (!embeddedQuality || typeof embeddedQuality !== "object" || Array.isArray(embeddedQuality)) {
@@ -345,7 +358,7 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   for (const trade of row.trades) {
     if (!trade || setupKeys.has(trade.setup_key)) return "duplicate or missing trade setup identity"
     setupKeys.add(trade.setup_key)
-    const error = tradeError(trade, row, candles, interval)
+    const error = tradeError(trade, row, candles, interval, expectedExitMode)
     if (error) return error
   }
   const roundingTolerance = (count: number) => 0.02 + Math.max(1, count) * 0.011

@@ -339,6 +339,23 @@ test("accountError accepts a reconciling scale-out trade and rejects tampered le
   assert.match(accountError({ ...row, trades: [badFraction] } as unknown as StrategyBacktestRow, candles, "1h") ?? "", /fraction/)
 })
 
+test("accountError enforces the requested exit mode (stale-engine guard)", () => {
+  const { row, candles } = scaleOutSavedRow()
+  const soRow = structuredClone(row) as StrategyBacktestRow
+  soRow.assumptions.exit_mode = "scale_out"
+  assert.equal(accountError(soRow, candles, "1h", "scale_out"), null)
+  assert.match(accountError(soRow, candles, "1h", "fixed") ?? "", /exit mode/)
+  // Stale engine: scale-out requested but assumptions carry no exit_mode
+  // (the pre-scale-out Python service) — must fail, not save fixed trades.
+  assert.match(accountError(row, candles, "1h", "scale_out") ?? "", /assumptions/)
+  // Stale engine variant: assumptions claim scale-out but trades omit it.
+  const staleRow = structuredClone(soRow) as StrategyBacktestRow
+  delete (staleRow.trades[0] as unknown as Record<string, unknown>).exit_mode
+  assert.match(accountError(staleRow, candles, "1h", "scale_out") ?? "", /exit mode does not match/)
+  // Legacy fixed saves stay valid when no mode is enforced.
+  assert.equal(accountError(row, candles, "1h"), null)
+})
+
 /* ---------------- replay decoration ---------------- */
 
 test("scaleOutReplayDecor builds stop-path segments, TP slices and leg markers", () => {

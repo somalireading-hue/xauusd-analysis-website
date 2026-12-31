@@ -252,7 +252,7 @@ async function saveSpotBacktestRun(
   // Same fail-closed validation as futures saves: a row that does not
   // reconcile against the exact candles used is never persisted.
   for (const row of rows) {
-    const validationError = accountError(row as unknown as StrategyBacktestRow, candles, interval)
+    const validationError = accountError(row as unknown as StrategyBacktestRow, candles, interval, ctx.exitMode)
     if (validationError) {
       return { saved: false, error: `validation failed for ${row.strategy_id}: ${validationError}; nothing saved` }
     }
