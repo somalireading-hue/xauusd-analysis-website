@@ -5,6 +5,8 @@ import {
   CTraderExecError,
   CTraderExecSession,
   CTRADER_DEMO_WS_HOST,
+  CTRADER_SANDBOX_WS_HOST,
+  resolveExecHost,
   EXEC_PAYLOAD,
   pickExecAccount,
   protocolVolumeForQuantity,
@@ -361,7 +363,7 @@ test("readBrokerExecConfig: disabled unless CTRADER_EXEC_ENABLED=1, dry-run unle
   assert.equal(readBrokerExecConfig({ CTRADER_EXEC_ENABLED: "1", CTRADER_EXEC_MAX_NEW_PER_PASS: "99" }).maxNewPerPass, 20)
 })
 
-test("exec session refuses any non-demo host", () => {
+test("exec session refuses live hosts but allows sandbox", () => {
   assert.throws(
     () =>
       new CTraderExecSession(
@@ -370,8 +372,26 @@ test("exec session refuses any non-demo host", () => {
           throw new Error("unused")
         },
       ),
-    (error: unknown) => error instanceof CTraderExecError && error.code === "EXEC_DEMO_HOST_ONLY",
+    (error: unknown) => error instanceof CTraderExecError && error.code === "EXEC_HOST_NOT_ALLOWED",
   )
+  const sandbox = new CTraderExecSession(
+    { host: CTRADER_SANDBOX_WS_HOST, clientId: "a", clientSecret: "b", accessToken: "t" },
+    () => {
+      throw new Error("unused")
+    },
+  )
+  assert.ok(sandbox)
+})
+
+test("resolveExecHost: demo default, sandbox selectable, live/garbage refused", () => {
+  assert.equal(resolveExecHost(undefined), CTRADER_DEMO_WS_HOST)
+  assert.equal(resolveExecHost(""), CTRADER_DEMO_WS_HOST)
+  assert.equal(resolveExecHost("demo"), CTRADER_DEMO_WS_HOST)
+  assert.equal(resolveExecHost(" sandbox "), CTRADER_SANDBOX_WS_HOST)
+  assert.equal(resolveExecHost(CTRADER_SANDBOX_WS_HOST), CTRADER_SANDBOX_WS_HOST)
+  assert.throws(() => resolveExecHost("wss://live.ctraderapi.com:5036"), /EXEC_HOST_NOT_ALLOWED/)
+  assert.throws(() => resolveExecHost("live"), /EXEC_HOST_NOT_ALLOWED/)
+  assert.throws(() => resolveExecHost("https://example.com"), /EXEC_HOST_NOT_ALLOWED/)
 })
 
 test("pickExecAccount: demo-only selection rules", () => {
@@ -660,11 +680,15 @@ test("planner: closed paper closes broker remainder; absent broker is terminal/m
 
 /* ------------------------------------------------------------------ engine */
 
-function makeEngineDeps(script: BrokerScriptOptions, env: Record<string, string | undefined>) {
+function makeEngineDeps(
+  script: BrokerScriptOptions,
+  env: Record<string, string | undefined>,
+  expectedHost: string = CTRADER_DEMO_WS_HOST,
+) {
   const db = new FakeDb()
   const sockets: FakeSocket[] = []
   const sessionFactory = (url: string) => {
-    assert.equal(url, CTRADER_DEMO_WS_HOST)
+    assert.equal(url, expectedHost)
     const socket = new FakeSocket(brokerResponder(script))
     sockets.push(socket)
     return socket
@@ -782,6 +806,19 @@ test("engine: expired access token triggers one refresh and retry", async () => 
   const authMsgs = sockets[0].sent.filter((m) => m.payloadType === EXEC_PAYLOAD.ACCOUNT_AUTH_REQ)
   assert.equal(authMsgs.length, 2)
   assert.equal(authMsgs[1].payload.accessToken, "tok2")
+})
+
+test("engine dry-run on sandbox host: CTRADER_EXEC_HOST selects the sandbox endpoint", async () => {
+  const { db, sockets, deps } = makeEngineDeps(
+    {},
+    { ...EXEC_ENV, CTRADER_EXEC_HOST: "sandbox" },
+    CTRADER_SANDBOX_WS_HOST,
+  )
+  db.tables.paper_positions.push(paperRow())
+  const summary = await runBrokerExecPass(db, deps)
+  assert.equal(summary.status, "ok")
+  assert.equal(summary.dryRunActions, 1)
+  assert.equal(sockets.length, 1)
 })
 
 test("engine: a broker order error aborts the pass and records the failed row", async () => {

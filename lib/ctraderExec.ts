@@ -29,12 +29,37 @@
  *     from ProtoOAGetAccountsByTokenRes entries (isLive), exactly like the
  *     candle transport's account picker.
  *
- * DEMO LOCK: the only legal host is the demo endpoint. The constructor
- * refuses any other host, and the engine additionally asserts the picked
- * account reports isLive === false before anything is sent.
+ * NON-LIVE LOCK: only the demo and sandbox endpoints are legal hosts
+ * (selectable via CTRADER_EXEC_HOST=demo|sandbox). The constructor refuses
+ * every other host — including live — and the engine additionally asserts
+ * the picked account reports isLive === false before anything is sent.
+ * Sandbox-app tokens (openapi.ctrader.com "Sandbox" apps) authenticate
+ * against the sandbox host; production-app tokens against demo accounts.
  */
 
 export const CTRADER_DEMO_WS_HOST = "wss://demo.ctraderapi.com:5036"
+export const CTRADER_SANDBOX_WS_HOST = "wss://sandbox.ctraderapi.com:5036"
+
+/** The only legal execution hosts. Live endpoints can never appear here. */
+export const EXEC_WS_HOSTS = {
+  demo: CTRADER_DEMO_WS_HOST,
+  sandbox: CTRADER_SANDBOX_WS_HOST,
+} as const
+
+export type ExecHostName = keyof typeof EXEC_WS_HOSTS
+
+/**
+ * Resolve CTRADER_EXEC_HOST ("demo" | "sandbox", or a full allowlisted URL;
+ * unset defaults to demo). Anything else — above all a live endpoint —
+ * throws. Fail-closed by construction.
+ */
+export function resolveExecHost(value?: string | null): string {
+  const v = (value ?? "").trim().toLowerCase()
+  if (v === "" || v === "demo") return CTRADER_DEMO_WS_HOST
+  if (v === "sandbox") return CTRADER_SANDBOX_WS_HOST
+  if (v === CTRADER_DEMO_WS_HOST || v === CTRADER_SANDBOX_WS_HOST) return v
+  throw new CTraderExecError("EXEC_HOST_NOT_ALLOWED", 0)
+}
 
 /** OAuth token endpoint (used only when an access token has expired). */
 export const CTRADER_TOKEN_URL = "https://openapi.ctrader.com/apps/token"
@@ -370,9 +395,9 @@ export class CTraderExecSession {
   private heartbeat: ReturnType<typeof setInterval> | null = null
 
   constructor(opts: CTraderExecSessionOptions, factory: SocketFactory = defaultSocketFactory) {
-    if (opts.host !== CTRADER_DEMO_WS_HOST) {
+    if (opts.host !== CTRADER_DEMO_WS_HOST && opts.host !== CTRADER_SANDBOX_WS_HOST) {
       // Defense in depth: this client must never be pointed at a live host.
-      throw new CTraderExecError("EXEC_DEMO_HOST_ONLY", 0)
+      throw new CTraderExecError("EXEC_HOST_NOT_ALLOWED", 0)
     }
     this.opts = opts
     this.factory = factory
@@ -882,7 +907,7 @@ export function createExecSessionFromEnv(
   const credentials = readExecCredentials(env)
   const session = new CTraderExecSession(
     {
-      host: CTRADER_DEMO_WS_HOST,
+      host: resolveExecHost(env.CTRADER_EXEC_HOST),
       clientId: credentials.clientId,
       clientSecret: credentials.clientSecret,
       accessToken: credentials.accessToken,
