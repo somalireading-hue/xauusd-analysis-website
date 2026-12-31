@@ -589,6 +589,7 @@ export function emptySpotLabData(error: string | null): SpotLabData {
     lastCandleClose: null,
     lastM1At: null,
     scans: [],
+    scanHistory: { "1h": [], "4h": [] },
     gapWarning: null,
     warnings: error ? [error] : [],
     positions: [],
@@ -636,7 +637,21 @@ export function spotLabWarnings(input: {
   return warnings
 }
 
-async function latestSpotLabScans(supabase: any, interval: string): Promise<{ scans: SpotLabScan[]; error: string | null }> {
+const toSpotLabScan = (interval: string, row: ScanRunRow, previous: ScanRunRow | null, lastPingAt: string | null): SpotLabScan => ({
+  interval,
+  status: row.status,
+  startedAt: row.started_at ?? null,
+  finishedAt: row.finished_at ?? row.created_at ?? null,
+  previousFinishedAt: previous?.finished_at ?? previous?.created_at ?? null,
+  lastPingAt,
+  error: row.error ?? null,
+  setups: Array.isArray(row.strategy_setups) ? row.strategy_setups : [],
+})
+
+async function latestSpotLabScans(
+  supabase: any,
+  interval: string,
+): Promise<{ scans: SpotLabScan[]; history: SpotLabScan[]; error: string | null }> {
   const { data, error } = await supabase
     .from("scan_runs")
     .select("*")
@@ -645,28 +660,27 @@ async function latestSpotLabScans(supabase: any, interval: string): Promise<{ sc
     .eq("source", MARKET_SOURCE)
     .order("finished_at", { ascending: false })
     .order("id", { ascending: false })
-    .limit(6)
-  if (error) return { scans: [], error: error.message }
+    .limit(16)
+  if (error) return { scans: [], history: [], error: error.message }
   const rows = ((data ?? []) as ScanRunRow[]).filter(
     (row) => row.symbol === MARKET_SYMBOL && row.interval === interval && row.source === MARKET_SOURCE,
   )
-  if (!rows.length) return { scans: [], error: null }
+  if (!rows.length) return { scans: [], history: [], error: null }
   // Claimed scans ("ok"/"error") carry the setups; "skipped" rows are the
   // 15-minute scheduler pings between new candles (cadence heartbeat only).
   const claimed = rows.filter((row) => row.status !== "skipped")
   const shown = claimed[0] ?? rows[0]
   const previousClaimed = claimed[1] ?? null
+  const lastPingAt = rows[0].finished_at ?? rows[0].created_at ?? null
+  // Recent claimed scans (newest first) for the Forward Testing scan monitor:
+  // each keeps its setups so the UI can show the SWEEP/BOS/CHOCH lights and
+  // the exact rejection reasons of every recent scan.
+  const history = claimed.slice(0, 8).map((row, index) =>
+    toSpotLabScan(interval, row, claimed[index + 1] ?? null, lastPingAt),
+  )
   return {
-    scans: [{
-      interval,
-      status: shown.status,
-      startedAt: shown.started_at ?? null,
-      finishedAt: shown.finished_at ?? shown.created_at ?? null,
-      previousFinishedAt: previousClaimed?.finished_at ?? previousClaimed?.created_at ?? null,
-      lastPingAt: rows[0].finished_at ?? rows[0].created_at ?? null,
-      error: shown.error ?? null,
-      setups: Array.isArray(shown.strategy_setups) ? shown.strategy_setups : [],
-    }],
+    scans: [toSpotLabScan(interval, shown, previousClaimed, lastPingAt)],
+    history,
     error: null,
   }
 }
@@ -778,6 +792,10 @@ export async function getSpotLabDataWithClient(supabase: any): Promise<SpotLabDa
     gapWarning = { at, detail }
   }
 
+  const scanHistory: Record<"1h" | "4h", SpotLabScan[]> = {
+    "1h": scanResults[0]?.history ?? [],
+    "4h": scanResults[1]?.history ?? [],
+  }
   const positions = positionsByInterval.flatMap((result) => result.rows)
   const accounts = accountsByInterval.flatMap((result) => result.rows)
   const backtestRuns = {
@@ -794,6 +812,7 @@ export async function getSpotLabDataWithClient(supabase: any): Promise<SpotLabDa
     lastCandleClose: Number.isFinite(lastCandleClose) ? lastCandleClose : null,
     lastM1At,
     scans,
+    scanHistory,
     gapWarning,
     warnings: spotLabWarnings({ nowMs: now, lastCandleAt, lastM1At, scans, gapWarning }),
     positions,

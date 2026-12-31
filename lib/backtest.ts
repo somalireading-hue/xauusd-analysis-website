@@ -13,11 +13,16 @@ import {
   intervalSeconds,
   MIN_RANK_TRADES,
   RISK_PCT,
+  SCALE_OUT_LEG_FRACTIONS,
+  SCALE_OUT_LEG_TARGETS_R,
+  SCALE_OUT_POST_LEG1_STOP_R,
+  SCALE_OUT_RUNNER_TARGET_R,
   SLIPPAGE_PCT,
   STARTING_EQUITY,
   STOP_ATRS,
   TARGET_R,
   strategyById,
+  type ExitMode,
 } from "./strategies"
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
@@ -33,7 +38,158 @@ function pnlNear(a: number, b: number) {
   return Math.abs(a - b) <= 0.06 + Math.abs(b) * 0.00002
 }
 
-function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: CandleRow[], interval: string): string | null {
+/**
+ * Scale-out leg validation (exit_mode="scale_out"): 50% at +1R with the stop
+ * tightened to -0.5R, 25% at +2R with the stop at break-even (entry + the
+ * slippage buffer), 25% runner to +3R or the current stop. Mirrors the
+ * Python engine's accounting identities: every leg's P&L reconciles to its
+ * fill, realized P&L is the leg sum, a closed trade's exit price is the
+ * quantity-weighted leg average, and an open trade marks only the remaining
+ * quantity (banked legs already sit in equity).
+ */
+function scaleOutTradeError(trade: BacktestTrade, candles: CandleRow[], signal: number, entry: number, direction: number): string | null {
+  const stopDistance = STOP_ATRS * trade.atr
+  const initialStop = trade.entry_price - direction * stopDistance
+  const legTargets = SCALE_OUT_LEG_TARGETS_R.map((r) => trade.entry_price + direction * stopDistance * r)
+  const postLeg1Stop = trade.entry_price - direction * SCALE_OUT_POST_LEG1_STOP_R * stopDistance
+  const breakEvenStop = trade.entry_price * (1 + direction * SLIPPAGE_PCT)
+  if (!finite(trade.initial_stop_price) || !near(trade.initial_stop_price, initialStop, 0.002)) return "scale-out initial stop does not match ATR assumptions"
+  const levelFields: Array<[number | null | undefined, number]> = [
+    [trade.leg1_target_price, legTargets[0]],
+    [trade.leg2_target_price, legTargets[1]],
+    [trade.leg3_target_price, legTargets[2]],
+  ]
+  for (const [value, expected] of levelFields) {
+    if (!finite(value) || !near(value, expected, 0.002)) return "scale-out leg target does not match its R multiple"
+  }
+  const legs = Array.isArray(trade.legs) ? trade.legs : null
+  if (!legs || legs.length === 0 || legs.length > 3) return "scale-out trade has malformed legs"
+  const adjustments = Array.isArray(trade.stop_adjustments) ? trade.stop_adjustments : null
+  if (!adjustments) return "scale-out trade has malformed stop adjustments"
+
+  const candleAt = (time: string | null | undefined) => {
+    const sec = candleSeconds(time)
+    return sec > 0 ? candles.find((candle) => candleSeconds(candle.time) === sec) : undefined
+  }
+  const stopAfter = (filledTargetLegs: number) =>
+    filledTargetLegs === 0 ? initialStop : filledTargetLegs === 1 ? postLeg1Stop : breakEvenStop
+
+  let filledQuantity = 0
+  let realized = 0
+  let targetLegsFilled = 0
+  let previousLegSeconds = entry
+  for (let i = 0; i < legs.length; i += 1) {
+    const leg = legs[i]
+    if (!leg || leg.leg !== i + 1 || !finite(leg.quantity) || leg.quantity <= 0 ||
+        !finite(leg.exit_price) || leg.exit_price <= 0 || !finite(leg.pnl) || !finite(leg.pnl_r) ||
+        !["stop", "target", "gap-stop", "gap-target"].includes(leg.exit_reason ?? "")) {
+      return "scale-out leg fields are malformed"
+    }
+    const legCandle = candleAt(leg.exit_time)
+    const legSeconds = candleSeconds(leg.exit_time)
+    if (!legCandle || legSeconds < entry || legSeconds < previousLegSeconds) return "scale-out leg exit is outside the trade window"
+    previousLegSeconds = legSeconds
+    const isRemainderFill = leg.exit_reason === "stop" || leg.exit_reason === "gap-stop"
+    const expectedFraction = isRemainderFill
+      ? 1 - filledQuantity / trade.quantity
+      : SCALE_OUT_LEG_FRACTIONS[i]
+    if (expectedFraction == null || !near(leg.fraction, expectedFraction, 0.0011)) return "scale-out leg fraction does not match the scale-out plan"
+    if (leg.target_price != null && !near(leg.target_price, legTargets[i], 0.002)) return "scale-out leg target price is inconsistent"
+    const rawExit = leg.exit_price / (1 - direction * SLIPPAGE_PCT)
+    if (leg.exit_reason === "target") {
+      if (!near(rawExit, legTargets[i], 0.002)) return "scale-out target leg did not fill at its target"
+      targetLegsFilled += 1
+    } else if (leg.exit_reason === "gap-target") {
+      if (!near(rawExit, legCandle.open, 0.00021)) return "scale-out gap-target leg did not fill at the slipped open"
+      targetLegsFilled += 1
+    } else if (leg.exit_reason === "stop") {
+      if (!near(rawExit, stopAfter(targetLegsFilled), 0.002)) return "scale-out stop leg did not fill at the stop then in effect"
+    } else if (!near(rawExit, legCandle.open, 0.00021)) {
+      return "scale-out gap-stop leg did not fill at the slipped open"
+    }
+    const legPnl = direction * (leg.exit_price - trade.entry_price) * leg.quantity
+    if (!pnlNear(leg.pnl, legPnl) || !near(leg.pnl_r, legPnl / trade.risk_amount, 0.0021)) return "scale-out leg P&L does not reconcile to its fill"
+    filledQuantity += leg.quantity
+    realized += leg.pnl
+    if (filledQuantity > trade.quantity * 1.0001) return "scale-out legs exceed the original quantity"
+  }
+
+  // Stop adjustments must be exactly the tightenings the target-leg fills imply.
+  const expectedAdjustments: Array<{ to: number; time: string | null }> = []
+  {
+    let seen = 0
+    for (const leg of legs) {
+      if (leg.exit_reason === "target" || leg.exit_reason === "gap-target") {
+        seen += 1
+        if (seen === 1) expectedAdjustments.push({ to: postLeg1Stop, time: leg.exit_time })
+        if (seen === 2) expectedAdjustments.push({ to: breakEvenStop, time: leg.exit_time })
+      }
+    }
+  }
+  if (adjustments.length !== expectedAdjustments.length) return "scale-out stop adjustments do not match its leg fills"
+  for (let i = 0; i < adjustments.length; i += 1) {
+    const adj = adjustments[i]
+    if (!adj || !finite(adj.from_price) || !finite(adj.to_price) ||
+        !near(adj.to_price, expectedAdjustments[i].to, 0.002) ||
+        candleSeconds(adj.time) !== candleSeconds(expectedAdjustments[i].time)) {
+      return "scale-out stop adjustment does not match the expected tightening"
+    }
+  }
+  const expectedCurrentStop = adjustments.length ? adjustments[adjustments.length - 1].to_price : initialStop
+  if (!finite(trade.current_stop_price) || !near(trade.current_stop_price, expectedCurrentStop, 0.002)) return "scale-out current stop does not match its adjustments"
+  if (!finite(trade.realized_pnl) || !pnlNear(trade.realized_pnl, realized) ||
+      !finite(trade.realized_r) || !near(trade.realized_r, realized / trade.risk_amount, 0.0021)) {
+    return "scale-out realized P&L does not reconcile to its legs"
+  }
+
+  if (trade.status === "open") {
+    if (trade.exit_time != null || trade.exit_price != null || trade.exit_reason != null || trade.pnl != null || trade.pnl_r != null) {
+      return "open scale-out trade contains realized exit fields"
+    }
+    if (filledQuantity >= trade.quantity) return "open scale-out trade has no remaining quantity"
+    if (!finite(trade.mark_price) || trade.mark_price <= 0 || !finite(trade.unrealized_pnl) || !finite(trade.unrealized_r)) {
+      return "open scale-out trade is missing mark-to-market fields"
+    }
+    const evaluated = candleSeconds(trade.last_evaluated_time)
+    const markCandle = candles.find((candle) => candleSeconds(candle.time) === evaluated)
+    if (evaluated < entry || !markCandle) return "open scale-out trade was evaluated outside the validated candle window"
+    if (!near(trade.mark_price, markCandle.close, 0.00011)) return "open scale-out trade mark does not match its last closed candle"
+    const remaining = trade.quantity - filledQuantity
+    const priceDelta = direction * (trade.mark_price - trade.entry_price)
+    if (!pnlNear(trade.unrealized_pnl, priceDelta * remaining) ||
+        !near(trade.unrealized_r, (realized + trade.unrealized_pnl) / trade.risk_amount, 0.0021)) {
+      return "open scale-out mark-to-market P&L does not reconcile"
+    }
+    return null
+  }
+
+  const exit = candleSeconds(trade.exit_time)
+  const exitCandle = candles.find((candle) => candleSeconds(candle.time) === exit)
+  if (exit < entry || !exitCandle || !finite(trade.exit_price) || trade.exit_price <= 0 ||
+      !finite(trade.pnl) || !finite(trade.pnl_r) ||
+      !["stop", "target", "gap-stop", "gap-target"].includes(trade.exit_reason ?? "")) {
+    return "closed scale-out trade has malformed exit fields"
+  }
+  if (candleSeconds(trade.last_evaluated_time) !== exit) return "closed scale-out trade evaluation time does not match its exit candle"
+  if (!finite(trade.mark_price) || !near(trade.mark_price, exitCandle.close, 0.00011) ||
+      !finite(trade.unrealized_pnl) || !finite(trade.unrealized_r) ||
+      Math.abs(trade.unrealized_pnl) > 0.0001 || Math.abs(trade.unrealized_r) > 0.0001) {
+    return "closed scale-out trade retains open mark-to-market fields"
+  }
+  if (!near(filledQuantity, trade.quantity, trade.quantity * 0.0001 + 1e-9)) return "closed scale-out legs do not sum to the original quantity"
+  const weightedExit = legs.reduce((sum, leg) => sum + leg.exit_price * leg.quantity, 0) / filledQuantity
+  if (!near(trade.exit_price, weightedExit, 0.002)) return "closed scale-out exit price is not the quantity-weighted leg average"
+  if (candleSeconds(legs[legs.length - 1].exit_time) !== exit || legs[legs.length - 1].exit_reason !== trade.exit_reason) {
+    return "closed scale-out exit does not match its final leg"
+  }
+  if (!pnlNear(trade.pnl, realized) || !near(trade.pnl_r, realized / trade.risk_amount, 0.0021)) {
+    return "closed scale-out P&L does not reconcile to its legs"
+  }
+  void signal
+  return null
+}
+
+function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: CandleRow[], interval: string, expectedExitMode?: ExitMode): string | null {
   const spec = strategyById(row.strategy_id)
   if (!spec || !trade || trade.strategy_id !== row.strategy_id || trade.strategy_name !== spec.name ||
       typeof trade.setup_key !== "string" || !trade.setup_key ||
@@ -56,12 +212,21 @@ function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: Can
   if (!signalCandle || !entryCandle) return "trade timestamp is outside the validated candle window"
   const positiveFields = [trade.atr, trade.entry_price, trade.stop_price, trade.target_price, trade.quantity, trade.equity_before, trade.risk_amount]
   if (!positiveFields.every((value) => finite(value) && value > 0)) return "trade execution fields are not positive finite numbers"
-  if (trade.stop_atrs !== STOP_ATRS || trade.target_r !== TARGET_R) return "trade exit assumptions changed"
+  const isScaleOut = trade.exit_mode === "scale_out"
+  if (trade.exit_mode != null && trade.exit_mode !== "fixed" && !isScaleOut) return "trade exit mode is invalid"
+  // The requested run mode is authoritative: a stale engine that omits (or
+  // mislabels) exit_mode must not silently save fixed trades as scale-out.
+  if (expectedExitMode && (trade.exit_mode ?? "fixed") !== expectedExitMode) {
+    return "trade exit mode does not match the requested exit mode"
+  }
+  if (trade.stop_atrs !== STOP_ATRS || trade.target_r !== (isScaleOut ? SCALE_OUT_RUNNER_TARGET_R : TARGET_R)) {
+    return "trade exit assumptions changed"
+  }
   const direction = trade.direction === "bullish" ? 1 : -1
   const expectedEntry = entryCandle.open * (1 + direction * SLIPPAGE_PCT)
   if (!near(trade.entry_price, expectedEntry, 0.00011)) return "trade entry fill does not match candle open and slippage"
   const expectedStop = trade.entry_price - direction * STOP_ATRS * trade.atr
-  const expectedTarget = trade.entry_price + direction * STOP_ATRS * trade.atr * TARGET_R
+  const expectedTarget = trade.entry_price + direction * STOP_ATRS * trade.atr * (isScaleOut ? SCALE_OUT_RUNNER_TARGET_R : TARGET_R)
   // ATR and entry are rounded in the JSON trade contract; allow that rounding.
   if (!near(trade.stop_price, expectedStop, 0.002) || !near(trade.target_price, expectedTarget, 0.002)) {
     return "trade stop/target does not match its ATR assumptions"
@@ -69,6 +234,9 @@ function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: Can
   if (!near(trade.risk_amount, trade.equity_before * RISK_PCT, 0.031)) return "trade risk amount does not match account equity"
   const expectedQuantity = trade.risk_amount / Math.max(STOP_ATRS * trade.atr + SLIPPAGE_PCT * trade.stop_price, 1e-12)
   if (!nearRelative(trade.quantity, expectedQuantity)) return "trade quantity does not match round-trip risk sizing"
+  if (isScaleOut) {
+    return scaleOutTradeError(trade, candles, signal, entry, direction)
+  }
 
   if (trade.status === "open") {
     if (trade.exit_time != null || trade.exit_price != null || trade.exit_reason != null || trade.pnl != null || trade.pnl_r != null) {
@@ -115,7 +283,7 @@ function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: Can
   return null
 }
 
-export function accountError(row: StrategyBacktestRow, candles: CandleRow[], interval: string): string | null {
+export function accountError(row: StrategyBacktestRow, candles: CandleRow[], interval: string, expectedExitMode?: ExitMode): string | null {
   if (!row || typeof row !== "object" || !Array.isArray(candles) || candles.length === 0) {
     return "account or candle window is missing"
   }
@@ -137,6 +305,13 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   if (row.excluded_future_candles !== 0) return "account contains future-dated candle exclusions"
   if (!row.assumptions || typeof row.assumptions !== "object" || Array.isArray(row.assumptions)) {
     return "account assumptions are missing"
+  }
+  const assumptionsExitMode = (row.assumptions as Record<string, unknown>).exit_mode
+  if (expectedExitMode === "scale_out" && assumptionsExitMode !== "scale_out") {
+    return "account assumptions do not confirm the requested scale-out exit mode"
+  }
+  if (expectedExitMode === "fixed" && assumptionsExitMode != null && assumptionsExitMode !== "fixed") {
+    return "account assumptions exit mode does not match the requested exit mode"
   }
   const embeddedQuality = (row.assumptions as Record<string, unknown>).data_quality
   if (!embeddedQuality || typeof embeddedQuality !== "object" || Array.isArray(embeddedQuality)) {
@@ -183,7 +358,7 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   for (const trade of row.trades) {
     if (!trade || setupKeys.has(trade.setup_key)) return "duplicate or missing trade setup identity"
     setupKeys.add(trade.setup_key)
-    const error = tradeError(trade, row, candles, interval)
+    const error = tradeError(trade, row, candles, interval, expectedExitMode)
     if (error) return error
   }
   const roundingTolerance = (count: number) => 0.02 + Math.max(1, count) * 0.011

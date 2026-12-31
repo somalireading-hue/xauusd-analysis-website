@@ -7,6 +7,7 @@ the next candle's open.  This avoids using future candles to create a setup.
 from __future__ import annotations
 
 import datetime
+import inspect
 import math
 from typing import Any, Callable
 
@@ -22,7 +23,16 @@ from lib.strategy_rules import (
     STOP_ATRS,
     STRATEGIES,
     TARGET_R,
+    signal_fresh_bars,
 )
+
+EXIT_MODES = ("fixed", "scale_out")
+# Scale-out ("proven runner") legs: fraction of the original quantity out at
+# each target. After leg 1 the stop tightens to -0.5R; after leg 2 it moves
+# to break-even (entry plus the slippage buffer). Leg 3 is the runner.
+SCALE_OUT_LEG_FRACTIONS = (0.50, 0.25, 0.25)
+SCALE_OUT_LEG_TARGETS_R = (1.0, 2.0, 3.0)
+SCALE_OUT_POST_LEG1_STOP_R = 0.5
 
 
 def _iso(value) -> str | None:
@@ -60,9 +70,10 @@ def _timestamp(value):
         return None
 
 
-def _new_state(spec: dict[str, Any]) -> dict[str, Any]:
+def _new_state(spec: dict[str, Any], exit_mode: str = "fixed") -> dict[str, Any]:
     return {
         "spec": spec,
+        "exit_mode": exit_mode,
         "equity": STARTING_EQUITY,
         "peak": STARTING_EQUITY,
         "max_drawdown": 0.0,
@@ -139,6 +150,25 @@ def _activate(state: dict[str, Any], setup: dict[str, Any], df: pd.DataFrame, ba
         "pnl": None,
         "pnl_r": None,
     }
+    if state.get("exit_mode") == "scale_out":
+        position.update(
+            {
+                "exit_mode": "scale_out",
+                "initial_stop_price": stop,
+                "current_stop_price": stop,
+                "leg1_target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[0],
+                "leg2_target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[1],
+                "leg3_target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[2],
+                "target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[2],
+                "legs": [],
+                "stop_adjustments": [],
+                "realized_pnl": 0.0,
+                "realized_r": 0.0,
+                "remaining_quantity": quantity,
+            }
+        )
+    else:
+        position["exit_mode"] = "fixed"
     # Mark at the raw opening price immediately: adverse entry slippage is a
     # real open loss, not something to hide until the bar closes.
     price_delta = direction * (raw_entry - entry)
@@ -403,6 +433,9 @@ def _evaluate_bar(state: dict[str, Any], df: pd.DataFrame, bar_index: int, inter
     position = state["open"]
     if position is None:
         return
+    if position.get("exit_mode") == "scale_out":
+        _evaluate_bar_scale_out(state, df, bar_index, interval)
+        return
     direction = 1 if position["direction"] == "bullish" else -1
     open_price = float(df["open"].iloc[bar_index])
     high = float(df["high"].iloc[bar_index])
@@ -471,6 +504,179 @@ def _evaluate_bar(state: dict[str, Any], df: pd.DataFrame, bar_index: int, inter
     _update_drawdown(state)
 
 
+def _evaluate_bar_scale_out(state: dict[str, Any], df: pd.DataFrame, bar_index: int, interval: str = "1h") -> None:
+    """Scale-out bar evaluation: 50% @ +1R, 25% @ +2R, 25% runner @ +3R.
+
+    Leg fills bank realized P&L into equity immediately; the stop tightens to
+    -0.5R after leg 1 and to break-even (entry plus the slippage buffer)
+    after leg 2; the runner exits at +3R or the current stop. Intrabar order
+    is deterministic and conservative, mirroring the fixed engine: a
+    gap-through-stop at the open first, then legs the open already gaps
+    through (filled at the slipped open), then the stop-first test for the
+    rest of the bar, then intrabar leg fills with the adjusted stop
+    re-tested after each fill. ``unrealized_*`` covers the remaining
+    quantity only; ``realized_pnl`` is already inside equity.
+    """
+    position = state["open"]
+    direction = 1 if position["direction"] == "bullish" else -1
+    open_price = float(df["open"].iloc[bar_index])
+    high = float(df["high"].iloc[bar_index])
+    low = float(df["low"].iloc[bar_index])
+    close = float(df["close"].iloc[bar_index])
+    entry = float(position["entry_price"])
+    stop_distance = STOP_ATRS * float(position["atr"])
+    risk_amount = float(position["risk_amount"])
+    original_quantity = float(position["quantity"])
+
+    def stop_touched(level: float) -> bool:
+        return low <= level if direction == 1 else high >= level
+
+    def target_touched(level: float) -> bool:
+        return high >= level if direction == 1 else low <= level
+
+    def record_fill(raw_price: float, reason: str, quantity: float, target_price: float | None = None) -> None:
+        exit_price = raw_price * (1 - direction * SLIPPAGE_PCT)
+        leg_pnl = direction * (exit_price - entry) * quantity
+        position["legs"].append(
+            {
+                "leg": len(position["legs"]) + 1,
+                "fraction": round(quantity / original_quantity, 6) if original_quantity else 0.0,
+                "quantity": quantity,
+                "target_price": target_price,
+                "exit_time": _time_at(df, bar_index),
+                "exit_price": exit_price,
+                "exit_reason": reason,
+                "pnl": leg_pnl,
+                "pnl_r": leg_pnl / risk_amount if risk_amount else 0.0,
+            }
+        )
+        position["realized_pnl"] = float(position.get("realized_pnl") or 0.0) + leg_pnl
+        position["realized_r"] = position["realized_pnl"] / risk_amount if risk_amount else 0.0
+        position["remaining_quantity"] = max(0.0, float(position["remaining_quantity"]) - quantity)
+        state["equity"] = float(state["equity"]) + leg_pnl
+
+    def adjust_stop(new_stop: float, reason: str) -> None:
+        old_stop = float(position["current_stop_price"])
+        if (direction == 1 and new_stop <= old_stop) or (direction == -1 and new_stop >= old_stop):
+            return
+        position["current_stop_price"] = new_stop
+        position["stop_adjustments"].append(
+            {"time": _time_at(df, bar_index), "from_price": old_stop, "to_price": new_stop, "reason": reason}
+        )
+
+    def apply_leg_stop(leg_number: int) -> None:
+        if leg_number == 1:
+            adjust_stop(entry - direction * SCALE_OUT_POST_LEG1_STOP_R * stop_distance, "leg1-filled")
+        elif leg_number == 2:
+            adjust_stop(entry * (1 + direction * SLIPPAGE_PCT), "leg2-filled")
+
+    def finish(reason: str) -> None:
+        filled_quantity = sum(float(leg["quantity"]) for leg in position["legs"])
+        weighted_exit = (
+            sum(float(leg["exit_price"]) * float(leg["quantity"]) for leg in position["legs"]) / filled_quantity
+            if filled_quantity > 0
+            else entry
+        )
+        position.update(
+            {
+                "status": "closed",
+                "exit_time": _time_at(df, bar_index),
+                "exit_price": weighted_exit,
+                "exit_reason": reason,
+                "pnl": float(position["realized_pnl"]),
+                "pnl_r": float(position["realized_pnl"]) / risk_amount if risk_amount else 0.0,
+                "mark_price": close,
+                "unrealized_pnl": 0.0,
+                "unrealized_r": 0.0,
+                "last_evaluated_time": _time_at(df, bar_index),
+            }
+        )
+        position.update(_best_exit_fields(position, df, bar_index, interval))
+        position.update(_worst_exit_fields(position, df, bar_index, interval))
+        state["open"] = None
+        _update_drawdown(state)
+
+    def fill_remainder(raw_price: float, reason: str) -> None:
+        quantity = float(position["remaining_quantity"])
+        if quantity > 0:
+            record_fill(raw_price, reason, quantity)
+        finish(reason)
+
+    def next_leg() -> tuple[int, float, float] | None:
+        leg_number = len(position["legs"]) + 1
+        if leg_number > 3:
+            return None
+        price = float(position[f"leg{leg_number}_target_price"])
+        if leg_number == 3:
+            quantity = float(position["remaining_quantity"])
+        else:
+            quantity = SCALE_OUT_LEG_FRACTIONS[leg_number - 1] * original_quantity
+        return leg_number, price, quantity
+
+    stop = float(position["current_stop_price"])
+    if (direction == 1 and open_price <= stop) or (direction == -1 and open_price >= stop):
+        fill_remainder(open_price, "gap-stop")
+        return
+
+    # Legs the open already gaps through fill at the slipped open.
+    while True:
+        nxt = next_leg()
+        if nxt is None:
+            break
+        leg_number, price, quantity = nxt
+        gapped = open_price >= price if direction == 1 else open_price <= price
+        if not gapped:
+            break
+        record_fill(open_price, "gap-target" if leg_number < 3 else "target", quantity, target_price=price)
+        if leg_number == 3:
+            finish("target")
+            return
+        apply_leg_stop(leg_number)
+
+    # Stop-first for the rest of the bar.
+    if stop_touched(float(position["current_stop_price"])):
+        fill_remainder(float(position["current_stop_price"]), "stop")
+        return
+
+    # Intrabar leg fills; the adjusted stop is re-tested after each fill.
+    while True:
+        nxt = next_leg()
+        if nxt is None:
+            break
+        leg_number, price, quantity = nxt
+        if not target_touched(price):
+            break
+        record_fill(price, "target", quantity, target_price=price)
+        if leg_number == 3:
+            finish("target")
+            return
+        apply_leg_stop(leg_number)
+        if stop_touched(float(position["current_stop_price"])):
+            fill_remainder(float(position["current_stop_price"]), "stop")
+            return
+
+    position["mark_price"] = close
+    position["last_evaluated_time"] = _time_at(df, bar_index)
+    remaining_delta = direction * (close - entry)
+    position["unrealized_pnl"] = remaining_delta * float(position["remaining_quantity"])
+    position["unrealized_r"] = (
+        (float(position["realized_pnl"]) + position["unrealized_pnl"]) / risk_amount if risk_amount else 0.0
+    )
+    _update_drawdown(state)
+
+
+def _exit_mode_assumptions(exit_mode: str) -> dict[str, Any]:
+    if exit_mode == "scale_out":
+        return {
+            "exit_mode": "scale_out",
+            "scale_out_legs": "50% at +1R (stop to -0.5R) · 25% at +2R (stop to break-even incl. slippage buffer) · 25% runner at +3R",
+            "runner_exit": "+3R target or the current (break-even) stop; no swing trailing in v1",
+            "ambiguous_bar": "stop first; gap-through fills at the slipped open",
+            "open_pnl_basis": "unrealized fields cover the remaining quantity only; realized_pnl is banked per leg",
+        }
+    return {"exit_mode": "fixed", "scale_out_legs": "none (single +2R target)"}
+
+
 def _trade_json(position: dict[str, Any]) -> dict[str, Any]:
     price_fields = (
         "atr",
@@ -503,6 +709,34 @@ def _trade_json(position: dict[str, Any]) -> dict[str, Any]:
     out["best_exit_price"] = _round(out.get("best_exit_price"), 4)
     out["worst_exit_price"] = _round(out.get("worst_exit_price"), 4)
     out.pop("raw_entry_price", None)
+    out.pop("remaining_quantity", None)
+    if out.get("exit_mode") == "scale_out":
+        for key in ("initial_stop_price", "current_stop_price", "leg1_target_price", "leg2_target_price", "leg3_target_price"):
+            if key in out:
+                out[key] = _round(out[key], 4)
+        out["realized_pnl"] = _round(out.get("realized_pnl"), 2)
+        out["realized_r"] = _round(out.get("realized_r"), 4)
+        legs = []
+        for leg in out.get("legs") or []:
+            item = dict(leg)
+            item["fraction"] = _round(item.get("fraction"), 6)
+            item["quantity"] = _round(item.get("quantity"), 8)
+            item["target_price"] = _round(item.get("target_price"), 4)
+            item["exit_price"] = _round(item.get("exit_price"), 4)
+            item["pnl"] = _round(item.get("pnl"), 2)
+            item["pnl_r"] = _round(item.get("pnl_r"), 4)
+            legs.append(item)
+        out["legs"] = legs
+        adjustments = []
+        for adjustment in out.get("stop_adjustments") or []:
+            item = dict(adjustment)
+            item["from_price"] = _round(item.get("from_price"), 4)
+            item["to_price"] = _round(item.get("to_price"), 4)
+            adjustments.append(item)
+        out["stop_adjustments"] = adjustments
+    else:
+        out.setdefault("legs", [])
+        out.setdefault("stop_adjustments", [])
     return out
 
 
@@ -551,6 +785,7 @@ def run_backtest(
     analyzer: Callable | None = None,
     interval: str = "1h",
     now=None,
+    exit_mode: str = "fixed",
 ) -> list[dict[str, Any]]:
     """Backtest all accounts on the same OHLCV frame.
 
@@ -561,6 +796,8 @@ def run_backtest(
         from lib.analysis import analyze as analyzer  # noqa: N813
     if interval not in INTERVAL_SECONDS:
         raise ValueError(f"unsupported candle interval: {interval}")
+    if exit_mode not in EXIT_MODES:
+        raise ValueError(f"unsupported exit mode: {exit_mode}")
 
     frame, data_quality = select_closed_candles(df, interval=interval, now=now)
     if frame is None:
@@ -569,7 +806,19 @@ def run_backtest(
         frame = frame.reset_index(drop=True).copy()
     n = len(frame)
     run_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    states = {spec["id"]: _new_state(spec) for spec in STRATEGIES}
+    states = {spec["id"]: _new_state(spec, exit_mode) for spec in STRATEGIES}
+    run_assumptions = {
+        **ASSERTIONS,
+        "signal_freshness_bars": signal_fresh_bars(interval),
+        **_exit_mode_assumptions(exit_mode),
+    }
+    try:
+        _analyzer_params = inspect.signature(analyzer).parameters
+        analyzer_accepts_interval = "interval" in _analyzer_params or any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in _analyzer_params.values()
+        )
+    except (TypeError, ValueError):
+        analyzer_accepts_interval = False
     analysis_errors = 0
     evaluated_prefixes = 0
     quality_errors = sum(
@@ -586,7 +835,10 @@ def run_backtest(
         nonlocal analysis_errors, evaluated_prefixes
         evaluated_prefixes += 1
         try:
-            analyzed = analyzer(frame.iloc[: end + 1], swing_length=swing_length, limit=20, signal_only=True)
+            analyze_kwargs: dict[str, Any] = {"swing_length": swing_length, "limit": 20, "signal_only": True}
+            if analyzer_accepts_interval:
+                analyze_kwargs["interval"] = interval
+            analyzed = analyzer(frame.iloc[: end + 1], **analyze_kwargs)
         except Exception:  # noqa: BLE001 - one bad prefix must be disclosed, not crash all accounts
             analysis_errors += 1
             return None
@@ -647,7 +899,7 @@ def run_backtest(
                 "rules": dict(spec),
                 "summary": _summary(states[spec["id"]]),
                 "trades": [],
-                "assumptions": {**ASSERTIONS, "data_quality": data_quality},
+                "assumptions": {**run_assumptions, "data_quality": data_quality},
                 "run_at": run_at,
                 "candle_count": n,
                 "first_candle": _time_at(frame, 0) if n else None,
@@ -709,7 +961,7 @@ def run_backtest(
                 "summary": summary,
                 "trades": [_trade_json(trade) for trade in state["trades"]],
                 "assumptions": {
-                    **ASSERTIONS,
+                    **run_assumptions,
                     "walk_forward": "each setup uses only closed candles available at its signal close",
                     "interval": interval,
                     "ranking": "total hypothetical P&L (realized + open); minimum five closed trades; no analysis/data-quality errors",

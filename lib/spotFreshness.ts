@@ -16,6 +16,12 @@
  *    backfill never writes a forming bar) and the lag is re-checked.
  *  - If H1 is still stale after catch-up, the verdict is `stale` and the
  *    spot scan must fail without creating signals (see lib/scan.ts).
+ *  - `laggingPeriodsToCatchUp` is the proactive counterpart used by the
+ *    per-minute M1 sync cron route: closed bars are ingested as soon as they
+ *    close (lagging by more than one full period while M1 proves the market
+ *    is open), instead of waiting for a scan to trip the 2h stale gate or
+ *    for the separate 30-minute backfill schedule to fire. Market-closed
+ *    weekends never trigger it (M1 evidence gates every period).
  *  - Independently, if the M1 feed itself has been silent through more than
  *    26 hours of *session-open* time (weekends and the daily 22:00–23:00 UTC
  *    break excluded), a `spot_gap_warning` row is recorded in
@@ -62,6 +68,32 @@ export interface SpotFreshnessVerdict {
   /** True when the M1 feed has been silent through >26h of session-open time. */
   feedSilenceWarning: boolean
   reason: string
+}
+
+const PERIOD_SECONDS: Record<CandlePeriod, number> = { H1: 3600, H4: 14400, M15: 900, M5: 300 }
+/** Grace beyond one full period before a stored series counts as lagging. */
+const LAG_GRACE_SECONDS = 900
+
+/**
+ * Periods whose newest stored closed bar is more than one full period
+ * behind the bar that should have closed by now — i.e. a closed bar exists
+ * at the broker that is not yet in the database. Pure; used by the
+ * per-minute sync cron's proactive guard. The newest M1 minute must prove
+ * the market is trading (within `M1_FRESH_SECONDS`), so weekends, holidays
+ * and the daily break never trigger broker fetches.
+ */
+export function laggingPeriodsToCatchUp(newest: NewestBarTimes, nowSec: number): CandlePeriod[] {
+  if (newest.M1 == null || nowSec - newest.M1 > M1_FRESH_SECONDS) return []
+  const lagging: CandlePeriod[] = []
+  for (const { period } of CANDLE_PERIODS) {
+    const periodSec = PERIOD_SECONDS[period]
+    const expectedNewest = Math.floor(nowSec / periodSec) * periodSec
+    const stored = newest[period]
+    if (stored == null || expectedNewest - stored > periodSec + LAG_GRACE_SECONDS) {
+      lagging.push(period)
+    }
+  }
+  return lagging
 }
 
 export interface BackfillPeriodSummary {

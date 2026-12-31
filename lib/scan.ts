@@ -6,7 +6,7 @@ import { hasCompatibleCandleIdentity, validateCachedCandles } from "./candle-qua
 import { readSpotCandles } from "./candle-store"
 import { CTRADER_SPOT_PROVIDER, CTRADER_SPOT_SOURCE, readCtraderSpotCandles } from "./ctraderSpot"
 import { ensureSpotCandlesFresh, type SpotFreshnessVerdict } from "./spotFreshness"
-import { candleSeconds, STOP_ATRS, STRATEGIES, TARGET_R } from "./strategies"
+import { candleSeconds, SCALE_OUT_RUNNER_TARGET_R, STOP_ATRS, STRATEGIES, TARGET_R, type ExitMode } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation"
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
@@ -349,6 +349,7 @@ async function confirmScanSave(supabase: any, runId: string, interval: string): 
 export function validateStrategySetups(
   setups: unknown,
   candles: Array<Pick<CandleRow, "time" | "close">>,
+  exitMode: ExitMode = "fixed",
 ): asserts setups is StrategySetup[] {
   const latestSeconds = candleSeconds(candles[candles.length - 1]?.time)
   const expectedIds = new Set(STRATEGIES.map((strategy) => strategy.id))
@@ -363,9 +364,11 @@ export function validateStrategySetups(
   const latestClose = candles[candles.length - 1].close
   for (const setup of setups) {
     const spec = STRATEGIES.find((strategy) => strategy.id === setup?.strategy_id)
+    const setupMode = setup.exit_mode ?? "fixed"
     if (!spec || setup.strategy_name !== spec.name || setup.account !== spec.account ||
         typeof setup.valid !== "boolean" || setup.rules?.id !== spec.id ||
-        setup.stop_atrs !== STOP_ATRS || setup.target_r !== TARGET_R) {
+        setup.stop_atrs !== STOP_ATRS || setupMode !== exitMode ||
+        setup.target_r !== (exitMode === "scale_out" ? SCALE_OUT_RUNNER_TARGET_R : TARGET_R)) {
       throw new Error(`Strategy setup identity/assumptions are malformed for ${setup?.strategy_id ?? "unknown account"}`)
     }
     if (!setup.valid) continue
@@ -640,6 +643,7 @@ export async function runSpotInterval(
   force = false,
   adminKey?: string,
   freshness?: SpotFreshnessVerdict | null,
+  exitMode: ExitMode = "fixed",
 ): Promise<RunResult> {
   const started = Date.now()
   const runId = randomUUID()
@@ -735,6 +739,7 @@ export async function runSpotInterval(
         swing_length: 5,
         candle_limit: 500,
         swing_limit: 200,
+        exit_mode: exitMode,
         candles: inputCandles,
       }),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -787,7 +792,7 @@ export async function runSpotInterval(
     const excludedFuture = Number(payload.meta?.data_quality?.excluded_future_candles ?? 0)
     const excludedIncomplete = Number(payload.meta?.data_quality?.excluded_incomplete_candles ?? 0)
     const setups = payload.strategy_setups
-    validateStrategySetups(setups, candles)
+    validateStrategySetups(setups, candles, exitMode)
     const dbPayload = {
       source: MARKET_SOURCE,
       started_at: new Date(started).toISOString(),
@@ -890,6 +895,10 @@ export async function runSpotInterval(
 }
 
 export interface RunOptions {
+  /** Exit mode stamped on every setup this run produces: "fixed" (default,
+   *  legacy +2R paper journal) or "scale_out" (50% @ +1R, 25% @ +2R, runner
+   *  @ +3R). Spot scans only; futures scans always run fixed. */
+  exitMode?: ExitMode
   /** Explicit user-triggered refresh; still honors a 20-second cooldown. */
   force?: boolean
   /** Optional dedicated admin credential forwarded only to the server-side service call. */
@@ -910,7 +919,7 @@ export async function runScan(supabase: any, options: RunOptions = {}): Promise<
     }))
   }
   return Promise.all(INTERVALS.map((interval) => market === "spot"
-    ? runSpotInterval(supabase, interval, options.force ?? false, options.adminKey, options.spotFreshness)
+    ? runSpotInterval(supabase, interval, options.force ?? false, options.adminKey, options.spotFreshness, options.exitMode ?? "fixed")
     : runFuturesInterval(supabase, interval, options.force ?? false, options.adminKey)))
 }
 

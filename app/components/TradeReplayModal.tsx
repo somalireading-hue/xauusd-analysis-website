@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { CINEMA_SECONDS, T, buildScene, type Scene } from "@/lib/replayScene"
 import { H, W, prepare, renderCinema, stageFor, type Frame } from "@/lib/replayCinema"
-import { formatUsd, type ReplayBar, type ReplayPayload, type ReplayTrade } from "@/lib/replayModel"
+import { formatUsd, scaleOutReplayDecor, type ReplayBar, type ReplayPayload, type ReplayTrade } from "@/lib/replayModel"
 
 const CARD_TIME = T.hold
 
@@ -162,7 +162,26 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
         let entryIndex = bars.findIndex((bar) => bar.t >= anchor)
         if (entryIndex < 0) entryIndex = bars.length - 1
 
+        const decor = scaleOutReplayDecor(trade)
+        const indexAtTime = (iso: string | null | undefined): number => {
+          if (!iso) return bars.length - 1
+          const ms = Date.parse(iso)
+          if (!Number.isFinite(ms)) return bars.length - 1
+          const found = bars.findIndex((bar) => bar.t >= ms)
+          return found < 0 ? bars.length - 1 : found
+        }
         const scene: Scene = buildScene({
+          levelSegments: decor.segments.map((seg) => ({
+            kind: seg.kind,
+            price: seg.price,
+            fromIndex: indexAtTime(seg.fromTime),
+            toIndex: Math.max(indexAtTime(seg.fromTime), indexAtTime(seg.toTime)),
+          })),
+          legMarkers: decor.markers.map((marker) => ({
+            index: indexAtTime(marker.time),
+            price: marker.price,
+            label: marker.label,
+          })),
           symbol: trade.displaySymbol,
           accountLabel: trade.accountLabel,
           interval: trade.interval,
@@ -669,6 +688,12 @@ export default function TradeReplayModal({ trade, onClose }: Props) {
             </span>
             <span className="truncate">{status ?? notes[0] ?? `source ${source || "…"}`}</span>
           </div>
+          {trade.exitMode === "scale_out" ? (
+            <p className="text-center font-mono text-[9.5px] leading-relaxed text-[#7dd3a8]" aria-label="Scale-out legs">
+              Scale-out: {(trade.legs ?? []).map((leg) => `L${leg.leg} ${Math.round(leg.fraction * 100)}% @ ${leg.exitPrice.toFixed(2)} (${leg.pnlR >= 0 ? "+" : "−"}${Math.abs(leg.pnlR).toFixed(2)}R ${leg.exitReason})`).join(" · ") || "no legs filled yet"}
+              {(trade.stopAdjustments ?? []).length ? ` · SL→ ${(trade.stopAdjustments ?? []).map((adj) => adj.toPrice.toFixed(2)).join(" → ")}` : ""}
+            </p>
+          ) : null}
           <p className="text-center font-mono text-[9px] leading-relaxed text-[#5b6b82]">
             Sizing: risk = 1% of equity ÷ (1.5×ATR stop distance + exit-slippage buffer). R is measured on the planned stop distance, so slipped fills can land slightly beyond ±1R / ±2R.
           </p>

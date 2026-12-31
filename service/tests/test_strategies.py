@@ -758,3 +758,217 @@ def test_worst_exit_does_not_claim_never_from_an_empty_search():
     empty = _worst_exit_fields(_worst_exit_position(), one_bar, 0, "1h")
     assert empty["worst_exit_never_in_loss"] is None
     assert empty["worst_exit_time"] is None
+
+
+# ---------------------------------------------------------------------------
+# Timeframe-specific freshness: 1H = 8 bars, 4H = 2 bars (both 8 hours),
+# default 2; an explicit SIGNAL_FRESH_BARS env var pins every timeframe.
+# ---------------------------------------------------------------------------
+
+
+def test_signal_fresh_bars_by_interval(monkeypatch):
+    from lib.strategy_rules import signal_fresh_bars
+
+    monkeypatch.delenv("SIGNAL_FRESH_BARS", raising=False)
+    assert signal_fresh_bars("1h") == 8
+    assert signal_fresh_bars("60m") == 8
+    assert signal_fresh_bars("4h") == 2
+    assert signal_fresh_bars("240m") == 2
+    assert signal_fresh_bars("1d") == 2
+    assert signal_fresh_bars(None) == 2
+    monkeypatch.setenv("SIGNAL_FRESH_BARS", "5")
+    assert signal_fresh_bars("1h") == 5
+    assert signal_fresh_bars("4h") == 5
+    monkeypatch.setenv("SIGNAL_FRESH_BARS", "")
+    assert signal_fresh_bars("1h") == 8
+
+
+def test_freshness_bound_is_timeframe_specific():
+    df = _frame()
+    fresh = {"scan": True, "sweep": True, "signal": True}
+    analysis = {"signals": _confluence_rows(fresh, scan_age=3, sweep_age=0), "momentum": {"state": "BEARISH"}}
+    wrapped = _current_analysis(analysis, df)
+    h1 = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df, interval="1h")}
+    h4 = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df, interval="4h")}
+    assert h1[DEFAULT_STRATEGY_ID]["valid"] is True
+    assert h1[DEFAULT_STRATEGY_ID]["fresh_bars"] == 8
+    assert h4[DEFAULT_STRATEGY_ID]["valid"] is False
+    assert h4[DEFAULT_STRATEGY_ID]["fresh_bars"] == 2
+    assert "older than 2 bars" in h4[DEFAULT_STRATEGY_ID]["reason"]
+
+
+def test_evaluate_stamps_exit_mode_and_runner_target():
+    df = _frame()
+    flags = {"scan": True, "sweep": True, "signal": True}
+    analysis = {"signals": _confluence_rows(flags), "momentum": {"state": "BEARISH"}}
+    wrapped = _current_analysis(analysis, df)
+    fixed = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df)}
+    scale_out = {row["strategy_id"]: row for row in evaluate_strategies(wrapped, df, exit_mode="scale_out")}
+    assert fixed[DEFAULT_STRATEGY_ID]["exit_mode"] == "fixed"
+    assert fixed[DEFAULT_STRATEGY_ID]["target_r"] == TARGET_R
+    assert scale_out[DEFAULT_STRATEGY_ID]["exit_mode"] == "scale_out"
+    assert scale_out[DEFAULT_STRATEGY_ID]["target_r"] == 3.0
+
+
+# ---------------------------------------------------------------------------
+# Scale-out execution: 50% @ +1R (stop to -0.5R), 25% @ +2R (stop to
+# break-even incl. slippage buffer), 25% runner @ +3R. _setup uses atr=2.0,
+# so at the bar-60 entry (open 160) stop_distance = 3.0, entry = 160.032,
+# initial stop = 157.032, legs at 163.032 / 166.032 / 169.032, post-leg1
+# stop = 158.532, break-even stop = 160.064.
+# ---------------------------------------------------------------------------
+
+
+def _scale_out_result(df):
+    rows = run_backtest(
+        df,
+        min_history=60,
+        analyzer=_fake_analyzer("full-momentum", {60}),
+        exit_mode="scale_out",
+    )
+    return next(row for row in rows if row["strategy_id"] == "full-momentum")
+
+
+def _set_bar(df, index, o, h, l, c):
+    df.loc[index, ["open", "high", "low", "close"]] = [o, h, l, c]
+
+
+def test_scale_out_runner_reaches_plus_3r():
+    df = _frame(70)
+    _set_bar(df, 61, 161.0, 164.0, 161.0, 163.0)
+    _set_bar(df, 62, 162.0, 167.0, 162.0, 165.0)
+    _set_bar(df, 63, 165.0, 170.0, 165.0, 168.0)
+    result = _scale_out_result(df)
+    assert result["summary"]["closed_trades"] == 1
+    trade = result["trades"][0]
+    assert trade["exit_mode"] == "scale_out"
+    assert trade["exit_reason"] == "target"
+    assert [leg["fraction"] for leg in trade["legs"]] == [0.5, 0.25, 0.25]
+    assert [leg["exit_reason"] for leg in trade["legs"]] == ["target", "target", "target"]
+    assert trade["pnl"] == pytest.approx(sum(leg["pnl"] for leg in trade["legs"]), abs=0.01)
+    assert 1.65 < trade["pnl_r"] < 1.75
+    assert trade["initial_stop_price"] == pytest.approx(157.032, abs=0.001)
+    assert trade["current_stop_price"] == pytest.approx(160.064, abs=0.001)
+    assert trade["target_price"] == pytest.approx(169.032, abs=0.001)
+    adjustments = trade["stop_adjustments"]
+    assert [row["reason"] for row in adjustments] == ["leg1-filled", "leg2-filled"]
+    assert adjustments[0]["to_price"] == pytest.approx(158.532, abs=0.001)
+    assert adjustments[1]["to_price"] == pytest.approx(160.064, abs=0.001)
+    assert "remaining_quantity" not in trade
+
+
+def test_scale_out_stop_after_leg1_still_banks_profit():
+    df = _frame(70)
+    _set_bar(df, 61, 161.0, 164.0, 161.0, 163.0)
+    _set_bar(df, 62, 160.5, 161.0, 158.0, 159.0)
+    result = _scale_out_result(df)
+    trade = result["trades"][0]
+    assert result["summary"]["closed_trades"] == 1
+    assert trade["exit_reason"] == "stop"
+    assert len(trade["legs"]) == 2
+    assert trade["legs"][1]["exit_reason"] == "stop"
+    assert trade["legs"][1]["fraction"] == 0.5
+    assert trade["pnl"] > 0
+    assert 0.20 < trade["pnl_r"] < 0.27
+
+
+def test_scale_out_initial_stop_before_leg1_loses_full_risk():
+    df = _frame(70)
+    _set_bar(df, 61, 160.0, 161.0, 156.0, 157.0)
+    result = _scale_out_result(df)
+    trade = result["trades"][0]
+    assert trade["exit_reason"] == "stop"
+    assert len(trade["legs"]) == 1
+    assert trade["legs"][0]["fraction"] == 1.0
+    assert trade["legs"][0]["exit_reason"] == "stop"
+    assert trade["stop_adjustments"] == []
+    assert trade["pnl"] == pytest.approx(-100.0, abs=0.05)
+    assert trade["pnl_r"] == pytest.approx(-1.0, abs=0.01)
+
+
+def test_scale_out_stop_first_when_bar_touches_stop_and_targets():
+    df = _frame(70)
+    df.loc[60, "high"] = 200.0
+    df.loc[60, "low"] = 1.0
+    result = _scale_out_result(df)
+    trade = result["trades"][0]
+    assert trade["exit_reason"] == "stop"
+    assert len(trade["legs"]) == 1
+    assert trade["legs"][0]["exit_reason"] == "stop"
+    assert trade["pnl"] == pytest.approx(-100.0, abs=0.05)
+
+
+def test_scale_out_gap_stop_after_leg1_fills_at_open():
+    df = _frame(70)
+    _set_bar(df, 61, 161.0, 164.0, 161.0, 163.0)
+    _set_bar(df, 62, 157.0, 158.0, 156.5, 157.5)
+    result = _scale_out_result(df)
+    trade = result["trades"][0]
+    assert trade["exit_reason"] == "gap-stop"
+    assert trade["legs"][1]["exit_reason"] == "gap-stop"
+    assert trade["legs"][1]["exit_price"] == pytest.approx(157.0 * (1 - SLIPPAGE_PCT), abs=0.001)
+
+
+def test_scale_out_open_trade_banks_leg1_and_marks_remainder():
+    df = _frame(62)
+    _set_bar(df, 61, 161.0, 164.0, 161.0, 163.0)
+    result = _scale_out_result(df)
+    summary = result["summary"]
+    trade = result["trades"][0]
+    assert summary["open_trades"] == 1
+    assert trade["status"] == "open"
+    assert len(trade["legs"]) == 1
+    assert trade["realized_pnl"] == pytest.approx(48.94, abs=0.02)
+    assert trade["current_stop_price"] == pytest.approx(158.532, abs=0.001)
+    assert summary["net_pnl"] == pytest.approx(trade["realized_pnl"], abs=0.01)
+    from lib.strategy_rules import STARTING_EQUITY
+    assert summary["realized_equity"] == pytest.approx(STARTING_EQUITY + trade["realized_pnl"], abs=0.01)
+    assert summary["total_pnl"] == pytest.approx(summary["net_pnl"] + summary["open_unrealized_pnl"], abs=0.05)
+
+
+def test_scale_out_runner_stops_at_break_even():
+    df = _frame(70)
+    _set_bar(df, 61, 161.0, 164.0, 161.0, 163.0)
+    _set_bar(df, 62, 162.0, 167.0, 162.0, 165.0)
+    _set_bar(df, 63, 163.0, 165.0, 159.5, 161.0)
+    result = _scale_out_result(df)
+    trade = result["trades"][0]
+    assert trade["exit_reason"] == "stop"
+    assert len(trade["legs"]) == 3
+    assert trade["legs"][2]["exit_reason"] == "stop"
+    assert 0.95 < trade["pnl_r"] < 1.01
+
+
+def test_scale_out_bearish_mirror():
+    df = _frame(70)
+
+    def analyzer(prefix, **kwargs):
+        return {
+            "meta": {},
+            "strategy_setups": [
+                _setup(spec, prefix, valid=spec["id"] == "full-momentum", direction="bearish")
+                for spec in STRATEGIES
+            ],
+        }
+
+    _set_bar(df, 61, 159.0, 159.5, 156.0, 157.5)
+    _set_bar(df, 62, 158.5, 162.0, 158.0, 159.5)
+    rows = run_backtest(df, min_history=60, analyzer=analyzer, exit_mode="scale_out")
+    result = next(row for row in rows if row["strategy_id"] == "full-momentum")
+    trade = result["trades"][0]
+    assert trade["direction"] == "bearish"
+    assert trade["exit_reason"] == "stop"
+    assert len(trade["legs"]) == 2
+    assert trade["legs"][0]["exit_reason"] == "target"
+    assert trade["pnl"] > 0
+    assert 0.20 < trade["pnl_r"] < 0.27
+
+
+def test_backtest_rejects_unknown_exit_mode():
+    with pytest.raises(ValueError):
+        run_backtest(
+            _frame(65),
+            min_history=60,
+            analyzer=_fake_analyzer("full-momentum", {60}),
+            exit_mode="trailing",
+        )

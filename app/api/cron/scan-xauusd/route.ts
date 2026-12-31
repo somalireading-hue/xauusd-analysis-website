@@ -15,6 +15,12 @@ export const dynamic = "force-dynamic"
  * environment variable is configured. Fail-closed — a missing secret or
  * service URL is reported, never silently swallowed. The static Schedule uses
  * GET explicitly; the candle-aware database claim skips unchanged intervals.
+ *
+ * Forward-testing exit mode: append `?exit_mode=scale_out` to run this scan
+ * (and therefore the paper journal entries it creates) in scale-out mode
+ * (50% @ +1R, 25% @ +2R, 25% runner @ +3R). Default — and the plain scheduled
+ * URL — stays the legacy fixed +2R mode; existing open positions always keep
+ * the mode they were activated with.
  */
 export async function GET(req: Request) {
   const CRON_SECRET = process.env.CRON_SECRET
@@ -28,6 +34,14 @@ export async function GET(req: Request) {
   if (auth !== `Bearer ${CRON_SECRET}`) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 })
   }
+  const exitModeParam = new URL(req.url).searchParams.get("exit_mode")
+  if (exitModeParam != null && exitModeParam !== "fixed" && exitModeParam !== "scale_out") {
+    return NextResponse.json(
+      { ok: false, error: "exit_mode must be fixed or scale_out" },
+      { status: 400 }
+    )
+  }
+  const exitMode = exitModeParam === "scale_out" ? "scale_out" : "fixed"
   const supabase = getServiceClient()
   if (!supabase) {
     return NextResponse.json(
@@ -36,7 +50,7 @@ export async function GET(req: Request) {
     )
   }
 
-  const results = await runSpotScans(supabase)
+  const results = await runSpotScans(supabase, { exitMode })
   const summary = scanSummary(results)
   return NextResponse.json(
     { ok: summary.ok, timestamp: new Date().toISOString(), intervals: results, note: summary.note },
