@@ -20,7 +20,7 @@ import {
 } from "@/lib/ctraderFeed"
 import { isConfigured } from "@/lib/supabase"
 
-type ViewStatus = XauusdFeedStatus | "loading" | "unconfigured" | "error"
+type ViewStatus = XauusdFeedStatus | "loading" | "unconfigured" | "error" | "empty"
 
 function toSeconds(ts: string): number {
   return Math.floor(Date.parse(ts) / 1000)
@@ -42,7 +42,8 @@ const STATUS_LABEL: Record<ViewStatus, string> = {
   live: "LIVE",
   offline: "OFFLINE",
   unconfigured: "NOT CONFIGURED",
-  error: "FEED ERROR",
+  error: "FEED UNAVAILABLE",
+  empty: "NO CANDLES YET",
 }
 
 const STATUS_CLASS: Record<ViewStatus, string> = {
@@ -52,6 +53,7 @@ const STATUS_CLASS: Record<ViewStatus, string> = {
   offline: "text-magenta",
   unconfigured: "text-faint",
   error: "text-magenta",
+  empty: "text-amber",
 }
 
 /**
@@ -69,6 +71,7 @@ export default function XauusdLiveChart() {
   const [lastPrice, setLastPrice] = useState<number | null>(null)
   const [lastBarTs, setLastBarTs] = useState<number | null>(null)
   const [hasData, setHasData] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     const container = containerRef.current
@@ -87,7 +90,7 @@ export default function XauusdLiveChart() {
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: "#0f1420" },
-        textColor: "#8fa0b8",
+        textColor: "#b0bed2",
         fontFamily: "JetBrains Mono, Fira Code, ui-monospace, monospace",
         fontSize: 11,
       },
@@ -144,8 +147,8 @@ export default function XauusdLiveChart() {
       if (disposed || retryTimer) return
       retryTimer = setTimeout(() => {
         retryTimer = null
-        attach()
-      }, 5_000)
+        setReloadKey((k) => k + 1)
+      }, 8_000)
     }
 
     const attach = () => {
@@ -161,43 +164,65 @@ export default function XauusdLiveChart() {
       })
     }
 
-    // --- initial history ---
+    // --- initial history (bounded so users see an error + Retry, never an endless spinner) ---
     setStatus("loading")
-    void fetchXauusdCandles(500).then((rows) => {
-      if (disposed) return
-      if (rows.length === 0) {
-        setStatus((current) => (current === "loading" ? "connecting" : current))
-        attach()
-        return
-      }
-      rowsRef.current = new Map(rows.map((row) => [toSeconds(row.ts), toBar(row)]))
-      const ordered = [...rowsRef.current.values()].sort((a, b) => Number(a.time) - Number(b.time))
-      series.setData(ordered)
-      const newest = rows[rows.length - 1]
-      setLastPrice(newest.c)
-      setLastBarTs(toSeconds(newest.ts))
-      setHasData(true)
-      chart.timeScale().scrollToRealTime()
-      attach()
+    let historyTimer: ReturnType<typeof setTimeout> | null = null
+    const historyTimeout = new Promise<never>((_, reject) => {
+      historyTimer = setTimeout(() => reject(new Error("History request timed out")), 4_000)
     })
+    void Promise.race([fetchXauusdCandles(500), historyTimeout])
+      .then((rows) => {
+        if (historyTimer) clearTimeout(historyTimer)
+        if (disposed) return
+        if (rows.length === 0) {
+          setStatus("empty")
+          attach()
+          return
+        }
+        rowsRef.current = new Map(rows.map((row) => [toSeconds(row.ts), toBar(row)]))
+        const ordered = [...rowsRef.current.values()].sort((a, b) => Number(a.time) - Number(b.time))
+        series.setData(ordered)
+        const newest = rows[rows.length - 1]
+        setLastPrice(newest.c)
+        setLastBarTs(toSeconds(newest.ts))
+        setHasData(true)
+        chart.timeScale().scrollToRealTime()
+        attach()
+      })
+      .catch(() => {
+        if (historyTimer) clearTimeout(historyTimer)
+        if (disposed) return
+        setStatus("error")
+        scheduleRetry()
+      })
 
     return () => {
       disposed = true
       detach?.()
       if (retryTimer) clearTimeout(retryTimer)
+      if (historyTimer) clearTimeout(historyTimer)
       chartRef.current = null
       seriesRef.current = null
       rowsRef.current = new Map()
       chart.remove()
     }
-  }, [])
+  }, [reloadKey])
 
   const lastPriceLabel =
     lastPrice != null ? lastPrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"
   const lastBarLabel =
     lastBarTs != null
       ? new Date(lastBarTs * 1000).toISOString().replace("T", " ").slice(0, 16) + " UTC"
-      : "—"
+      : "No stored bar"
+
+  const emptyCopy: Record<"unconfigured" | "error" | "empty" | "loading" | "connecting", { title: string; body: string }> = {
+    loading: { title: "Loading M1 history", body: "Fetching verified cTrader closed-candle history. No sample prices are shown." },
+    connecting: { title: "Connecting to live feed", body: "History has not arrived yet; waiting for the cTrader minute pipeline." },
+    unconfigured: { title: "Live feed not configured", body: "Connect the read-only Supabase data source to receive cTrader M1 candles." },
+    error: { title: "Live M1 feed is temporarily unavailable", body: "Could not reach the candle history service. Reconnecting automatically; no cached close is presented as a live price." },
+    empty: { title: "No cTrader M1 candles yet", body: "The minute sync pipeline has not written its first bar. History appears automatically once ingestion runs (see docs/CTRADER_SETUP.md)." },
+  }
+  const overlay = emptyCopy[status as keyof typeof emptyCopy] ?? emptyCopy.loading
 
   return (
     <section
@@ -210,7 +235,8 @@ export default function XauusdLiveChart() {
             XAU/USD <span className="text-faint">·</span> <span className="text-cyan">cTrader M1</span>
           </h1>
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border border-slate-border-soft px-2 py-0.5 font-mono text-[10px] tracking-widest ${STATUS_CLASS[status]}`}
+            className={`inline-flex items-center gap-1.5 rounded-full border border-slate-border-soft px-2 py-1 font-mono text-[11px] tracking-widest ${STATUS_CLASS[status]}`}
+            aria-live="polite"
           >
             <span
               className={`inline-block h-1.5 w-1.5 rounded-full bg-current ${
@@ -231,25 +257,27 @@ export default function XauusdLiveChart() {
       <div className="relative">
         <div ref={containerRef} className="h-[540px] w-full" />
         {!hasData && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="max-w-md rounded-[10px] border border-slate-border bg-panel-2/95 px-5 py-4 text-center">
-              <p className="font-mono text-xs text-muted">
-                {status === "unconfigured"
-                  ? "Supabase is not configured — set NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_ANON_KEY."
-                  : status === "error"
-                    ? "Could not load cTrader candles."
-                    : "No cTrader candles yet — run the xauusd-sync function once (see docs/CTRADER_SETUP.md)."}
-              </p>
+          <div className="absolute inset-0 z-20 flex items-center justify-center p-4" role={status === "error" ? "alert" : "status"} aria-live="polite">
+            <div className="max-w-md rounded-[12px] border border-slate-border-soft bg-panel-2 px-6 py-5 text-center shadow-lg">
+              <p className="font-mono text-xs font-bold uppercase tracking-widest text-amber">{overlay.title}</p>
+              <p className="mt-2 text-sm leading-6 text-muted">{overlay.body}</p>
+              {status === "error" || status === "empty" ? (
+                <button
+                  type="button"
+                  className="ui-btn ui-btn-primary mt-4"
+                  onClick={() => setReloadKey((k) => k + 1)}
+                >
+                  Retry connection
+                </button>
+              ) : null}
             </div>
           </div>
         )}
       </div>
 
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-border px-4 py-2 font-mono text-[10px] tracking-wide text-faint">
+      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-border px-4 py-2 font-mono text-[11px] tracking-wide text-faint">
         <span>PG_CRON → CTRADER OPEN API (DATA-ONLY) → SUPABASE REALTIME</span>
-        <a href="/" className="transition-colors hover:text-cyan">
-          ← SMC DASHBOARD
-        </a>
+        <span>UTC · M1 CLOSED-CANDLE HISTORY</span>
       </footer>
     </section>
   )

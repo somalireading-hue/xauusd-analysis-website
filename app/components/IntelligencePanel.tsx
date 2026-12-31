@@ -1,5 +1,6 @@
 "use client"
 import { useEffect, useMemo, useState } from "react"
+import Link from "next/link"
 import { fetchXauusdCandles, subscribeXauusdCandles, type XauusdCandleRow } from "@/lib/ctraderFeed"
 import { analyzeXauusd } from "@/lib/intelligence/analysis"
 import { computePo3 } from "@/lib/intelligence/po3"
@@ -12,7 +13,6 @@ import { getAnonClient } from "@/lib/supabase"
 
 const fmt = (n: number | null | undefined) => n == null ? "Unavailable" : n.toFixed(2)
 const stamp = (n: number | null | undefined) => n == null ? "Unavailable" : timesUtcEat(n)
-const card = "rounded-xl border border-slate-700 bg-slate-900/80 p-5 text-sm leading-7 text-slate-300"
 
 export default function IntelligencePanel({ environment }: { environment: SourceEnvironment }) {
   const [bars,setBars]=useState<XauusdCandleRow[]>([])
@@ -50,17 +50,93 @@ export default function IntelligencePanel({ environment }: { environment: Source
   const closed=isSpotMarketClosed(now)
   const po3=useMemo(()=>computePo3(m15,{nowMs:now,biasDirection:signal.fourHour.direction,dataQuality:closed?"market-closed":"healthy"}),[m15,now,closed,signal.fourHour.direction])
   const alignment=signal.fourHour.direction===signal.oneHour.direction && ["bullish","bearish"].includes(signal.fourHour.direction)
-  return <main className="ops-shell mx-auto max-w-6xl space-y-6 p-6 text-slate-100">
-    <header><p className="text-xs uppercase tracking-widest text-amber-400">In development · No order execution · No verified performance</p><h1 className="text-3xl font-bold">XAUUSD Intelligence</h1><p className="text-sm text-slate-400">Main signals: 4H direction → 1H setup → 15M closed entry, at any market-open time. PO3 is separate and optional.</p></header>
-    <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-      <div className={card}><h2 className="font-semibold text-white">cTrader broker XAUUSD · {environment.toUpperCase()}</h2><p className="text-2xl">{fmt(latest?.c)}</p><p>{environment==="demo"?"DEMO — not live verified":"Environment inferred from authenticated sync metadata; verify before live use."}</p><p>M1 monitoring only · broker tick activity {latest?.volume??"unavailable"}, not contracts</p><p>Bid/ask: unavailable — live trigger blocked</p></div>
-      <div className={card}><h2 className="font-semibold text-white">Market & feed</h2><p className="text-lg">{closed?"Market closed — no new candles expected":diagnostic.dataQuality}</p><p>Realtime subscription: {connection} (not proof of new data)</p><p>Last actual market candle: {stamp(diagnostic.sourceTimestamp)}</p><p>Last database fetch/sync: {stamp(diagnostic.lastSyncTimestamp)}</p><p>Timestamps display both UTC and EAT (UTC+3); H4 rolls at 17:00 America/New_York.</p><p>Holiday hours vary by broker; Christmas closure requires broker confirmation.</p></div>
-      <div className={card}><h2 className="font-semibold text-white">Main signal</h2><p className="text-xl font-bold">{signal.state==="confirmed"&&!closed?"CONFIRMED":"NO VALID SETUP"}</p><p>4H: {signal.fourHour.direction} ({h4.length} stored H4 bars) — {signal.fourHour.reason}</p><p>1H: {signal.oneHour.direction} ({h1.length} H1 bars) — {signal.oneHour.reason}</p><p>15M: {m15.length} bars · {signal.trigger??"no closed trigger"}</p><p>Session: {marketSessions(now).join(" + ")}</p><p>{signal.reasons.join(" ")}</p>{historyError && <p className="text-amber-400">{historyError}</p>}</div>
-    </section>
-    <section className="grid gap-4 md:grid-cols-2">
-      <div className={card}><h2 className="font-semibold text-white">15M entry · 1H/4H liquidity targets</h2><p>Confirmation: {stamp(signal.confirmedAt)}</p><p>Entry zone: {fmt(signal.entry?.low)} – {fmt(signal.entry?.high)}</p><p>Structure stop: {fmt(signal.stop)}</p>{signal.targets.map((t,i)=><p key={i}>TP{i+1}: {fmt(t?.price)} {t?`(${t.source}, ${t.rr.toFixed(2)}R)`:"— unsupported"}</p>)}<p>No quote means no live entry or target plan.</p></div>
-      <div className={card}><h2 className="font-semibold text-white">Optional · 10 AM New York PO3</h2><p>Phase: {po3.phase} · event {stamp(po3.eventTime)}</p><p>Relation to 4H/1H: {alignment && po3.sweep ? ((po3.sweep.direction==="below") === (signal.fourHour.direction==="bullish") ? "ALIGNED" : "COUNTER-TREND") : "UNDETERMINED"}</p><p>Range: {fmt(po3.accumulationRange?.low)} – {fmt(po3.accumulationRange?.high)}</p><p>Sweep: {po3.sweep?.direction??"none"}</p><p>PO3 never gates the main signal. PO3 performance must be measured separately.</p></div>
-    </section>
-    <div className={card}><h2 className="font-semibold text-white">Source-separated activity warnings</h2><p>cTrader ticks, COMEX contracts, GLD shares and LBMA auction benchmarks are not interchangeable. Scheduled alerts and Telegram delivery require an approved migration, historical baselines, server-side credentials and a configured scheduler. No alerts are claimed active.</p><p>Existing independent comparisons: <a className="underline" href="/gold-intensity">four-venue dashboard</a>.</p></div>
-  </main>
+  const confirmed=signal.state==="confirmed"&&!closed
+
+  const ladder = [
+    { step: "01", label: "4H direction", state: signal.fourHour.direction, detail: `${signal.fourHour.reason} · ${h4.length} stored H4 bars`, count: h4.length },
+    { step: "02", label: "1H setup", state: signal.oneHour.direction, detail: `${signal.oneHour.reason} · ${h1.length} H1 bars`, count: h1.length },
+    { step: "03", label: "15M closed entry", state: signal.trigger ?? "no closed trigger", detail: `${m15.length} bars · ${marketSessions(now).join(" + ")}`, count: m15.length },
+  ]
+
+  return (
+    <main id="main-content" className="ui-shell intel-shell">
+      <header className="intel-header">
+        <div>
+          <p className="ui-eyebrow">In development · No order execution · No verified performance</p>
+          <h1>XAUUSD Intelligence</h1>
+          <p className="ui-note">Main signals: 4H direction → 1H setup → 15M closed entry, at any market-open time. PO3 is separate and optional.</p>
+        </div>
+        <div className="intel-header-actions">
+          <span className={`ui-badge ${confirmed ? "ui-badge-ok" : "ui-badge-warn"}`}>{confirmed ? "VALID SETUP" : "NO VALID SETUP"}</span>
+          <Link href="/gold-intensity" className="ui-btn ui-btn-primary">Open 4-venue activity</Link>
+        </div>
+      </header>
+
+      {/* Operational status strip — not a decorative card grid */}
+      <section className="ui-panel intel-status-strip" aria-label="Feed status">
+        <div className="intel-status-item">
+          <span className="intel-status-label">CLOSED-CANDLE PRICE</span>
+          <strong className="intel-status-value">{fmt(latest?.c)}</strong>
+          <small>cTrader broker XAU/USD · {environment === "demo" ? "DEMO — not live verified" : "Environment inferred from authenticated sync metadata"}</small>
+        </div>
+        <div className="intel-status-item">
+          <span className="intel-status-label">MARKET &amp; FEED</span>
+          <strong className="intel-status-value" aria-live="polite">{closed ? "Market closed" : diagnostic.dataQuality}</strong>
+          <small>Realtime: {connection} · M1 tick activity {latest?.volume ?? "unavailable"} (not contracts)</small>
+        </div>
+        <div className="intel-status-item">
+          <span className="intel-status-label">TIMESTAMPS</span>
+          <strong className="intel-status-value">{stamp(diagnostic.sourceTimestamp)}</strong>
+          <small>Last DB fetch/sync: {stamp(diagnostic.lastSyncTimestamp)} · UTC &amp; EAT (UTC+3), H4 rolls 17:00 New York</small>
+        </div>
+      </section>
+
+      <section className="intel-main-grid" aria-labelledby="intel-signal-heading">
+        <div className="ui-panel intel-ladder">
+          <h2 id="intel-signal-heading">Main signal ladder · 4H → 1H → 15M</h2>
+          <ol className="intel-ladder-list">
+            {ladder.map((rung) => (
+              <li key={rung.step} className="intel-ladder-row">
+                <span className="intel-ladder-step">{rung.step}</span>
+                <div className="intel-ladder-copy">
+                  <strong>{rung.label}</strong>
+                  <span>{rung.detail}</span>
+                </div>
+                <span className={`ui-badge ${rung.count >= 30 ? "ui-badge-ok" : "ui-badge-warn"}`}>{rung.state}</span>
+              </li>
+            ))}
+          </ol>
+          <p className="ui-note intel-reasons">{signal.reasons.join(" ")}</p>
+          {historyError ? <p className="intel-warning" role="alert">{historyError}</p> : null}
+        </div>
+
+        <div className="ui-panel intel-plan">
+          <h2>15M entry · 1H/4H liquidity targets</h2>
+          <dl className="intel-kv">
+            <div><dt>Confirmation</dt><dd>{stamp(signal.confirmedAt)}</dd></div>
+            <div><dt>Entry zone</dt><dd>{fmt(signal.entry?.low)} – {fmt(signal.entry?.high)}</dd></div>
+            <div><dt>Structure stop</dt><dd>{fmt(signal.stop)}</dd></div>
+            {signal.targets.map((t, i) => (
+              <div key={i}><dt>TP{i + 1}</dt><dd>{fmt(t?.price)} {t ? `(${t.source}, ${t.rr.toFixed(2)}R)` : "— unsupported"}</dd></div>
+            ))}
+          </dl>
+          <p className="ui-note">No quote means no live entry or target plan.</p>
+          <h3 className="intel-subhead">Optional · 10 AM New York PO3</h3>
+          <dl className="intel-kv">
+            <div><dt>Phase</dt><dd>{po3.phase} · event {stamp(po3.eventTime)}</dd></div>
+            <div><dt>Relation to 4H/1H</dt><dd>{alignment && po3.sweep ? ((po3.sweep.direction === "below") === (signal.fourHour.direction === "bullish") ? "ALIGNED" : "COUNTER-TREND") : "UNDETERMINED"}</dd></div>
+            <div><dt>Range</dt><dd>{fmt(po3.accumulationRange?.low)} – {fmt(po3.accumulationRange?.high)}</dd></div>
+            <div><dt>Sweep</dt><dd>{po3.sweep?.direction ?? "none"}</dd></div>
+          </dl>
+          <p className="ui-note">PO3 never gates the main signal. PO3 performance must be measured separately.</p>
+        </div>
+      </section>
+
+      <section className="ui-panel intel-caution" aria-labelledby="intel-caution-heading">
+        <h2 id="intel-caution-heading">Source-separated activity warnings</h2>
+        <p className="ui-note">cTrader ticks, COMEX contracts, GLD shares and LBMA auction benchmarks are not interchangeable. Scheduled alerts and Telegram delivery require an approved migration, historical baselines, server-side credentials and a configured scheduler. No alerts are claimed active.</p>
+        <p className="ui-note">Bid/ask: unavailable — live trigger blocked. Holiday hours vary by broker; Christmas closure requires broker confirmation.</p>
+      </section>
+    </main>
+  )
 }

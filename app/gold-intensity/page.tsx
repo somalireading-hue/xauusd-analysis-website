@@ -15,13 +15,13 @@ export default async function GoldIntensityPage() {
   const adminConfigured = Boolean(process.env.STRATEGY_ADMIN_KEY)
 
   return (
-    <div className="ops-shell">
+    <main id="main-content" className="ops-shell">
       <GoldIntensityPanel
         initialData={data}
         adminConfigured={adminConfigured}
         standalone
         defaultExpanded
       />
-    </div>
+    </main>
   )
 }

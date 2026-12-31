@@ -342,9 +342,9 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
   }
 
   return (
-    <main className="min-h-screen bg-[#0b0e14] text-[#e2e8f0] font-sans">
+    <main id="main-content" className="min-h-screen bg-[#0b0e14] text-[#e2e8f0] font-sans">
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* Top nav */}
+        {/* On-page table of contents (site navigation lives in the shared header) */}
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-[#1e293b] pb-5">
           <div>
             <div className="mb-2 flex items-center gap-2 font-mono text-xs uppercase tracking-widest text-[#f5c542]">
@@ -360,32 +360,12 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
               playbook and engineering roadmap.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2 font-mono text-xs">
-            <Link
-              href="/"
-              className="rounded-lg border border-[#263449] bg-[#0f1420] px-3 py-2 text-[#e2e8f0] hover:border-[#00f0ff] hover:text-[#00f0ff]"
-            >
-              ← Desk Home
-            </Link>
-            <Link
-              href="/intelligence"
-              className="rounded-lg border border-[#263449] bg-[#0f1420] px-3 py-2 text-[#e2e8f0] hover:border-[#00f0ff] hover:text-[#00f0ff]"
-            >
-              Intelligence
-            </Link>
-            <Link
-              href="/gold-intensity"
-              className="rounded-lg border border-[#263449] bg-[#0f1420] px-3 py-2 text-[#e2e8f0] hover:border-[#00f0ff] hover:text-[#00f0ff]"
-            >
-              Gold Intensity
-            </Link>
-            <Link
-              href="/ctrader"
-              className="rounded-lg border border-[#263449] bg-[#0f1420] px-3 py-2 text-[#e2e8f0] hover:border-[#00f0ff] hover:text-[#00f0ff]"
-            >
-              cTrader M1
-            </Link>
-          </div>
+          <nav className="flex flex-wrap items-center gap-2 font-mono text-xs" aria-label="On this page">
+            <a href="#checklist" className="ui-btn ui-btn-sm">Checklist &amp; Calculator</a>
+            <a href="#simulator" className="ui-btn ui-btn-sm">Edge Simulator</a>
+            <a href="#benchmarks" className="ui-btn ui-btn-sm">Benchmarks</a>
+            <a href="#roadmap" className="ui-btn ui-btn-sm">Roadmap</a>
+          </nav>
         </div>
 
         {/* Honest status banner */}
@@ -428,7 +408,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                   {item.label}
                 </div>
                 <div className="mt-1 font-mono text-lg font-bold text-white">{item.value}</div>
-                <div className="mt-1 text-xs text-[#5b6b82]">{item.sub}</div>
+                <div className="mt-1 text-xs text-[#94a3b8]">{item.sub}</div>
               </div>
             ))}
           </div>
@@ -438,7 +418,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
         <StrategyBlueprintChart series={series} />
 
         {/* Interactive Confluence Checklist + Risk Calculator */}
-        <section className="mb-10 grid gap-6 lg:grid-cols-12">
+        <section id="checklist" className="mb-10 grid gap-6 lg:grid-cols-12 scroll-mt-20">
           {/* Checklist */}
           <div className="rounded-xl border border-[#1e293b] bg-[#0f1420] p-5 lg:col-span-7">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -468,7 +448,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                 return (
                   <label
                     key={layer.id}
-                    className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition ${
+                    className={`flex min-h-[48px] cursor-pointer items-start gap-3 rounded-lg border p-3 transition ${
                       isOn
                         ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/5"
                         : "border-[#1e293b] bg-[#121826] hover:border-[#263449]"
@@ -478,7 +458,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                       type="checkbox"
                       checked={isOn}
                       onChange={() => toggleLayer(layer.id)}
-                      className="mt-1 h-4 w-4 accent-[#2dd4bf]"
+                      className="mt-1 h-6 w-6 shrink-0 accent-[#2dd4bf]"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -604,7 +584,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
               </label>
             </div>
 
-            <div className="mt-4 space-y-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3 font-mono text-xs">
+            <div aria-live="polite" className="mt-4 space-y-2 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3 font-mono text-xs">
               <div className="flex justify-between">
                 <span className="text-[#8fa0b8]">Confluence Multiplier</span>
                 <span className={sizeMultiplier === 1 ? "text-[#2dd4bf]" : sizeMultiplier === 0.5 ? "text-[#f5c542]" : "text-[#ff2a6d]"}>
@@ -662,7 +642,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
         </section>
 
         {/* Expectancy & Half-Kelly Edge Simulator + Hard Kill-Switches */}
-        <section className="mb-10 grid gap-6 lg:grid-cols-12">
+        <section id="simulator" className="mb-10 grid gap-6 lg:grid-cols-12 scroll-mt-20">
           <div className="rounded-xl border border-[#1e293b] bg-[#0f1420] p-5 lg:col-span-7">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -691,7 +671,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                   max={80}
                   value={simWinRate}
                   onChange={(e) => setSimWinRate(Number(e.target.value))}
-                  className="mt-2 w-full accent-[#00f0ff]"
+                  className="mt-2 h-11 w-full cursor-pointer accent-[#00f0ff]"
                 />
               </label>
               <label className="block">
@@ -703,7 +683,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                   step={0.1}
                   value={simAvgWinR}
                   onChange={(e) => setSimAvgWinR(Number(e.target.value))}
-                  className="mt-2 w-full accent-[#2dd4bf]"
+                  className="mt-2 h-11 w-full cursor-pointer accent-[#2dd4bf]"
                 />
               </label>
               <label className="block">
@@ -715,38 +695,38 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                   step={0.1}
                   value={simAvgLossR}
                   onChange={(e) => setSimAvgLossR(Number(e.target.value))}
-                  className="mt-2 w-full accent-[#ff2a6d]"
+                  className="mt-2 h-11 w-full cursor-pointer accent-[#ff2a6d]"
                 />
               </label>
             </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
+            <div aria-live="polite" className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono">
               <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
-                <div className="text-[10px] uppercase text-[#8fa0b8]">Expectancy</div>
+                <div className="text-[11px] uppercase text-[#8fa0b8]">Expectancy</div>
                 <div className={`mt-1 text-base font-bold ${edgeSim.expectancyR > 0 ? "text-[#2dd4bf]" : "text-[#ff2a6d]"}`}>
                   {edgeSim.expectancyR >= 0 ? "+" : ""}{edgeSim.expectancyR.toFixed(2)} R
                 </div>
               </div>
               <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
-                <div className="text-[10px] uppercase text-[#8fa0b8]">Profit Factor</div>
+                <div className="text-[11px] uppercase text-[#8fa0b8]">Profit Factor</div>
                 <div className="mt-1 text-base font-bold text-white">
                   {Number.isFinite(edgeSim.pf) ? edgeSim.pf.toFixed(2) : "∞"}
                 </div>
               </div>
               <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
-                <div className="text-[10px] uppercase text-[#8fa0b8]">Half-Kelly Risk</div>
+                <div className="text-[11px] uppercase text-[#8fa0b8]">Half-Kelly Risk</div>
                 <div className="mt-1 text-base font-bold text-[#f5c542]">
                   {edgeSim.halfKellyPct.toFixed(1)}%
                 </div>
               </div>
               <div className="rounded-lg border border-[#1e293b] bg-[#0b0e14] p-3">
-                <div className="text-[10px] uppercase text-[#8fa0b8]">100-Trade Proj.</div>
+                <div className="text-[11px] uppercase text-[#8fa0b8]">100-Trade Proj.</div>
                 <div className={`mt-1 text-base font-bold ${edgeSim.proj100R >= 0 ? "text-[#00f0ff]" : "text-[#ff2a6d]"}`}>
                   {edgeSim.proj100R >= 0 ? "+" : ""}{edgeSim.proj100R.toFixed(1)} R
                 </div>
               </div>
             </div>
-            <p className="mt-2 font-mono text-[11px] text-[#5b6b82]">
+            <p className="mt-2 font-mono text-[11px] text-[#94a3b8]">
               Est. 95% worst losing streak in 100 trades: {edgeSim.maxStreak95} consecutive losses. Never exceed Half-Kelly.
             </p>
           </div>
@@ -830,7 +810,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
         </section>
 
         {/* Audit Benchmark Table */}
-        <section className="mb-10">
+        <section id="benchmarks" className="mb-10 scroll-mt-20">
           <h2 className="mb-3 font-mono text-xs uppercase tracking-widest text-[#00f0ff]">
             Actual Recorded Audit Benchmarks (docs/QUANT_AUDIT.md)
           </h2>
@@ -871,7 +851,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
         </section>
 
         {/* Prioritized Changes & Ideas Roadmap */}
-        <section className="mb-8">
+        <section id="roadmap" className="mb-8 scroll-mt-20">
           <h2 className="mb-3 font-mono text-xs uppercase tracking-widest text-[#00f0ff]">
             Prioritized Engineering Changes &amp; Ideas Roadmap
           </h2>
@@ -888,7 +868,7 @@ export default function StrategyBlueprint({ series }: { series: StrategyH1Series
                     </span>
                     <h3 className="text-sm font-semibold text-white">{item.title}</h3>
                   </div>
-                  <span className="font-mono text-[11px] text-[#5b6b82]">{item.target}</span>
+                  <span className="font-mono text-[11px] text-[#94a3b8]">{item.target}</span>
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-[#cbd5e1]">{item.detail}</p>
               </div>

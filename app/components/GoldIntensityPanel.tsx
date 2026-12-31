@@ -10,6 +10,7 @@ import {
 } from "@/lib/gold-intensity/math"
 import type { GoldIntensityLatestResponse, GoldVenueBarRow } from "@/lib/gold-intensity/types"
 import GoldIntensityCharts from "./GoldIntensityCharts"
+import StatusBanner from "./StatusBanner"
 
 export interface GoldIntensityPanelProps {
   initialData: GoldIntensityLatestResponse
@@ -158,7 +159,11 @@ export default function GoldIntensityPanel({
       <div className="gi-head">
         <div className="gi-title-wrap">
           <span className="gi-kicker">4-VENUE MICROSTRUCTURE · DT = 5 MIN · GLD {data.gldOzPerShare.toFixed(4)} OZ/SH</span>
-          <h2>Gold Volume &amp; Trading Intensity Engine</h2>
+          {standalone ? (
+            <h1>Gold Volume &amp; Trading Intensity Engine</h1>
+          ) : (
+            <h2>Gold Volume &amp; Trading Intensity Engine</h2>
+          )}
           <p className="gi-sub">
             Source-separated activity: <strong>COMEX GC</strong> contracts × 100 = futures troy ounces; <strong>Spot XAU/USD</strong> quote ticks (not traded ounces); <strong>GLD ETF</strong> shares and estimated ounces per share (regular New York hours only); <strong>LBMA AM/PM</strong> benchmark auction context, no volume without a real source. Times displayed in <strong>UTC</strong> and <strong>EAT (UTC+3)</strong>.
           </p>
@@ -187,9 +192,7 @@ export default function GoldIntensityPanel({
                 <span className="collapse-chevron" aria-hidden="true" />
               </button>
             </>
-          ) : (
-            <Link href="/" className="gi-page-link">← Terminal</Link>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -267,21 +270,26 @@ export default function GoldIntensityPanel({
       ) : null}
 
       {syncFeedback ? (
-        <div className={`gi-feedback gi-feedback-${syncFeedback.kind}`} role={syncFeedback.kind === "error" ? "alert" : "status"}>
+        <div className={`gi-feedback gi-feedback-${syncFeedback.kind}`} role={syncFeedback.kind === "error" ? "alert" : "status"} aria-live={syncFeedback.kind === "error" ? "assertive" : "polite"}>
           {syncFeedback.text}
         </div>
       ) : null}
 
       {!adminConfigured ? (
-        <p className="gi-admin-note">
-          Manual <strong>Sync now</strong> requires <code>STRATEGY_ADMIN_KEY</code> (server proxy — <code>CRON_SECRET</code> is never sent to browsers). Automated ingestion runs via <code>POST /api/gold-intensity/ingest</code>.
-        </p>
+        <details className="gi-admin-note">
+          <summary>Manual sync is restricted to administrators</summary>
+          <p>Automated ingestion runs on schedule. For manual sync, configure <code>STRATEGY_ADMIN_KEY</code> on the server (the server-side proxy keeps <code>CRON_SECRET</code> out of browsers) and call <code>POST /api/gold-intensity/ingest</code>.</p>
+        </details>
       ) : null}
 
       {data.error ? (
-        <div className="gi-error-banner" role="alert">
-          Supabase read status: <code>{data.error}</code>
-        </div>
+        <StatusBanner
+          title="Venue activity data is temporarily unavailable"
+          message="No volume or intensity figures are shown until the data source responds. Nothing is estimated from a different feed."
+          detail={data.error}
+          retryHref="/gold-intensity"
+          retryLabel="Reload data"
+        />
       ) : null}
 
       {expanded ? (
@@ -303,8 +311,10 @@ export default function GoldIntensityPanel({
               <button type="button" className="gi-clear-pin" onClick={() => setPinnedTs(null)}>
                 Reset to latest
               </button>
-            ) : (
+            ) : bars.length > 0 ? (
               <small>Hover chart or tap any bar card below to inspect synchronized readouts</small>
+            ) : (
+              <small>Waiting for 5-minute venue bars</small>
             )}
           </div>
 
@@ -470,9 +480,10 @@ export default function GoldIntensityPanel({
             </div>
           ) : null}
 
-          <div className="gi-foot">
-            Read path queries Supabase only (CDN cache <code>s-maxage=60, stale-while-revalidate=120</code>). R_m stays <code>null</code> (WARM-UP) until ≥ 5 prior trading-day samples exist for that UTC 5-minute clock slot. Retention guardrail: <code>prune_gold_venue_bars_5m()</code> drops rows older than 35 days daily at 00:00–00:09 UTC.
-          </div>
+          <details className="gi-foot">
+            <summary>Data sources &amp; retention</summary>
+            <p>Read path queries Supabase only (CDN cache <code>s-maxage=60, stale-while-revalidate=120</code>). R_m stays <code>null</code> (WARM-UP) until ≥ 5 prior trading-day samples exist for that UTC 5-minute clock slot. Retention guardrail: <code>prune_gold_venue_bars_5m()</code> drops rows older than 35 days daily at 00:00–00:09 UTC.</p>
+          </details>
         </div>
       ) : null}
     </section>

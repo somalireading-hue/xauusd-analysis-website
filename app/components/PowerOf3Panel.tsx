@@ -210,7 +210,7 @@ export default function PowerOf3Panel({
         time: session.entryWindowTime,
         title: `${String(settings.entryHour).padStart(2, "0")}:00`,
         labelPriority: currentLabelPriority,
-        color: trade ? "#f5c542" : "#64748b",
+        color: trade ? "#f5c542" : "#94a3b8",
         dashed: true,
         width: trade ? 1.4 : 1,
       })

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type { StrategyH1Bar, StrategyH1Series } from "@/lib/strategyH1"
+import StatusBanner from "./StatusBanner"
 
 const HOUR_SECONDS = 3600
 
@@ -250,14 +251,12 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
 
   if (!candles.length) {
     return (
-      <section className="mb-8 rounded-2xl border border-[#ff2a6d]/40 bg-[#0f1420] p-5 text-sm">
-        <p className="font-mono text-xs font-bold uppercase text-[#ff2a6d]">Live Feed Unavailable</p>
-        <p className="mt-1 text-[#cbd5e1]">
-          No closed cTrader XAU/USD H1 bars came back from Supabase
-          {data.health.sourceError ? ` (${data.health.sourceError})` : ""}. No sample or fabricated candles are shown —
-          the chart resumes as soon as the M1 feed writes again.
-        </p>
-      </section>
+      <StatusBanner
+        tone="error"
+        title="Live H1 signal feed unavailable"
+        message="No closed cTrader XAU/USD H1 bars are available right now. No sample or fabricated candles are shown — the chart resumes as soon as the M1 feed writes again."
+        detail={data.health.sourceError ?? undefined}
+      />
     )
   }
 
@@ -328,7 +327,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
     <section className="-mx-4 mb-8 rounded-none border-y border-[#1e293b] bg-gradient-to-b from-[#0f1623] to-[#0b0e14] py-4 shadow-2xl sm:mx-0 sm:rounded-2xl sm:border sm:p-5">
       <div className="mb-3 flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-0">
         <div>
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-[#2dd4bf]">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-widest text-[#2dd4bf]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 feedStale ? "bg-[#f5c542]" : "animate-pulse bg-[#2dd4bf]"
@@ -383,7 +382,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
                 ? signalBar?.marker?.type === "long"
                   ? "animate-pulse bg-[#2dd4bf]"
                   : "animate-pulse bg-[#ff2a6d]"
-                : "bg-[#64748b]"
+                : "bg-[#94a3b8]"
             }`}
           />
           <span className="font-bold tracking-wide">
@@ -396,7 +395,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-[10px] uppercase tracking-wider text-[#64748b]">next H1 close</span>
+          <span className="text-[11px] uppercase tracking-wider text-[#94a3b8]">next H1 close</span>
           <span className="rounded-md border border-current/30 bg-[#0b0e14]/70 px-2 py-0.5 text-[11px] font-bold tabular-nums">
             {mins}:{secs}
           </span>
@@ -404,7 +403,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
       </div>
 
       {/* Data-health strip — honest about what the candles are */}
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 font-mono text-[10px] text-[#64748b]">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 font-mono text-[11px] text-[#94a3b8]">
         <span className="text-[#2dd4bf]">
           {data.health.closedBars} closed H1 · {data.health.storedBars} stored · {data.health.derivedBars} rolled up
           from M1
@@ -446,7 +445,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
           {gridLevels.map((lvl, idx) => (
             <g key={idx}>
               <line x1={PAD_L} y1={cy(lvl)} x2={W - PAD_R} y2={cy(lvl)} stroke="#162030" strokeWidth="1" />
-              <text x={W - PAD_R + 5} y={cy(lvl) + 3} fill="#64748b" fontSize="9.5" fontFamily="monospace">
+              <text x={W - PAD_R + 5} y={cy(lvl) + 3} fill="#94a3b8" fontSize="9.5" fontFamily="monospace">
                 {lvl.toFixed(0)}
               </text>
             </g>
@@ -526,7 +525,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
                 x={cx(d.i)}
                 y={H - 8}
                 textAnchor="middle"
-                fill="#475569"
+                fill="#94a3b8"
                 fontSize="8.5"
                 fontFamily="monospace"
               >
@@ -584,7 +583,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
         <span className="text-[#2dd4bf]">■ BUY</span>
         <span className="text-[#ff2a6d]">■ SELL</span>
         <span className="text-[#94a3b8]">■ SKIP</span>
-        <span className="text-[#64748b]">┆ forming bar (no signal until it closes)</span>
+        <span className="text-[#94a3b8]">┆ forming bar (no signal until it closes)</span>
       </div>
 
       {selected?.marker && (
@@ -602,7 +601,7 @@ export default function StrategyBlueprintChart({ series }: { series: StrategyH1S
               {selected.marker.label} · {selected.t} UTC · Close ${selected.c.toFixed(2)}
               {selected.derived ? " · M1 rollup" : ""}
             </span>
-            <span className="text-[10px] text-[#64748b]">{selected.minutes}/60 min</span>
+            <span className="text-[11px] text-[#94a3b8]">{selected.minutes}/60 min</span>
           </div>
           <p className="mt-1.5 leading-relaxed text-[#e2e8f0]">{selected.marker.reason}</p>
         </div>

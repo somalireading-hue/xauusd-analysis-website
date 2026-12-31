@@ -323,8 +323,12 @@ export default function GoldIntensityCharts({
 
   if (bars.length === 0) {
     return (
-      <div className="gi-charts-empty">
-        No 5-minute multi-venue bars stored yet in <code>gold_venue_bars_5m</code>. Apply the Supabase migration and trigger ingestion via <code>POST /api/gold-intensity/ingest</code> or <strong>Sync now</strong>.
+      <div className="gi-charts-empty" role="status">
+        <strong>No 5-minute venue bars available yet.</strong> Charts appear automatically once scheduled ingestion stores the first completed bar.
+        <details>
+          <summary>Setup details</summary>
+          Apply the Supabase migration and trigger ingestion via <code>POST /api/gold-intensity/ingest</code> or <strong>Sync now</strong> (table: <code>gold_venue_bars_5m</code>).
+        </details>
       </div>
     )
   }

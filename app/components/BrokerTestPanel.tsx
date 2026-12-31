@@ -7,39 +7,7 @@ import type { BrokerProbeResult } from "@/lib/brokerTest"
 type BusyAction = "probe" | "sell" | "close" | null
 type Message = { kind: "ok" | "error" | "warn"; text: string } | null
 
-const panelStyle: React.CSSProperties = {
-  background: "#131b2a",
-  border: "1px solid #263449",
-  borderRadius: 16,
-  padding: 20,
-  color: "#e8edf5",
-}
-const buttonBase: React.CSSProperties = {
-  borderRadius: 10,
-  padding: "12px 18px",
-  fontSize: 14,
-  fontWeight: 700,
-  cursor: "pointer",
-  whiteSpace: "nowrap",
-}
-const probeButtonStyle: React.CSSProperties = {
-  ...buttonBase,
-  background: "#1d3a5f",
-  border: "1px solid #3b82f6",
-  color: "#dbeafe",
-}
-const sellButtonStyle: React.CSSProperties = {
-  ...buttonBase,
-  background: "#7f1d2d",
-  border: "1px solid #fb7185",
-  color: "#ffe4e6",
-}
-const closeButtonStyle: React.CSSProperties = {
-  ...buttonBase,
-  background: "#3a2c10",
-  border: "1px solid #f5c542",
-  color: "#fef3c7",
-}
+
 
 function hintFor(code: string): string {
   if (code === "TEST_ORDERS_DISABLED") {
@@ -211,72 +179,88 @@ export default function BrokerTestPanel({ adminConfigured }: { adminConfigured: 
     }
   }
 
-  const messageStyle: React.CSSProperties = {
-    padding: "12px 14px",
-    borderRadius: 10,
-    border: "1px solid",
-    fontSize: 13.5,
-    lineHeight: 1.5,
-    whiteSpace: "pre-wrap",
-    overflowWrap: "anywhere",
-    ...(message?.kind === "ok"
-      ? { borderColor: "#34f5c5", background: "rgba(52,245,197,0.08)", color: "#a7f3d0" }
-      : message?.kind === "warn"
-        ? { borderColor: "#f5c542", background: "rgba(245,197,66,0.08)", color: "#fde68a" }
-        : { borderColor: "#ff5f7e", background: "rgba(255,95,126,0.08)", color: "#fecdd3" }),
-  }
+  const setupHintId = "broker-test-setup-hint"
 
   return (
-    <div style={panelStyle}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
-        <button type="button" onClick={onProbe} disabled={busy !== null || !adminConfigured} style={{ ...probeButtonStyle, opacity: busy !== null || !adminConfigured ? 0.55 : 1 }}>
-          {busy === "probe" ? "Testing connection…" : "Test connection"}
-        </button>
-        <button type="button" onClick={onSell} disabled={busy !== null || !adminConfigured} style={{ ...sellButtonStyle, opacity: busy !== null || !adminConfigured ? 0.55 : 1 }}>
-          {busy === "sell" ? "Sending order…" : armedSell ? "⚠ Confirm: SELL 1 LOT" : "Sell 1 lot"}
-        </button>
+    <div className="ui-panel bt-panel">
+      <section className="bt-section" aria-labelledby="bt-probe-heading">
+        <div className="bt-section-head">
+          <h2 id="bt-probe-heading">1 · Read-only connection check</h2>
+          <span className="ui-badge ui-badge-ok">No order sent</span>
+        </div>
+        <p className="ui-note">Verifies token auth, non-live account, XAUUSD symbol rules, and any open test positions.</p>
         <button
           type="button"
-          onClick={onClose}
-          disabled={busy !== null || !adminConfigured || !closeTargetId}
-          title={closeTargetId ? `Close test position ${closeTargetId}` : "Run the connection test (or sell) first so a test position is known"}
-          style={{ ...closeButtonStyle, opacity: busy !== null || !adminConfigured || !closeTargetId ? 0.55 : 1 }}
+          className="ui-btn ui-btn-primary"
+          onClick={onProbe}
+          disabled={busy !== null || !adminConfigured}
+          aria-describedby={!adminConfigured ? setupHintId : undefined}
         >
-          {busy === "close" ? "Closing…" : armedClose ? "⚠ Confirm close" : "Close test position"}
+          {busy === "probe" ? "Testing connection…" : "Test connection"}
         </button>
-      </div>
+      </section>
 
       {!adminConfigured && (
-        <p style={{ color: "#f5c542", fontSize: 13.5, margin: "0 0 14px" }}>
-          Set <code>STRATEGY_ADMIN_KEY</code> on this deployment to enable the buttons (you will be prompted for it, like the manual scan button).
-        </p>
+        <div id={setupHintId} className="ui-banner ui-banner-warn bt-setup-hint">
+          <div className="ui-banner-copy">
+            <strong className="ui-banner-title">Administrator setup required</strong>
+            <span className="ui-banner-message">Manual diagnostics are disabled on this deployment. Configure <code className="ui-code">STRATEGY_ADMIN_KEY</code> on the server, then you will be prompted for it when you press a button.</span>
+          </div>
+        </div>
       )}
 
+      <section className="bt-section bt-order-section" aria-labelledby="bt-order-heading">
+        <div className="bt-section-head">
+          <h2 id="bt-order-heading">2 · Demo order actions</h2>
+          <span className="ui-badge ui-badge-danger">Places a real demo-market order</span>
+        </div>
+        <p className="ui-note">These actions are separated from the read-only probe. <strong>Sell 1 lot</strong> requires a second click to confirm and sends one 100 oz market SELL with no stop-loss or take-profit.</p>
+        <div className="bt-order-actions">
+          <button
+            type="button"
+            className="ui-btn ui-btn-danger"
+            onClick={onSell}
+            disabled={busy !== null || !adminConfigured}
+            aria-describedby={!adminConfigured ? setupHintId : undefined}
+          >
+            {busy === "sell" ? "Sending order…" : armedSell ? "⚠ Confirm: SELL 1 LOT" : "Sell 1 lot"}
+          </button>
+          <button
+            type="button"
+            className="ui-btn ui-btn-warn"
+            onClick={onClose}
+            disabled={busy !== null || !adminConfigured || !closeTargetId}
+            title={closeTargetId ? `Close test position ${closeTargetId}` : "Run the connection test (or sell) first so a test position is known"}
+            aria-describedby={!adminConfigured ? setupHintId : undefined}
+          >
+            {busy === "close" ? "Closing…" : armedClose ? "⚠ Confirm close" : "Close test position"}
+          </button>
+        </div>
+      </section>
+
       {message && (
-        <div role={message.kind === "error" ? "alert" : "status"} style={{ ...messageStyle, marginBottom: 16 }}>
+        <div role={message.kind === "error" ? "alert" : "status"} aria-live={message.kind === "error" ? "assertive" : "polite"} className={`ui-banner ${message.kind === "error" ? "ui-banner-error" : message.kind === "warn" ? "ui-banner-warn" : "ui-banner-info"} bt-message`}>
           {message.text}
         </div>
       )}
 
       {probe && (
-        <div style={{ fontSize: 13.5, lineHeight: 1.6, marginBottom: 16 }}>
-          <div>
-            <strong>Host:</strong> {probe.hostName} · <strong>Account:</strong> {probe.accountIdMasked} · <strong>Broker:</strong> {probe.broker || "—"}
-          </div>
-          <div>
-            <strong>Token scope:</strong> {probe.permissionScope ?? "unknown"} · <strong>Symbol:</strong> {probe.symbol.symbolName} (id {probe.symbol.symbolId}, digits {probe.symbol.digits})
-          </div>
-          <div>
-            <strong>1 lot:</strong> {probe.oneLotVolumeOz} oz ({probe.oneLotVolumeCents} cents; min {probe.symbol.minVolumeCents}, step {probe.symbol.stepVolumeCents}
-            {probe.symbol.maxVolumeCents != null ? `, max ${probe.symbol.maxVolumeCents}` : ""}) · <strong>Test orders on this deployment:</strong>{" "}
-            {probe.testOrdersEnabled ? "enabled ✓" : "disabled — Sell/Close will refuse"}
-          </div>
-          <div style={{ marginTop: 8 }}>
+        <section className="bt-probe-result" aria-label="Connection details">
+          <dl className="bt-kv">
+            <div><dt>Host</dt><dd>{probe.hostName}</dd></div>
+            <div><dt>Account</dt><dd>{probe.accountIdMasked}</dd></div>
+            <div><dt>Broker</dt><dd>{probe.broker || "—"}</dd></div>
+            <div><dt>Token scope</dt><dd>{probe.permissionScope ?? "unknown"}</dd></div>
+            <div><dt>Symbol</dt><dd>{probe.symbol.symbolName} (id {probe.symbol.symbolId}, digits {probe.symbol.digits})</dd></div>
+            <div><dt>1 lot</dt><dd>{probe.oneLotVolumeOz} oz ({probe.oneLotVolumeCents} cents; min {probe.symbol.minVolumeCents}, step {probe.symbol.stepVolumeCents}{probe.symbol.maxVolumeCents != null ? `, max ${probe.symbol.maxVolumeCents}` : ""})</dd></div>
+            <div><dt>Test orders</dt><dd>{probe.testOrdersEnabled ? "enabled ✓" : "disabled — Sell/Close will refuse"}</dd></div>
+          </dl>
+          <div className="bt-positions">
             <strong>Open positions ({probe.openPositionCount}):</strong>
             {probe.positions.length === 0 ? (
-              <span style={{ color: "#8fa0b8" }}> none</span>
+              <span> none</span>
             ) : (
-              <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+              <ul>
                 {probe.positions.map((p) => (
                   <li key={p.positionId}>
                     #{p.positionId} {p.side} {p.volumeOz} oz @ {p.entryPrice ?? "—"}
@@ -287,14 +271,12 @@ export default function BrokerTestPanel({ adminConfigured }: { adminConfigured: 
               </ul>
             )}
           </div>
-        </div>
+        </section>
       )}
 
-      <details>
-        <summary style={{ cursor: "pointer", color: "#89b9f5", fontSize: 13 }}>Raw response</summary>
-        <pre style={{ marginTop: 8, fontSize: 11.5, overflowX: "auto", color: "#aebbd0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-          {raw === null ? "No request sent yet." : JSON.stringify(raw, null, 2)}
-        </pre>
+      <details className="bt-raw">
+        <summary>Raw response</summary>
+        <pre>{raw === null ? "No request sent yet." : JSON.stringify(raw, null, 2)}</pre>
       </details>
     </div>
   )
