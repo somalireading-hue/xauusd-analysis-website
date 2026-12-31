@@ -141,6 +141,13 @@ export function strategyById(id: string): StrategySpec | undefined {
   return STRATEGIES.find((strategy) => strategy.id === id)
 }
 
+/** Account code shown across the Lab/UI and stamped on broker labels:
+ *  "A01".."A09" for account 1..9, null for unknown strategy ids. */
+export function strategyCode(id: string): string | null {
+  const spec = strategyById(id)
+  return spec ? `A${String(spec.account).padStart(2, "0")}` : null
+}
+
 function emaSeries(closes: number[], period: number): number[] {
   if (!closes.length) return []
   const alpha = 2 / (period + 1)

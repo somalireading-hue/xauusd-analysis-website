@@ -14,10 +14,13 @@ import {
   type SocketLike,
 } from "./ctraderExec"
 import {
+  brokerLabel,
+  paperLabelDescriptor,
   planExecActions,
   readBrokerExecConfig,
   runBrokerExecPass,
 } from "./brokerExec"
+import { strategyCode } from "./strategies"
 import type { BrokerExecutionRow, PaperPositionRow } from "./types"
 
 /* ------------------------------------------------------------------ fakes */
@@ -539,6 +542,33 @@ test("refreshExecAccessToken: success, http failure, missing refresh token", asy
   )
 })
 
+/* ------------------------------------------------------------ broker labels */
+
+test("strategyCode maps all nine strategies to A01..A09, unknown -> null", () => {
+  assert.equal(strategyCode("direction-baseline"), "A01")
+  assert.equal(strategyCode("two-of-three"), "A02")
+  assert.equal(strategyCode("full-confluence"), "A03")
+  assert.equal(strategyCode("full-momentum"), "A04")
+  assert.equal(strategyCode("two-momentum"), "A05")
+  assert.equal(strategyCode("full-ema"), "A06")
+  assert.equal(strategyCode("full-rsi"), "A07")
+  assert.equal(strategyCode("two-ema-rsi"), "A08")
+  assert.equal(strategyCode("strict-all"), "A09")
+  assert.equal(strategyCode("no-such-strategy"), null)
+})
+
+test("brokerLabel: prefix + strategy/timeframe descriptor + paper id, sanitized", () => {
+  assert.equal(brokerLabel({ labelPrefix: "xau-lab" }, 101), "xau-lab-101")
+  assert.equal(brokerLabel({ labelPrefix: "xau-lab" }, 101, "a01-1h"), "xau-lab-a01-1h-101")
+  assert.equal(brokerLabel({ labelPrefix: "xau-lab" }, 101, " A08_4H "), "xau-lab-a08-4h-101")
+  assert.equal(
+    paperLabelDescriptor({ strategy_id: "direction-baseline", interval: "1h" }),
+    "a01-1h",
+  )
+  assert.equal(paperLabelDescriptor({ strategy_id: "two-ema-rsi", interval: "4h" }), "a08-4h")
+  assert.equal(paperLabelDescriptor({ strategy_id: "mystery", interval: "4h" }), "unknown-4h")
+})
+
 /* ----------------------------------------------------------------- planner */
 
 test("planner: fresh scale-out activation has SL only; fixed gets SL+2R TP", () => {
@@ -556,7 +586,7 @@ test("planner: fresh scale-out activation has SL only; fixed gets SL+2R TP", () 
   assert.equal(scaleOut.actions[0].volumeCents, 300)
   assert.equal(scaleOut.actions[0].payload.stopLoss, 3970)
   assert.equal("takeProfit" in scaleOut.actions[0].payload, false)
-  assert.equal(scaleOut.actions[0].payload.label, "xau-lab-101")
+  assert.equal(scaleOut.actions[0].payload.label, "xau-lab-a01-1h-101")
 
   const fixed = planExecActions({
     paper: paperRow({ exit_mode: "fixed", target_r: 2, target_price: 4060 }),
@@ -761,7 +791,7 @@ test("engine live leg sync: partial close then stop amend after a paper leg fill
     swap: 0,
     price: 4000,
     stopLoss: 3970,
-    tradeData: { symbolId: 41, volume: 300, tradeSide: 1, label: "xau-lab-101" },
+    tradeData: { symbolId: 41, volume: 300, tradeSide: 1, label: "xau-lab-a01-1h-101" },
   }
   const { db, sockets, deps } = makeEngineDeps(
     { reconcilePositions: [brokerPosition] },

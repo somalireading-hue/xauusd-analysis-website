@@ -43,6 +43,7 @@ import {
   type ExecSymbolInfo,
   type SocketFactory,
 } from "./ctraderExec"
+import { strategyCode } from "./strategies"
 import type { BrokerExecutionRow, PaperPositionRow } from "./types"
 
 export const SPOT_PAPER_SYMBOL = "XAU/USD"
@@ -80,8 +81,43 @@ export function readBrokerExecConfig(env: Record<string, string | undefined> = p
   }
 }
 
-export function brokerLabel(config: Pick<BrokerExecConfig, "labelPrefix">, paperPositionId: number | bigint): string {
-  return `${config.labelPrefix}-${paperPositionId}`
+function sanitizeLabelPart(raw: string | null | undefined, maxLen: number): string {
+  return String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLen)
+}
+
+/**
+ * Human-readable descriptor identifying a paper position in the broker's
+ * position list: strategy code + timeframe, e.g. "a01-1h" / "a08-4h".
+ * Unknown strategies fall back to "unknown-<tf>" so opens are still
+ * grouped and traceable instead of unlabeled.
+ */
+export function paperLabelDescriptor(paper: Pick<PaperPositionRow, "strategy_id" | "interval">): string {
+  const code = (strategyCode(paper.strategy_id) ?? "unknown").toLowerCase()
+  const timeframe = sanitizeLabelPart(paper.interval, 8) || "tf"
+  return `${code}-${timeframe}`
+}
+
+/**
+ * Broker position label, e.g. "xau-lab-a01-1h-101": prefix + descriptor +
+ * paper-journal id. The paper id is the join key back to
+ * `broker_executions.paper_position_id` / `paper_positions.id`; the
+ * descriptor tells the operator which strategy+timeframe is which.
+ */
+export function brokerLabel(
+  config: Pick<BrokerExecConfig, "labelPrefix">,
+  paperPositionId: number | bigint,
+  descriptor?: string | null,
+): string {
+  const part = sanitizeLabelPart(descriptor, 40)
+  return part
+    ? `${config.labelPrefix}-${part}-${paperPositionId}`.slice(0, 100)
+    : `${config.labelPrefix}-${paperPositionId}`
 }
 
 // ---------------------------------------------------------------------------
@@ -187,7 +223,7 @@ export function planExecActions(args: {
       orderType: ORDER_TYPE_MARKET,
       tradeSide: tradeSideNumber(side),
       volume: volumeCents,
-      label: brokerLabel(config, paper.id ?? 0),
+      label: brokerLabel(config, paper.id ?? 0, paperLabelDescriptor(paper)),
     }
     if (initialStop != null) payload.stopLoss = initialStop
     if (!isScaleOut && targetPrice != null) payload.takeProfit = targetPrice
@@ -463,7 +499,7 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
       if (aborted) break
       const { paper, exec } = item
       const paperId = Number(paper.id)
-      const label = brokerLabel(config, paperId)
+      const label = brokerLabel(config, paperId, paperLabelDescriptor(paper))
       let brokerPosition: BrokerPositionInfo | null | undefined
       if (mode === "live") {
         brokerPosition = exec?.broker_position_id
@@ -574,7 +610,7 @@ export async function runBrokerExecPass(supabase: DbClient, deps: BrokerExecPass
               takeProfit:
                 typeof action.payload.takeProfit === "number" ? action.payload.takeProfit : null,
               label: label,
-              comment: `xau-lab ${paper.strategy_id} #${paperId}`,
+              comment: `xau-lab ${strategyCode(paper.strategy_id) ?? "unknown"} ${paper.strategy_id} ${paper.interval} #${paperId}`,
             })
             if (!result.positionId) {
               throw new CTraderExecError("EXEC_FILL_WITHOUT_POSITION", EXEC_PAYLOAD.NEW_ORDER_REQ)
