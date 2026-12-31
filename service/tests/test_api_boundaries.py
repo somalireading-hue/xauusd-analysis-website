@@ -32,7 +32,7 @@ def _frame(rows: int = 40) -> pd.DataFrame:
     return frame
 
 
-def _analysis(df, swing_length=5, limit=50):
+def _analysis(df, swing_length=5, limit=50, **kwargs):
     return {
         "meta": {"fetched_at": "2026-01-01T00:00:00Z", "latest_close": float(df["close"].iloc[-1])},
         "swings": [],

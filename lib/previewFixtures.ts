@@ -72,9 +72,13 @@ interface FixtureTradeSpec {
   includeOpen: boolean
   windowStartMs: number
   bars: number
+  exitMode?: "fixed" | "scale_out"
 }
 
+const SLIP = 0.0002
+
 function buildFixtureTrades(spec: FixtureTradeSpec): { trades: BacktestTrade[]; summary: Record<string, unknown> } {
+  const scaleOut = spec.exitMode === "scale_out"
   const strategy = STRATEGIES.find((s) => s.id === spec.strategyId)!
   const rng = mulberry32(spec.interval === "1h" ? 1000 + strategy.account * 77 : 5000 + strategy.account * 131)
   const stepMs = spec.interval === "1h" ? HOUR_MS : 4 * HOUR_MS
@@ -108,7 +112,21 @@ function buildFixtureTrades(spec: FixtureTradeSpec): { trades: BacktestTrade[]; 
       direction,
       atr: Math.round(atr * 100) / 100,
       stop_atrs: 1.5,
-      target_r: 2,
+      target_r: scaleOut ? 3 : 2,
+      exit_mode: scaleOut ? "scale_out" : "fixed",
+      ...(scaleOut
+        ? {
+            initial_stop_price: stopPrice,
+            current_stop_price: stopPrice,
+            leg1_target_price: entryPrice + dirSign * 1.5 * atr,
+            leg2_target_price: entryPrice + dirSign * 3 * atr,
+            leg3_target_price: entryPrice + dirSign * 4.5 * atr,
+            legs: [],
+            stop_adjustments: [],
+            realized_pnl: 0,
+            realized_r: 0,
+          }
+        : {}),
       confluence: { scan: true, sweep: rng() < 0.8, signal: rng() < 0.5 },
       momentum: dirSign > 0 ? "BULLISH" : "BEARISH",
       signal_time: iso(signalMs),
@@ -132,6 +150,40 @@ function buildFixtureTrades(spec: FixtureTradeSpec): { trades: BacktestTrade[]; 
 
     if (isOpen) {
       const mark = entryPrice + dirSign * atr * (rng() - 0.4)
+      if (scaleOut) {
+        // Leg 1 banked at +1R; remainder rides under the tightened -0.5R stop.
+        const leg1Exit = (entryPrice + dirSign * 1.5 * atr) * (1 - dirSign * SLIP)
+        const leg1Qty = quantity * 0.5
+        const leg1Pnl = dirSign * (leg1Exit - entryPrice) * leg1Qty
+        const postStop = entryPrice - dirSign * 0.5 * 1.5 * atr
+        const remaining = quantity - leg1Qty
+        const unrealized = dirSign * (mark - entryPrice) * remaining
+        trades.push({
+          ...base,
+          status: "open",
+          current_stop_price: postStop,
+          legs: [{
+            leg: 1, fraction: 0.5, quantity: leg1Qty,
+            target_price: entryPrice + dirSign * 1.5 * atr,
+            exit_time: iso(entryMs + stepMs), exit_price: leg1Exit,
+            exit_reason: "target", pnl: leg1Pnl, pnl_r: leg1Pnl / riskAmount,
+          }],
+          stop_adjustments: [{ time: iso(entryMs + stepMs), from_price: stopPrice, to_price: postStop, reason: "leg1-filled" }],
+          realized_pnl: leg1Pnl,
+          realized_r: leg1Pnl / riskAmount,
+          mark_price: mark,
+          unrealized_pnl: unrealized,
+          unrealized_r: (leg1Pnl + unrealized) / riskAmount,
+          exit_time: null,
+          exit_price: null,
+          exit_reason: null,
+          pnl: null,
+          pnl_r: null,
+          confluence_score: 2,
+          last_evaluated_time: iso(entryMs + stepMs),
+        } as unknown as BacktestTrade)
+        continue
+      }
       const unrealized = dirSign * (mark - entryPrice) * quantity
       trades.push({
         ...base,
@@ -146,6 +198,63 @@ function buildFixtureTrades(spec: FixtureTradeSpec): { trades: BacktestTrade[]; 
         pnl_r: null,
         confluence_score: 2,
       } as unknown as BacktestTrade)
+      continue
+    }
+
+    if (scaleOut) {
+      const soExitMs = entryMs + stepMs * (1 + Math.floor(rng() * 5))
+      const sd = 1.5 * atr
+      const t1 = entryPrice + dirSign * sd
+      const t2 = entryPrice + dirSign * 2 * sd
+      const t3 = entryPrice + dirSign * 3 * sd
+      const post1 = entryPrice - dirSign * 0.5 * sd
+      const beStop = entryPrice * (1 + dirSign * SLIP)
+      const leg = (n: number, raw: number, reason: string, atMs: number, qty: number, target: number | null) => {
+        const exitPrice = raw * (1 - dirSign * SLIP)
+        const pnl = dirSign * (exitPrice - entryPrice) * qty
+        return {
+          leg: n, fraction: qty / quantity, quantity: qty, target_price: target,
+          exit_time: iso(atMs), exit_price: exitPrice, exit_reason: reason,
+          pnl, pnl_r: pnl / riskAmount,
+        }
+      }
+      const roll = rng()
+      const legs = roll < 0.3
+        ? [leg(1, stopPrice, "stop", soExitMs, quantity, null)]
+        : roll < 0.55
+          ? [leg(1, t1, "target", entryMs + stepMs, quantity * 0.5, t1), leg(2, post1, "stop", soExitMs, quantity * 0.5, null)]
+          : roll < 0.75
+            ? [leg(1, t1, "target", entryMs + stepMs, quantity * 0.5, t1), leg(2, t2, "target", entryMs + 2 * stepMs, quantity * 0.25, t2), leg(3, beStop, "stop", soExitMs, quantity * 0.25, null)]
+            : roll < 0.9
+              ? [leg(1, t1, "target", entryMs + stepMs, quantity * 0.5, t1), leg(2, t2, "target", entryMs + 2 * stepMs, quantity * 0.25, t2), leg(3, t3, "target", soExitMs, quantity * 0.25, t3)]
+              : [leg(1, stopPrice - dirSign * atr * 0.35, "gap-stop", soExitMs, quantity, null)]
+      const adjustments: Array<{ time: string | null; from_price: number; to_price: number; reason: string }> = []
+      if (legs.length > 1) adjustments.push({ time: iso(entryMs + stepMs), from_price: stopPrice, to_price: post1, reason: "leg1-filled" })
+      if (legs.length > 2) adjustments.push({ time: iso(entryMs + 2 * stepMs), from_price: post1, to_price: beStop, reason: "leg2-filled" })
+      const totalPnl = legs.reduce((sum, l) => sum + l.pnl, 0)
+      const weightedExit = legs.reduce((sum, l) => sum + l.exit_price * l.quantity, 0) / quantity
+      trades.push({
+        ...base,
+        status: "closed",
+        current_stop_price: adjustments.length ? adjustments[adjustments.length - 1].to_price : stopPrice,
+        legs,
+        stop_adjustments: adjustments,
+        realized_pnl: totalPnl,
+        realized_r: totalPnl / riskAmount,
+        exit_time: iso(soExitMs),
+        exit_price: weightedExit,
+        exit_reason: legs[legs.length - 1].exit_reason,
+        pnl: totalPnl,
+        pnl_r: totalPnl / riskAmount,
+        mark_price: weightedExit,
+        unrealized_pnl: 0,
+        unrealized_r: 0,
+        last_evaluated_time: iso(soExitMs),
+        confluence_score: 2,
+      } as unknown as BacktestTrade)
+      equity += totalPnl
+      price = t1
+      cursor = Math.floor((soExitMs - spec.windowStartMs) / stepMs)
       continue
     }
 
@@ -223,6 +332,7 @@ function buildFixtureRun(
   windowStartMs: number,
   bars: number,
   runAtMs: number,
+  exitMode: "fixed" | "scale_out" = "fixed",
 ): StrategyBacktestRow[] {
   const plan = interval === "1h" ? PLAN_1H : PLAN_4H
   const stepMs = interval === "1h" ? HOUR_MS : 4 * HOUR_MS
@@ -234,6 +344,7 @@ function buildFixtureRun(
       includeOpen: spec.id === "direction-baseline",
       windowStartMs,
       bars,
+      exitMode,
     })
     return {
       run_id: `fixture-${interval}-run`,
@@ -250,6 +361,7 @@ function buildFixtureRun(
       assumptions: {
         provider: "ctrader",
         source: "spot",
+        exit_mode: exitMode,
         data_quality: {
           invalid_candle_times: 0,
           invalid_ohlc_rows: 0,
@@ -283,7 +395,9 @@ function fixtureSetups(interval: "1h" | "4h", signalMs: number, validIds: Set<st
         ? ""
         : spec.min_confluence >= 3
           ? "Requires 3/3 confluence; currently 2/3"
-          : "Confluence light(s) older than 8 bars: SCAN 11b, SWEEP 9b",
+          : interval === "1h"
+            ? "Confluence light(s) older than 8 bars: SCAN 11b, SWEEP 9b"
+            : "Confluence light(s) older than 2 bars: SCAN 4b",
       direction: valid ? "bearish" : null,
       signal_time: iso(signalMs),
       setup_key: `fixture-setup-${interval}-${spec.id}`,
@@ -299,8 +413,10 @@ function fixtureSetups(interval: "1h" | "4h", signalMs: number, validIds: Set<st
       stop_atrs: 1.5,
       target_r: 2,
       rules: spec,
-      confluence_ages: { scan: 11, sweep: 9 },
-      stale_flags: valid ? [] : ["scan", "sweep"],
+      confluence_ages: (interval === "1h" ? { scan: 11, sweep: 9 } : { scan: 4 }) as Record<string, number>,
+      stale_flags: valid ? [] : interval === "1h" ? ["scan", "sweep"] : ["scan"],
+      fresh_bars: interval === "1h" ? 8 : 2,
+      exit_mode: "fixed",
     }
   })
 }
@@ -357,6 +473,54 @@ function fixturePositions(nowMs: number): PaperPositionRow[] {
       setup_key: "fixture-pos-closed-1", signal_fingerprint: "fixturefp-pos3",
       confluence: { scan: true, sweep: false, signal: false }, confluence_score: 1,
       momentum: "BULLISH", last_evaluated_time: h(26), created_at: h(29), updated_at: h(26),
+    } as unknown as PaperPositionRow,
+    {
+      // Scale-out open position: leg 1 banked at +1R, stop tightened to -0.5R.
+      ...base,
+      id: 905, interval: "1h", strategy_id: "full-confluence", rules: specOf("full-confluence"), strategy_name: "Full Confluence",
+      direction: "bullish", status: "open",
+      target_r: 3, exit_mode: "scale_out",
+      signal_time: h(9), entry_time: h(8), entry_price: 3501.4, stop_price: 3480.33, target_price: 3564.61,
+      initial_stop_price: 3480.33, current_stop_price: 3490.88,
+      leg1_target_price: 3522.47, leg2_target_price: 3543.54, leg3_target_price: 3564.61,
+      legs: [{
+        leg: 1, fraction: 0.5, quantity: 2.37, target_price: 3522.47,
+        exit_time: h(6), exit_price: 3521.77, exit_reason: "target", pnl: 48.18, pnl_r: 0.48,
+      }],
+      stop_adjustments: [{ time: h(6), from_price: 3480.33, to_price: 3490.88, reason: "leg1-filled" }],
+      realized_pnl: 48.18, realized_r: 0.48,
+      exit_time: null, exit_price: null, exit_reason: null,
+      quantity: 4.74, risk_amount: 99.9, equity_before: 9990.1,
+      pnl: null, pnl_r: null, mark_price: 3520.95,
+      setup_key: "fixture-pos-so-open", signal_fingerprint: "fixturefp-so1",
+      confluence: { scan: true, sweep: true, signal: true }, confluence_score: 3,
+      momentum: "BULLISH", last_evaluated_time: h(1), created_at: h(8), updated_at: h(1),
+    } as unknown as PaperPositionRow,
+    {
+      // Scale-out closed position: full runner to +3R across three legs.
+      ...base,
+      id: 906, interval: "1h", strategy_id: "two-of-three", rules: specOf("two-of-three"), strategy_name: "2/3 Agreement",
+      direction: "bearish", status: "closed",
+      target_r: 3, exit_mode: "scale_out",
+      signal_time: h(52), entry_time: h(51), entry_price: 3580.91, stop_price: 3601.98, target_price: 3517.7,
+      initial_stop_price: 3601.98, current_stop_price: 3581.63,
+      leg1_target_price: 3559.84, leg2_target_price: 3538.77, leg3_target_price: 3517.7,
+      legs: [
+        { leg: 1, fraction: 0.5, quantity: 2.37, target_price: 3559.84, exit_time: h(49), exit_price: 3560.55, exit_reason: "target", pnl: 48.17, pnl_r: 0.48 },
+        { leg: 2, fraction: 0.25, quantity: 1.185, target_price: 3538.77, exit_time: h(47), exit_price: 3539.48, exit_reason: "target", pnl: 49.1, pnl_r: 0.49 },
+        { leg: 3, fraction: 0.25, quantity: 1.185, target_price: 3517.7, exit_time: h(44), exit_price: 3518.4, exit_reason: "target", pnl: 74.1, pnl_r: 0.74 },
+      ],
+      stop_adjustments: [
+        { time: h(49), from_price: 3601.98, to_price: 3591.43, reason: "leg1-filled" },
+        { time: h(47), from_price: 3591.43, to_price: 3581.63, reason: "leg2-filled" },
+      ],
+      realized_pnl: 171.37, realized_r: 1.72,
+      exit_time: h(44), exit_price: 3544.3, exit_reason: "target",
+      quantity: 4.74, risk_amount: 99.9, equity_before: 9990.1,
+      pnl: 171.37, pnl_r: 1.72, mark_price: 3519.8,
+      setup_key: "fixture-pos-so-closed", signal_fingerprint: "fixturefp-so2",
+      confluence: { scan: true, sweep: true, signal: false }, confluence_score: 2,
+      momentum: "BEARISH", last_evaluated_time: h(44), created_at: h(51), updated_at: h(44),
     } as unknown as PaperPositionRow,
     {
       ...base,
@@ -423,6 +587,29 @@ export function fixtureSpotLabData(nowMs: number = Date.now()): SpotLabData {
     },
   ]
 
+  const scanHistory: Record<"1h" | "4h", SpotLabScan[]> = {
+    "1h": [0, 1, 2, 3, 4, 5].map((i) => ({
+      interval: "1h",
+      status: i === 4 ? "error" : "ok",
+      startedAt: iso(nowMs - (i + 1) * HOUR_MS - 60_000),
+      finishedAt: iso(nowMs - (i + 1) * HOUR_MS),
+      previousFinishedAt: iso(nowMs - (i + 2) * HOUR_MS),
+      lastPingAt: iso(nowMs - (i + 1) * HOUR_MS),
+      error: i === 4 ? "stored H1 lags the live M1 feed by 2.4h; scan failed, no signals created" : null,
+      setups: i === 4 ? [] : fixtureSetups("1h", lastH1Ms - i * HOUR_MS, i === 0 ? new Set(["direction-baseline", "two-of-three"]) : i === 2 ? new Set(["full-confluence"]) : new Set<string>()),
+    })),
+    "4h": [0, 1, 2].map((i) => ({
+      interval: "4h",
+      status: "ok",
+      startedAt: iso(nowMs - (i + 1) * 4 * HOUR_MS - 60_000),
+      finishedAt: iso(nowMs - (i + 1) * 4 * HOUR_MS),
+      previousFinishedAt: iso(nowMs - (i + 2) * 4 * HOUR_MS),
+      lastPingAt: iso(nowMs - (i + 1) * 4 * HOUR_MS),
+      error: null,
+      setups: fixtureSetups("4h", hourFloor(nowMs) - 4 * HOUR_MS - i * 4 * HOUR_MS, i === 1 ? new Set(["two-of-three"]) : new Set<string>()),
+    })),
+  }
+
   return {
     price: 3520.95,
     priceProvider: "cTrader (database)",
@@ -431,6 +618,7 @@ export function fixtureSpotLabData(nowMs: number = Date.now()): SpotLabData {
     lastCandleClose: 3520.95,
     lastM1At: iso(nowMs - 60_000),
     scans,
+    scanHistory,
     gapWarning: null,
     warnings: [],
     positions: fixturePositions(nowMs),
@@ -451,6 +639,7 @@ export function fixtureSpotBacktest(
   interval: "1h" | "4h",
   fromMs: number | null,
   toMs: number | null,
+  exitMode: "fixed" | "scale_out" = "fixed",
   nowMs: number = Date.now(),
 ): SpotBacktestSuccess {
   const stepMs = interval === "1h" ? HOUR_MS : 4 * HOUR_MS
@@ -458,13 +647,14 @@ export function fixtureSpotBacktest(
   const startMs = fromMs ?? lastMs - (interval === "1h" ? 499 : 219) * stepMs
   const endMs = toMs ?? lastMs + stepMs
   const bars = Math.max(30, Math.floor((Math.min(endMs, lastMs + stepMs) - startMs) / stepMs))
-  const rows = buildFixtureRun(interval, startMs, bars, nowMs)
+  const rows = buildFixtureRun(interval, startMs, bars, nowMs, exitMode)
   return {
     ok: true,
     symbol: "XAU/USD",
     source: "spot",
     provider: "ctrader",
     interval,
+    exitMode,
     environment: "demo",
     candleCount: bars,
     firstCandle: rows[0].first_candle ?? iso(startMs),

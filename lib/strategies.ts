@@ -9,6 +9,36 @@ export const STOP_ATRS = 1.5
 export const TARGET_R = 2
 export const SLIPPAGE_PCT = 0.0002
 export const MIN_RANK_TRADES = 5
+
+/** Exit modes the Lab and the Python engine share. "fixed" is the legacy
+ *  single +2R target; "scale_out" banks 50% at +1R, 25% at +2R and lets a
+ *  25% runner ride to +3R with a tightening stop (see SCALE_OUT_* below). */
+export const EXIT_MODES = ["fixed", "scale_out"] as const
+export type ExitMode = (typeof EXIT_MODES)[number]
+export const SCALE_OUT_LEG_FRACTIONS = [0.5, 0.25, 0.25] as const
+export const SCALE_OUT_LEG_TARGETS_R = [1, 2, 3] as const
+export const SCALE_OUT_POST_LEG1_STOP_R = 0.5
+export const SCALE_OUT_RUNNER_TARGET_R = 3
+
+/**
+ * Timeframe-specific confluence freshness bound in closed bars (mirror of
+ * Python `signal_fresh_bars`): 1H = 8 bars (8h), 4H = 2 bars (8h), any other
+ * timeframe = 2. An older lit light is display context, never a new trade.
+ */
+const FRESH_BARS_BY_INTERVAL: Record<string, number> = { "1h": 8, "60m": 8, "4h": 2, "240m": 2 }
+export function signalFreshBars(interval: string | null | undefined): number {
+  if (interval == null) return 2
+  return FRESH_BARS_BY_INTERVAL[String(interval).trim().toLowerCase()] ?? 2
+}
+
+/** Clock span a freshness bound covers, e.g. "8 bars (8h)" for 1H, "2 bars (8h)" for 4H. */
+export function freshnessLabel(interval: string | null | undefined): string {
+  const bars = signalFreshBars(interval)
+  const seconds = (INTERVAL_SECONDS[String(interval ?? "").trim().toLowerCase() as keyof typeof INTERVAL_SECONDS] ?? 3600) * bars
+  const hours = seconds / 3600
+  const span = Number.isInteger(hours) ? `${hours}h` : `${Math.round(hours * 10) / 10}h`
+  return `${bars} bars (${span})`
+}
 // The replay can read finer cached bars for hindsight analysis. Keep the
 // trade/backtest intervals unchanged; these additional durations only let the
 // candle validator recognize a finer series when one is actually stored.

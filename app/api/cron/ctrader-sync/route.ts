@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto"
 import { NextResponse } from "next/server"
+import { getServiceClient } from "@/lib/supabase"
+import { catchUpPeriods, fetchNewestBarTimes, laggingPeriodsToCatchUp } from "@/lib/spotFreshness"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -22,6 +24,19 @@ export const maxDuration = 60
  * Fail-closed like the other cron routes: a missing secret or missing
  * Supabase configuration is reported, never silently swallowed. The internal
  * timeout (25s) stays under cron-job.org's 30s per-request limit.
+ *
+ * Proactive H1/H4/M15/M5 guard (2026-12-31): after a successful M1 sync this
+ * route also checks whether any stored higher-period series is lagging by
+ * more than one full period (`laggingPeriodsToCatchUp`, gated on fresh M1
+ * evidence so weekends never fetch). Lagging periods are caught up inline
+ * through the same Edge backfill the 30-minute `ctrader-backfill` cron and
+ * the scan freshness gate use — closed H1 bars now land within a minute of
+ * closing instead of waiting for either of those paths (the "stored H1 lags
+ * the live M1 feed by 2.4h" scan failures). The guard is best-effort: its
+ * outcome is reported in the response (`periodGuard`) and never changes the
+ * sync's own status code; the dedicated backfill cron remains the alarm
+ * channel. Worst case adds one Edge backfill per lagging period inside the
+ * 60s function budget.
  */
 
 const FUNCTION_TIMEOUT_MS = 25_000
@@ -91,6 +106,31 @@ async function runSync(req: Request): Promise<Response> {
       { ok: false, error: `cTrader sync function returned a non-JSON response (HTTP ${upstream.status})` },
       502,
     )
+  }
+
+  // Proactive period guard: keep stored H1/H4/M15/M5 within one closed bar
+  // of the broker while the market is open. Runs only after a successful M1
+  // sync (fresh M1 evidence is then guaranteed by construction).
+  const payloadRecord =
+    payload != null && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null
+  if (payloadRecord && payloadRecord.ok === true) {
+    try {
+      const supabase = getServiceClient()
+      if (supabase) {
+        const newest = await fetchNewestBarTimes(supabase)
+        const lagging = laggingPeriodsToCatchUp(newest, Math.floor(Date.now() / 1000))
+        if (lagging.length) {
+          const summaries = await catchUpPeriods(supabase, lagging)
+          payloadRecord.periodGuard = { laggingBefore: lagging, summaries }
+        } else {
+          payloadRecord.periodGuard = { laggingBefore: [] }
+        }
+      }
+    } catch (cause) {
+      payloadRecord.periodGuardError = cause instanceof Error ? cause.message : String(cause)
+    }
   }
 
   return json(payload, upstream.status)

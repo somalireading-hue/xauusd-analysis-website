@@ -75,12 +75,16 @@ def _request_params(body):
         raise ValueError("futures cache analysis requires provider yfinance")
     if source == "cache" and symbol == "XAU/USD" and provider != "ctrader":
         raise ValueError("spot cache analysis requires provider ctrader")
+    exit_mode = body.get("exit_mode", "fixed")
+    if exit_mode not in ("fixed", "scale_out"):
+        raise ValueError("exit_mode must be fixed or scale_out")
     return {
         "provider": provider,
         "symbol": symbol,
         "interval": interval,
         "period": period,
         "source": source,
+        "exit_mode": exit_mode,
         "swing_length": _bounded_int(body, "swing_length", 5, 1, 50),
         "candle_limit": _bounded_int(body, "candle_limit", 200, 1, 5000),
         "swing_limit": _bounded_int(body, "swing_limit", 50, 1, 1000),
@@ -412,7 +416,13 @@ class handler(BaseHTTPRequestHandler):
                 data_quality["payload_truncated_candles"] = 0
             raw_df = df
 
-            analysis = analyze(df, swing_length=swing_length, limit=swing_limit)
+            analysis = analyze(
+                df,
+                swing_length=swing_length,
+                limit=swing_limit,
+                interval=interval,
+                exit_mode=params.get("exit_mode", "fixed"),
+            )
             analysis_errors = {
                 key: value
                 for key, value in (analysis.get("meta") or {}).items()
@@ -466,6 +476,7 @@ class handler(BaseHTTPRequestHandler):
                     swing_length=swing_length,
                     interval=interval,
                     now=data_quality["validated_at"],
+                    exit_mode=params.get("exit_mode", "fixed"),
                 )
                 for result in payload["backtests"]:
                     if not isinstance(result, dict):

@@ -29,12 +29,31 @@ DEFAULT_STRATEGY_ID = "full-momentum"
 # ago. On H1 that produced 9 re-entries off one break on 2026-12-22 (see
 # docs/ENGINE_INVESTIGATION.md). A light may only justify a NEW trade while the
 # event behind it is this fresh; anything older is display context, not a trade.
-# Raised 2 -> 8 bars after a six-month diagnostic on cTrader H1 showed the
-# 2-bar bound rejected 111 of 116 full-confluence prefixes and left every
-# min-3 account with 1-2 trades (below the 5-trade ranking minimum). Eight
-# bars still bars a stale episode from re-arming (see the flicker test) while
-# letting a sweep that precedes its break by up to 8 candles complete 3/3.
+#
+# The bound is timeframe-specific so both clocks span the same 8 hours:
+#   1H -> 8 bars (8h): a six-month diagnostic at a flat 2 bars rejected 111 of
+#        116 full-confluence prefixes and starved every min-3 account below
+#        the ranking minimum, while 8 bars still bars a stale episode from
+#        re-arming (see the flicker test) and lets a sweep that precedes its
+#        break by up to 8 candles complete 3/3.
+#   4H -> 2 bars (8h): preserves the tighter higher-timeframe baseline.
+#   any other interval -> 2 bars.
+# An explicit SIGNAL_FRESH_BARS env var (0-20) pins the bound for every
+# timeframe (operator override). SIGNAL_FRESH_BARS keeps its historical
+# env-or-8 value for back-compatible imports.
+FRESH_BARS_BY_INTERVAL = {"1h": 8, "60m": 8, "4h": 2, "240m": 2}
+DEFAULT_FRESH_BARS = 2
 SIGNAL_FRESH_BARS = max(0, min(20, int(os.environ.get("SIGNAL_FRESH_BARS", "8"))))
+
+
+def signal_fresh_bars(interval: str | None = None) -> int:
+    """Freshness bound in closed bars for one analysis timeframe."""
+    pinned = os.environ.get("SIGNAL_FRESH_BARS")
+    if pinned is not None and str(pinned).strip() != "":
+        return max(0, min(20, int(pinned)))
+    if interval is None:
+        return DEFAULT_FRESH_BARS
+    return FRESH_BARS_BY_INTERVAL.get(str(interval).strip().lower(), DEFAULT_FRESH_BARS)
 
 STRATEGIES: tuple[dict[str, Any], ...] = (
     {
@@ -151,6 +170,7 @@ ASSERTIONS = {
     "missing_next_candle": "pending setup expires without a position",
     "mark_to_market": "closed-candle close; adverse entry slippage is marked immediately",
     "signal_freshness_bars": SIGNAL_FRESH_BARS,
+    "signal_freshness_bars_by_interval": {**FRESH_BARS_BY_INTERVAL, "default": DEFAULT_FRESH_BARS},
 }
 
 
@@ -227,7 +247,7 @@ def _timestamp(value):
         return None
 
 
-def signal_context(analysis: dict[str, Any], signal_time=None) -> dict[str, Any]:
+def signal_context(analysis: dict[str, Any], signal_time=None, interval: str | None = None) -> dict[str, Any]:
     """Build one fail-closed context from rows for the same signal candle."""
     current_time = _timestamp(signal_time)
     rows = []
@@ -261,7 +281,8 @@ def signal_context(analysis: dict[str, Any], signal_time=None) -> dict[str, Any]
                 ages[flag] = max(0, int(row.get("age_bars") or 0))
             except (TypeError, ValueError):
                 ages[flag] = 0
-    stale_flags = sorted(flag for flag, age in ages.items() if age > SIGNAL_FRESH_BARS)
+    fresh_bars = signal_fresh_bars(interval)
+    stale_flags = sorted(flag for flag, age in ages.items() if age > fresh_bars)
     active_directions = list(directions.values())
     unresolved_active = any(flags[flag] and flag not in directions for flag in flags)
     common_direction = None
@@ -299,6 +320,7 @@ def signal_context(analysis: dict[str, Any], signal_time=None) -> dict[str, Any]
         "common_direction": common_direction,
         "baseline_direction": baseline_direction,
         "ages": ages,
+        "fresh_bars": fresh_bars,
         "stale_flags": stale_flags,
         "event_ids": event_ids,
         "identity_valid": identity_valid,
@@ -314,12 +336,20 @@ def _rounded_or_none(value, digits: int):
         return None
 
 
-def evaluate_strategies(analysis: dict[str, Any], df: pd.DataFrame) -> list[dict[str, Any]]:
+def evaluate_strategies(
+    analysis: dict[str, Any],
+    df: pd.DataFrame,
+    interval: str = "1h",
+    exit_mode: str = "fixed",
+) -> list[dict[str, Any]]:
     """Evaluate all nine accounts against one point-in-time analysis snapshot."""
+    if exit_mode not in ("fixed", "scale_out"):
+        raise ValueError(f"unsupported exit mode: {exit_mode}")
     if df is None or len(df) == 0:
         return []
     signal_time = _time_at(df, len(df) - 1)
-    signals = signal_context(analysis, signal_time=signal_time)
+    signals = signal_context(analysis, signal_time=signal_time, interval=interval)
+    fresh_bars = signals["fresh_bars"]
     indicators = indicator_context(df)
     momentum = str((analysis.get("momentum") or {}).get("state", "NEUTRAL")).upper()
     indicators_valid = all(np.isfinite(value) for value in indicators.values()) and indicators["atr"] > 0
@@ -345,7 +375,7 @@ def evaluate_strategies(analysis: dict[str, Any], df: pd.DataFrame) -> list[dict
             valid = False
             reason = (
                 "Confluence light(s) older than "
-                f"{SIGNAL_FRESH_BARS} bars: "
+                f"{fresh_bars} bars: "
                 + ", ".join(f"{flag.upper()} {signals['ages'][flag]}b" for flag in signals["stale_flags"])
             )
 
@@ -388,7 +418,8 @@ def evaluate_strategies(analysis: dict[str, Any], df: pd.DataFrame) -> list[dict
                 "confluence_score": score,
                 "confluence_ages": signals["ages"],
                 "stale_flags": signals["stale_flags"],
-                "fresh_bars": SIGNAL_FRESH_BARS,
+                "fresh_bars": fresh_bars,
+                "exit_mode": exit_mode,
                 "momentum": momentum,
                 "rsi": _rounded_or_none(indicators["rsi"], 4),
                 "ema20": _rounded_or_none(indicators["ema20"], 4),
@@ -396,7 +427,7 @@ def evaluate_strategies(analysis: dict[str, Any], df: pd.DataFrame) -> list[dict
                 "atr": _rounded_or_none(indicators["atr"], 6),
                 "entry_reference": _rounded_or_none(indicators["close"], 4),
                 "stop_atrs": STOP_ATRS,
-                "target_r": TARGET_R,
+                "target_r": 3.0 if exit_mode == "scale_out" else TARGET_R,
                 "rules": dict(spec),
             }
         )

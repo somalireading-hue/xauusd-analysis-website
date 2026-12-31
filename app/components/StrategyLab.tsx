@@ -14,26 +14,31 @@ import type {
 import type { ReplayTrade } from "@/lib/replayModel"
 import type { SpotBacktestSuccess } from "@/lib/spotBacktest"
 import {
+  freshnessLabel,
   MIN_RANK_TRADES,
   RISK_PCT,
+  signalFreshBars,
   SLIPPAGE_PCT,
   STARTING_EQUITY,
   STOP_ATRS,
   STRATEGIES,
   TARGET_R,
+  type ExitMode,
 } from "@/lib/strategies"
-import { unrealizedPaperPnl } from "@/lib/paper"
+import { paperRowR, unrealizedPaperPnl } from "@/lib/paper"
 import { AdminKeyCancelledError, fetchWithStrategyAdmin } from "@/lib/admin-client"
 
 /**
  * Strategy Lab — XAU/USD spot only, one timeframe at a time.
  *
  * Layout: (1) compact status bar; (2) a single 1H/4H switch that drives the
- * whole page; (3) forward test — compact accounts, open trades, recent
- * closed trades (show all), latest rejection reasons; (4) spot backtest —
- * date range, one Run button, saved results with equity curve and recent
- * trades (show all); (5) rules collapsed. No GC=F UI anywhere in the Lab;
- * GC=F data remains in the database for reference only.
+ * whole page; (3) tab switch — Backtest Lab (historical runner: date range,
+ * Fixed/Scale-Out exit mode, leaderboard, equity curve, trade table with
+ * replay) or Forward Testing (spot paper journal: account equities, live
+ * open positions with TP1/TP2/TP3, closed journal with realized legs, and
+ * the recent-scan monitor with exact rejection reasons); (4) rules
+ * collapsed. No GC=F UI anywhere in the Lab; GC=F data remains in the
+ * database for reference only.
  */
 
 interface Props {
@@ -145,6 +150,110 @@ function WorstExitCells({ trade }: { trade: BacktestTrade | PaperPositionRow }) 
   )
 }
 
+
+/** Map DB-shaped scale-out fields onto the replay modal's camelCase contract. */
+function toReplayLegs(legs: BacktestTrade["legs"]): ReplayTrade["legs"] {
+  return legs?.map((leg) => ({
+    leg: leg.leg,
+    fraction: leg.fraction,
+    quantity: leg.quantity,
+    targetPrice: leg.target_price,
+    exitTime: leg.exit_time,
+    exitPrice: leg.exit_price,
+    exitReason: leg.exit_reason,
+    pnl: leg.pnl,
+    pnlR: leg.pnl_r,
+  }))
+}
+
+function toReplayAdjustments(adjustments: BacktestTrade["stop_adjustments"]): ReplayTrade["stopAdjustments"] {
+  return adjustments?.map((adj) => ({ time: adj.time, fromPrice: adj.from_price, toPrice: adj.to_price, reason: adj.reason }))
+}
+
+/** Compact scale-out leg summary for table cells, e.g. "L1 50% +0.49R · L2 25% +0.50R · L3 riding". */
+function legsSummary(trade: BacktestTrade | PaperPositionRow): string {
+  const legs = trade.legs ?? []
+  if (trade.exit_mode !== "scale_out" && !legs.length) return "—"
+  if (!legs.length) return "no legs filled yet"
+  const parts = legs.map((leg) =>
+    `L${leg.leg} ${Math.round(leg.fraction * 100)}% ${leg.pnl_r >= 0 ? "+" : "−"}${Math.abs(leg.pnl_r).toFixed(2)}R ${leg.exit_reason}`,
+  )
+  if (trade.status === "open") parts.push("runner riding")
+  return parts.join(" · ")
+}
+
+/** Entry/levels cell line: fixed "S … · T …" or scale-out with TP1/TP2/TP3 + live stop. */
+function levelsLine(trade: BacktestTrade | PaperPositionRow): string {
+  if (trade.entry_price == null) return `ATR ${number(trade.atr)}`
+  if (trade.exit_mode === "scale_out") {
+    const stop = trade.status === "open" && trade.current_stop_price != null ? trade.current_stop_price : trade.stop_price
+    return `S ${number(stop)} · TP1 ${number(trade.leg1_target_price)} · TP2 ${number(trade.leg2_target_price)} · TP3 ${number(trade.leg3_target_price ?? trade.target_price)}`
+  }
+  return `S ${number(trade.stop_price)} · T ${number(trade.target_price)}`
+}
+
+/**
+ * Live Scan Monitor (Forward Testing tab): recent claimed scans for the
+ * selected timeframe with their SWEEP/BOS/CHOCH light counts, which setups
+ * validated, and the exact rejection reason when a scan placed no trade.
+ */
+function ScanMonitor({ scans, interval }: { scans: SpotLabScan[]; interval: string }) {
+  return (
+    <>
+      <h4 className="lab-subhead">Live Scan Monitor — recent {interval.toUpperCase()} scans</h4>
+      {scans.length ? (
+        <div className="strategy-table-scroll">
+          <table className="strategy-table">
+            <thead>
+              <tr><th>Scan finished (UTC)</th><th>Status</th><th>Setup lights (of 9)</th><th>Valid setups</th><th>Why no trade / rejection reason</th></tr>
+            </thead>
+            <tbody>
+              {scans.map((scan, index) => {
+                const lights = { scan: 0, sweep: 0, signal: 0 }
+                const validLabels: string[] = []
+                let firstReason: string | null = null
+                for (const setup of scan.setups) {
+                  if (setup.confluence?.scan) lights.scan += 1
+                  if (setup.confluence?.sweep) lights.sweep += 1
+                  if (setup.confluence?.signal) lights.signal += 1
+                  if (setup.valid) validLabels.push(`A${String(setup.account).padStart(2, "0")}`)
+                  else if (!firstReason && setup.reason) firstReason = setup.reason
+                }
+                const dot = (on: number) => (
+                  <span className={on > 0 ? "lab-light on" : "lab-light"} aria-hidden="true">●</span>
+                )
+                return (
+                  <tr key={`${scan.finishedAt ?? index}-${index}`}>
+                    <td data-label="Scan finished"><span>{dateTime(scan.finishedAt)}</span><small>{scan.interval.toUpperCase()} · {timeOfDay(scan.finishedAt)} UTC</small></td>
+                    <td data-label="Status">
+                      <span className={`status-pill ${scan.status === "ok" ? "open" : "closed"}`}>{scan.status.toUpperCase()}</span>
+                      {scan.error ? <small>{scan.error}</small> : null}
+                    </td>
+                    <td data-label="Setup lights">
+                      <span>{dot(lights.sweep)} SWEEP {lights.sweep}/9</span>
+                      <small>{dot(lights.scan)} BOS/CHOCH {lights.scan}/9 · {dot(lights.signal)} SIGNAL {lights.signal}/9</small>
+                    </td>
+                    <td data-label="Valid setups">{validLabels.length ? validLabels.join(" · ") : "— none —"}</td>
+                    <td data-label="Rejection reason">
+                      {scan.status !== "ok"
+                        ? scan.error ?? "Scan failed — see status"
+                        : validLabels.length
+                          ? "Trade setup(s) recorded in the journal above"
+                          : firstReason ?? "No setup passed — see latest rejection table above"}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="strategy-empty">No recent {interval.toUpperCase()} scans recorded yet. Claimed scans appear here every 15 minutes with their confluence lights and rejection reasons.</div>
+      )}
+    </>
+  )
+}
+
 function ReplayCell({
   disabled,
   reason,
@@ -173,18 +282,16 @@ function ReplayCell({
 /** Same numbers the row renders, so a copied table never disagrees with it. */
 function paperMetrics(position: PaperPositionRow) {
   const openPnl = unrealizedPaperPnl(position)
-  const pnl = position.status === "closed" ? position.pnl : position.status === "open" ? openPnl : null
-  const r =
-    position.pnl_r ??
-    (position.status === "open" && position.entry_price != null && position.quantity != null && position.mark_price != null
-      ? ((position.direction === "bullish" ? 1 : -1) * (position.mark_price - position.entry_price)) / (position.stop_atrs * position.atr)
-      : null)
+  // Scale-out open rows: banked legs already realized + remaining mark.
+  const banked = position.exit_mode === "scale_out" ? (position.realized_pnl ?? 0) : 0
+  const pnl = position.status === "closed" ? position.pnl : position.status === "open" ? openPnl + banked : null
+  const r = paperRowR(position)
   const account = STRATEGIES.find((spec) => spec.id === position.strategy_id)?.account
   return { pnl, r, accountLabel: `A${String(account ?? "?").padStart(2, "0")}` }
 }
 
 function paperTableRows(positions: PaperPositionRow[]): string[][] {
-  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "Exit price", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R", "Worst exit time", "Worst exit price", "Worst P&L", "Worst R"]
+  const header = ["Account", "Signal (UTC)", "Status", "Entry / levels", "Exit / mark", "Exit price", "Scale-out legs", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R", "Worst exit time", "Worst exit price", "Worst P&L", "Worst R"]
   const rows = positions.slice(0, 150).map((position) => {
     const { pnl, r, accountLabel } = paperMetrics(position)
     return [
@@ -193,7 +300,7 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
       position.status.toUpperCase(),
       position.entry_price == null
         ? "Awaiting next candle"
-        : `${number(position.entry_price)} · ${position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}`,
+        : `${number(position.entry_price)} · ${levelsLine(position)}`,
       position.status === "closed"
         ? dateTime(position.exit_time)
         : position.status === "open"
@@ -204,6 +311,7 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
         : position.status === "open"
           ? number(position.mark_price)
           : "—",
+      legsSummary(position),
       r == null ? "—" : `${number(r, 2)}R`,
       money(pnl),
       ...bestExitTableValues(position),
@@ -215,7 +323,7 @@ function paperTableRows(positions: PaperPositionRow[]): string[][] {
 
 function tradeTableRows(trades: BacktestTrade[]): string[][] {
   const ordered = [...trades].sort((a, b) => String(b.entry_time).localeCompare(String(a.entry_time))).slice(0, 150)
-  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Exit price", "Result", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R", "Worst exit time", "Worst exit price", "Worst P&L", "Worst R"]
+  const header = ["Signal (UTC)", "Entry (UTC)", "Side", "Entry", "Stop", "Target", "Exit", "Exit price", "Scale-out legs", "Result", "R", "P&L", "Best exit time", "Best exit price", "Best P&L", "Best R", "Worst exit time", "Worst exit price", "Worst P&L", "Worst R"]
   const rows = ordered.map((trade) => [
     dateTime(trade.signal_time),
     dateTime(trade.entry_time),
@@ -225,6 +333,7 @@ function tradeTableRows(trades: BacktestTrade[]): string[][] {
     number(trade.target_price),
     trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`,
     trade.status === "closed" ? number(trade.exit_price) : `mark ${number(trade.mark_price)}`,
+    legsSummary(trade),
     trade.status === "open" ? "OPEN" : (trade.exit_reason?.toUpperCase() ?? "—"),
     `${number(trade.pnl_r ?? trade.unrealized_r, 2)}R`,
     money(trade.pnl ?? trade.unrealized_pnl),
@@ -254,16 +363,17 @@ function BacktestTradeRows({
       <div className="strategy-table-scroll">
         <table className="strategy-table trade-table">
           <thead>
-            <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Exit price</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Worst exit time</th><th>Worst exit price</th><th>Worst P&amp;L</th><th>Worst R</th><th>Replay</th></tr>
+            <tr><th>Signal → entry</th><th>Side</th><th>Entry / levels</th><th>Exit</th><th>Exit price</th><th>Scale-out legs</th><th>Result</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Worst exit time</th><th>Worst exit price</th><th>Worst P&amp;L</th><th>Worst R</th><th>Replay</th></tr>
           </thead>
           <tbody>
             {ordered.map((trade) => (
               <tr key={trade.setup_key}>
                 <td data-label="Signal → entry"><span>{dateTime(trade.signal_time)}</span><small>→ {dateTime(trade.entry_time)}</small></td>
                 <td data-label="Side"><span className={`direction-pill ${trade.direction}`}>{trade.direction.toUpperCase()}</span></td>
-                <td data-label="Entry / levels"><span>{number(trade.entry_price)}</span><small>S {number(trade.stop_price)} · T {number(trade.target_price)}</small></td>
+                <td data-label="Entry / levels"><span>{number(trade.entry_price)}</span><small>{levelsLine(trade)}</small></td>
                 <td data-label="Exit"><span>{trade.status === "closed" ? dateTime(trade.exit_time) : `Open · mark ${number(trade.mark_price)}`}</span><small>{trade.exit_reason ?? `${number(trade.quantity, 6)} XAU`}</small></td>
                 <td data-label="Exit price">{trade.status === "closed" ? number(trade.exit_price) : `mark ${number(trade.mark_price)}`}</td>
+                <td data-label="Scale-out legs"><span>{legsSummary(trade)}</span></td>
                 <td data-label="Result"><span className={`outcome-text ${trade.status === "open" ? "open" : (trade.pnl ?? 0) >= 0 ? "win" : "loss"}`}>{trade.status === "open" ? "OPEN" : trade.exit_reason?.toUpperCase()}</span></td>
                 <td data-label="R" className={(trade.pnl_r ?? trade.unrealized_r) >= 0 ? "positive" : "negative"}>{number(trade.pnl_r ?? trade.unrealized_r, 2)}R</td>
                 <td data-label="P&L" className={(trade.pnl ?? trade.unrealized_pnl) >= 0 ? "positive" : "negative"}>{money(trade.pnl ?? trade.unrealized_pnl)}</td>
@@ -308,6 +418,14 @@ function BacktestTradeRows({
                       bestR: trade.best_r,
                       bestExitAfterEntryMs: trade.best_exit_after_entry_ms,
                       bestExitNeverInProfit: trade.best_exit_never_in_profit,
+                      exitMode: trade.exit_mode,
+                      initialStopPrice: trade.initial_stop_price ?? trade.stop_price,
+                      currentStopPrice: trade.current_stop_price ?? trade.stop_price,
+                      leg1TargetPrice: trade.leg1_target_price,
+                      leg2TargetPrice: trade.leg2_target_price,
+                      leg3TargetPrice: trade.leg3_target_price,
+                      legs: toReplayLegs(trade.legs),
+                      stopAdjustments: toReplayAdjustments(trade.stop_adjustments),
                     })
                   }
                 />
@@ -333,7 +451,7 @@ function PaperPositionRows({
       <div className="strategy-table-scroll">
         <table className="strategy-table paper-table trade-table">
           <thead>
-            <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>Exit price</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Worst exit time</th><th>Worst exit price</th><th>Worst P&amp;L</th><th>Worst R</th><th>Replay</th></tr>
+            <tr><th>Account</th><th>Signal</th><th>Status</th><th>Entry / levels</th><th>Exit / mark</th><th>Exit price</th><th>Scale-out legs</th><th>R</th><th>P&amp;L</th><th>Best exit time</th><th>Best exit price</th><th>Best P&amp;L</th><th>Best R</th><th>Worst exit time</th><th>Worst exit price</th><th>Worst P&amp;L</th><th>Worst R</th><th>Replay</th></tr>
           </thead>
           <tbody>
             {positions.map((position) => {
@@ -343,9 +461,10 @@ function PaperPositionRows({
                   <td data-label="Account"><span>{accountLabel}</span><small>{position.strategy_name}</small></td>
                   <td data-label="Signal"><span>{dateTime(position.signal_time)}</span><small className={position.direction}>{position.direction.toUpperCase()}</small></td>
                   <td data-label="Status"><span className={`status-pill ${position.status}`}>{position.status.toUpperCase()}</span></td>
-                  <td data-label="Entry / levels"><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.stop_price == null ? `ATR ${number(position.atr)}` : `S ${number(position.stop_price)} · T ${number(position.target_price)}`}</small></td>
+                  <td data-label="Entry / levels"><span>{position.entry_price == null ? "Awaiting next candle" : number(position.entry_price)}</span><small>{position.entry_price == null ? `ATR ${number(position.atr)}` : levelsLine(position)}</small></td>
                   <td data-label="Exit / mark"><span>{position.status === "closed" ? dateTime(position.exit_time) : position.status === "open" ? number(position.mark_price) : "—"}</span><small>{position.exit_reason ?? (position.status === "open" ? "mark-to-market" : "not activated")}</small></td>
                   <td data-label="Exit price">{position.status === "closed" ? number(position.exit_price) : position.status === "open" ? number(position.mark_price) : "—"}</td>
+                  <td data-label="Scale-out legs"><span>{legsSummary(position)}</span></td>
                   <td data-label="R" className={(r ?? 0) >= 0 ? "positive" : "negative"}>{r == null ? "—" : `${number(r)}R`}</td>
                   <td data-label="P&L" className={(pnl ?? 0) >= 0 ? "positive" : "negative"}>{money(pnl)}</td>
                   <BestExitCells trade={position} />
@@ -389,6 +508,14 @@ function PaperPositionRows({
                         bestR: position.best_r,
                         bestExitAfterEntryMs: position.best_exit_after_entry_ms,
                         bestExitNeverInProfit: position.best_exit_never_in_profit,
+                        exitMode: position.exit_mode,
+                        initialStopPrice: position.initial_stop_price ?? position.stop_price,
+                        currentStopPrice: position.current_stop_price ?? position.stop_price,
+                        leg1TargetPrice: position.leg1_target_price,
+                        leg2TargetPrice: position.leg2_target_price,
+                        leg3TargetPrice: position.leg3_target_price,
+                        legs: toReplayLegs(position.legs),
+                        stopAdjustments: toReplayAdjustments(position.stop_adjustments),
                       })
                     }
                   />
@@ -465,6 +592,8 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
     return () => window.clearInterval(id)
   }, [coolUntil])
   const coolSecs = coolUntil ? Math.max(0, Math.ceil((coolUntil - nowTick) / 1000)) : 0
+  const [tab, setTab] = useState<"backtest" | "forward">("backtest")
+  const [exitMode, setExitMode] = useState<ExitMode>("fixed")
   const [selectedId, setSelectedId] = useState(STRATEGIES[0].id)
   const [showAllClosed, setShowAllClosed] = useState(false)
   const [showAllBt, setShowAllBt] = useState(false)
@@ -541,7 +670,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
     const startedAt = Date.now()
     setBusy(true)
     setFeedback(null)
-    const payload: Record<string, string> = { interval: tf }
+    const payload: Record<string, string> = { interval: tf, exit_mode: exitMode }
     if (fromDate) payload.from = `${fromDate}T00:00:00.000Z`
     if (toDate) {
       const end = new Date(`${toDate}T00:00:00.000Z`)
@@ -703,7 +832,30 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         </span>
       </div>
 
+      {/* 3 — Tab switch: Backtest Lab | Forward Testing (Paper Journal) */}
+      <div className="lab-tabs" role="tablist" aria-label="Strategy Lab sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "backtest"}
+          className={tab === "backtest" ? "active" : ""}
+          onClick={() => setTab("backtest")}
+        >
+          Backtest Lab
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "forward"}
+          className={tab === "forward" ? "active" : ""}
+          onClick={() => setTab("forward")}
+        >
+          Forward Testing (Paper Journal)
+        </button>
+      </div>
+
       {/* 3 — Forward test */}
+      {tab === "forward" ? (
       <div className="lab-section">
         <div className="history-head">
           <div>
@@ -721,11 +873,15 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
               .filter((p) => p.strategy_id === spec.id && p.interval === tf && p.status === "open")
               .reduce((sum, p) => sum + unrealizedPaperPnl(p), 0)
             const realized = account ? account.realized_equity - STARTING_EQUITY : null
+            const bankedOpen = lab.positions
+              .filter((p) => p.strategy_id === spec.id && p.interval === tf && p.status === "open" && p.exit_mode === "scale_out")
+              .reduce((sum, p) => sum + (p.realized_pnl ?? 0), 0)
+            const equity = account ? account.realized_equity + openPnl + bankedOpen : null
             return (
               <div className="lab-acct" key={spec.id} title={`${spec.name} — ${spec.description}`}>
                 <span>A{String(spec.account).padStart(2, "0")} · {spec.name}</span>
-                <strong className={(realized ?? 0) >= 0 ? "positive" : "negative"}>{account ? money(realized) : "—"}</strong>
-                <small>{account ? `${money(openPnl)} open · ${account.closed_trades} closed` : "no account state yet"}</small>
+                <strong className={(equity ?? STARTING_EQUITY) >= STARTING_EQUITY ? "positive" : "negative"}>{account ? money(equity) : "—"}</strong>
+                <small>{account ? `equity · ${money(realized)} realized · ${money(openPnl + bankedOpen)} open · ${account.closed_trades} closed` : "no account state yet"}</small>
               </div>
             )
           })}
@@ -778,9 +934,12 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
         ) : (
           <div className="strategy-empty">No setups stored for this timeframe yet. They are recorded by every scan from now on.</div>
         )}
+        <ScanMonitor scans={lab.scanHistory?.[tf] ?? []} interval={tf} />
       </div>
+      ) : null}
 
       {/* 4 — Backtest */}
+      {tab === "backtest" ? (
       <div className="lab-section">
         <div className="history-head">
           <div>
@@ -811,6 +970,27 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
               onChange={(e) => setToDate(e.target.value)}
             />
           </label>
+          <div className="lab-exitmode" role="radiogroup" aria-label="Exit mode">
+            <span>Exit mode</span>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={exitMode === "fixed"}
+              className={exitMode === "fixed" ? "active" : ""}
+              onClick={() => { setExitMode("fixed"); setSpotResult(null) }}
+            >
+              Fixed Target (2R)
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={exitMode === "scale_out"}
+              className={exitMode === "scale_out" ? "active" : ""}
+              onClick={() => { setExitMode("scale_out"); setSpotResult(null) }}
+            >
+              Scale-Out (1R / 2R / 3R + trailing SL)
+            </button>
+          </div>
           <button type="button" className="backtest-button" onClick={runSpotBacktest} disabled={busy || coolSecs > 0}>
             {busy ? "Running backtest…" : coolSecs > 0 ? `Wait ${coolSecs}s to run again` : `Run ${tf.toUpperCase()} backtest`}
           </button>
@@ -834,6 +1014,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
               <span>{displayRows[0]?.candle_count ?? 0} candles · {tf.toUpperCase()}</span>
               <span>{dateTime(displayRows[0]?.first_candle)} → {dateTime(displayRows[0]?.last_candle)} UTC</span>
               <span>provider: cTrader (database)</span>
+              <span>exit mode: {spotResult?.exitMode ?? (displayRows[0]?.assumptions as { exit_mode?: string } | undefined)?.exit_mode ?? (((displayRows[0]?.trades?.[0] as { exit_mode?: string } | undefined)?.exit_mode) ?? "fixed")}</span>
               {spotResult && !spotResult.saved ? <span className="lab-unsaved">Not saved — admin key required to save</span> : null}
               <span>available history: {range.count} candles ({dateTime(range.first)} → {dateTime(range.last)} UTC)</span>
             </div>
@@ -938,18 +1119,19 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
           </div>
         )}
       </div>
+      ) : null}
 
       {/* 5 — Rules & explanations (collapsed) */}
       <details className="lab-rules">
         <summary>Rules &amp; explanations</summary>
         <div className="lab-rules-body">
           <div className="backtest-assumptions">
-            <span>${STARTING_EQUITY.toLocaleString()} start</span><span>{RISK_PCT * 100}% equity risk</span><span>{STOP_ATRS}× ATR stop</span><span>{TARGET_R}R target</span><span>next-open entry</span><span>{SLIPPAGE_PCT * 100}% slippage / fill</span><span>stop-first ambiguity</span><span>rank: total P&amp;L · 5+ closed</span><span>drawdown includes open</span>
+            <span>${STARTING_EQUITY.toLocaleString()} start</span><span>{RISK_PCT * 100}% equity risk</span><span>{STOP_ATRS}× ATR stop</span><span>{TARGET_R}R fixed target</span><span>scale-out: 50% @ +1R → SL −0.5R · 25% @ +2R → SL break-even · 25% runner @ +3R</span><span>next-open entry</span><span>{SLIPPAGE_PCT * 100}% slippage / fill</span><span>stop-first ambiguity</span><span>rank: total P&amp;L · 5+ closed</span><span>drawdown includes open</span>
           </div>
           <p>
-            <strong>Freshness rule (8 bars).</strong> A setup is only valid when its confluence lights
-            (SCAN / SWEEP / SIGNAL) fired within the last 8 bars. Older lights are rejected with the
-            reason shown in the forward test above — a stale signal never becomes a trade.
+            <strong>Freshness rule: {freshnessLabel(tf)}.</strong> A setup is only valid when its confluence lights
+            (SCAN / SWEEP / SIGNAL) fired within the last {signalFreshBars(tf)} bars on the {tf.toUpperCase()} timeframe ({tf === "1h" ? "1H = 8 bars (8h); 4H = 2 bars (8h)" : "4H = 2 bars (8h); 1H = 8 bars (8h)"}).
+            Older lights are rejected with the reason shown in the Forward Testing tab — a stale signal never becomes a trade.
           </p>
           <p>
             <strong>Entries &amp; exits.</strong> Signals are evaluated on closed candles and filled at the

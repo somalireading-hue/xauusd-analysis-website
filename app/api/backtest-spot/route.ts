@@ -9,7 +9,8 @@ export const maxDuration = 300
 export const dynamic = "force-dynamic"
 
 /**
- * POST /api/backtest-spot { interval?: "1h" | "4h", from?: ISO string, to?: ISO string }
+ * POST /api/backtest-spot { interval?: "1h" | "4h", from?: ISO string, to?: ISO string,
+ *                             exit_mode?: "fixed" | "scale_out" }
  *
  * cTrader spot backtest for the Strategy Lab. Reads cTrader database history
  * (optionally restricted to [from, to)) and evaluates the nine rule accounts.
@@ -62,6 +63,12 @@ export async function POST(req: Request) {
   }
   const interval: SpotBacktestInterval = rawInterval === "4h" ? "4h" : "1h"
 
+  const rawExitMode = (body as { exit_mode?: unknown } | null)?.exit_mode
+  if (rawExitMode != null && rawExitMode !== "fixed" && rawExitMode !== "scale_out") {
+    return json({ ok: false, error: "exit_mode must be fixed or scale_out" }, 400)
+  }
+  const exitMode = rawExitMode === "scale_out" ? "scale_out" : "fixed"
+
   const fromMs = parseRangeMs((body as { from?: unknown } | null)?.from)
   const toMs = parseRangeMs((body as { to?: unknown } | null)?.to)
   if (fromMs === undefined || toMs === undefined) {
@@ -73,7 +80,7 @@ export async function POST(req: Request) {
 
   if (process.env.PREVIEW_FIXTURES === "1") {
     const { fixtureSpotBacktest } = await import("@/lib/previewFixtures")
-    return json(fixtureSpotBacktest(interval, fromMs, toMs), 200)
+    return json(fixtureSpotBacktest(interval, fromMs, toMs, exitMode), 200)
   }
 
   // Saving requires the admin key when one is configured; compute stays open
@@ -113,6 +120,7 @@ export async function POST(req: Request) {
   const saveClient = adminOk ? getServiceClient() : null
 
   const { status, body: result } = await runSpotBacktest(client, interval, {
+    exitMode,
     fromMs,
     toMs,
     saveClient,

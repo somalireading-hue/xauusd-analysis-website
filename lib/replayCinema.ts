@@ -250,29 +250,62 @@ export function levelLineSpan(
  * trade; the lines anchor entry, stop and target to the candles they belong
  * to. Faint during the early zoom, full strength once the levels blend in.
  */
+const TP1_COLOR = "#FFC107"
+const TP2_COLOR = "#69F0AE"
+
 function drawLevelLines(ctx: C2D, view: View, frame: Frame, t: number, play: Play, alphaMul = 1) {
   if (play.index < frame.entryIndex) return
   const { scene } = frame
   const toIndex = Math.max(frame.entryIndex, frame.exitIndex)
   const alpha = (0.45 + 0.55 * levelsK(t)) * alphaMul
-  const levels: Array<{ price: number; color: string }> = [{ price: scene.entryPrice, color: "#00E5FF" }]
-  if (scene.stopPrice != null) levels.push({ price: scene.stopPrice, color: RED })
-  if (scene.targetPrice != null) levels.push({ price: scene.targetPrice, color: GREEN })
   ctx.save()
   ctx.setLineDash([26, 16])
   ctx.lineCap = "round"
   ctx.lineWidth = 3
-  for (const level of levels) {
-    const span = levelLineSpan(view, frame.entryIndex, toIndex, level.price)
-    if (!span.visible) continue
+  const drawSeg = (fromIndex: number, segToIndex: number, price: number, color: string) => {
+    const span = levelLineSpan(view, fromIndex, segToIndex, price)
+    if (!span.visible) return
     ctx.globalAlpha = alpha
-    ctx.strokeStyle = level.color
+    ctx.strokeStyle = color
     ctx.beginPath()
     ctx.moveTo(span.x1, span.y1)
     ctx.lineTo(span.x2, span.y2)
     ctx.stroke()
   }
+  drawSeg(frame.entryIndex, toIndex, scene.entryPrice, "#00E5FF")
+  if (scene.levelSegments?.length) {
+    // Scale-out: segmented stop path + TP1/TP2/TP3 slices ending at their fills.
+    for (const seg of scene.levelSegments) {
+      const color = seg.kind === "stop" ? RED : seg.kind === "tp1" ? TP1_COLOR : seg.kind === "tp2" ? TP2_COLOR : GREEN
+      drawSeg(seg.fromIndex, seg.toIndex, seg.price, color)
+    }
+  } else {
+    if (scene.stopPrice != null) drawSeg(frame.entryIndex, toIndex, scene.stopPrice, RED)
+    if (scene.targetPrice != null) drawSeg(frame.entryIndex, toIndex, scene.targetPrice, GREEN)
+  }
   ctx.restore()
+  // Leg-fill markers: glowing dot + label at each partial exit, revealed as
+  // the playhead passes the fill bar.
+  if (scene.legMarkers?.length) {
+    ctx.save()
+    ctx.font = "600 21px ui-monospace, monospace"
+    for (const marker of scene.legMarkers) {
+      if (play.index < marker.index) continue
+      const p = project(view, marker.index, marker.price)
+      if (!Number.isFinite(p.x + p.y) || p.x < -60 || p.x > SW + 60 || p.y < -40 || p.y > SH + 40) continue
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = "#0b0f14"
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, 9, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = "#00E5FF"
+      ctx.lineWidth = 3.5
+      ctx.stroke()
+      ctx.fillStyle = "#00E5FF"
+      ctx.fillText(marker.label, p.x + 14, p.y - 12)
+    }
+    ctx.restore()
+  }
 }
 
 /**

@@ -132,6 +132,10 @@ export interface StrategySetup {
   rules?: StrategySpec
   confluence_ages?: Record<string, number>
   stale_flags?: string[]
+  /** Freshness bound (bars) the setup was judged against for its timeframe. */
+  fresh_bars?: number
+  /** Exit mode stamped by the engine: "fixed" (legacy +2R) or "scale_out". */
+  exit_mode?: "fixed" | "scale_out"
 }
 
 /** Optional hindsight fields persisted inside backtest JSON or journal rows. */
@@ -154,7 +158,45 @@ export interface WorstExitFields {
   worst_exit_never_in_loss?: boolean | null
 }
 
-export interface BacktestTrade extends BestExitFields, WorstExitFields {
+/** One partial fill of a scale-out trade (50% @ +1R, 25% @ +2R, 25% runner @ +3R). */
+export interface BacktestLeg {
+  leg: number
+  fraction: number
+  quantity: number
+  target_price: number | null
+  exit_time: string | null
+  exit_price: number
+  exit_reason: string
+  pnl: number
+  pnl_r: number
+}
+
+/** One stop tightening after a scale-out leg fill. */
+export interface StopAdjustment {
+  time: string | null
+  from_price: number
+  to_price: number
+  reason: string
+}
+
+/**
+ * Scale-out execution state shared by backtest trades and paper journal rows.
+ * Absent on fixed-mode rows (which carry empty legs/adjustments arrays).
+ */
+export interface ScaleOutFields {
+  exit_mode?: "fixed" | "scale_out"
+  initial_stop_price?: number | null
+  current_stop_price?: number | null
+  leg1_target_price?: number | null
+  leg2_target_price?: number | null
+  leg3_target_price?: number | null
+  legs?: BacktestLeg[]
+  stop_adjustments?: StopAdjustment[]
+  realized_pnl?: number | null
+  realized_r?: number | null
+}
+
+export interface BacktestTrade extends BestExitFields, WorstExitFields, ScaleOutFields {
   strategy_id: string
   strategy_name: string
   setup_key: string
@@ -237,7 +279,7 @@ export interface StrategyBacktestRow {
   error?: string | null
 }
 
-export interface PaperPositionRow extends BestExitFields, WorstExitFields {
+export interface PaperPositionRow extends BestExitFields, WorstExitFields, ScaleOutFields {
   id?: number
   symbol: string
   interval: string
@@ -330,6 +372,8 @@ export interface SpotLabData {
   lastCandleClose: number | null
   lastM1At: string | null
   scans: SpotLabScan[]
+  /** Recent claimed scans per interval (newest first) for the Forward Testing scan monitor. */
+  scanHistory?: Record<"1h" | "4h", SpotLabScan[]>
   gapWarning: { at: string | null; detail: string } | null
   warnings: string[]
   positions: PaperPositionRow[]

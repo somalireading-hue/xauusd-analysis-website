@@ -275,6 +275,8 @@ def analyze(
     limit: int = 50,
     signal_only: bool = False,
     include_strategies: bool = True,
+    interval: str | None = None,
+    exit_mode: str = "fixed",
 ):
     """Run the SMC analysis. Returns a serialisable dict.
 
@@ -354,7 +356,7 @@ def analyze(
         try:
             from lib.strategy_rules import evaluate_strategies
 
-            out["strategy_setups"] = evaluate_strategies(out, df)
+            out["strategy_setups"] = evaluate_strategies(out, df, interval=interval or "1h", exit_mode=exit_mode)
         except Exception as e:  # noqa: BLE001
             out["meta"]["strategy_setups_error"] = str(e)
 

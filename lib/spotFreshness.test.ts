@@ -80,3 +80,31 @@ test("assessSpotFreshness: multi-day weekday feed silence raises the gap warning
   assert.equal(empty.state, "market-closed")
   assert.equal(empty.lagSeconds, null)
 })
+
+import { laggingPeriodsToCatchUp } from "./spotFreshness"
+
+test("laggingPeriodsToCatchUp fires only when a closed bar is missing while M1 is fresh", () => {
+  const now = ts("2026-12-30T11:00:30Z")
+  const inSync = {
+    H1: ts("2026-12-30T10:00:00Z"),
+    H4: ts("2026-12-30T08:00:00Z"),
+    M15: ts("2026-12-30T10:45:00Z"),
+    M5: ts("2026-12-30T10:55:00Z"),
+    M1: ts("2026-12-30T10:59:00Z"),
+  }
+  assert.deepEqual(laggingPeriodsToCatchUp(inSync, now), [])
+  // The 10:00 H1 bar closed at 11:00 but is not stored yet: ingest now.
+  assert.deepEqual(
+    laggingPeriodsToCatchUp({ ...inSync, H1: ts("2026-12-30T09:00:00Z") }, now),
+    ["H1"],
+  )
+  // Market closed evidence (M1 stale) never triggers broker fetches.
+  assert.deepEqual(
+    laggingPeriodsToCatchUp({ ...inSync, H1: null, M1: ts("2026-12-30T08:00:00Z") }, now),
+    [],
+  )
+  // Missing H4 with fresh M1 also catches up; M15/M5 within tolerance do not.
+  assert.deepEqual(laggingPeriodsToCatchUp({ ...inSync, H4: null }, now), ["H4"])
+  // Mid-hour the newest closed H1 is the previous hour: still in sync.
+  assert.deepEqual(laggingPeriodsToCatchUp(inSync, ts("2026-12-30T11:59:00Z")), [])
+})

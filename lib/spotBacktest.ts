@@ -26,7 +26,9 @@ import { createHash, randomUUID } from "node:crypto"
 import { accountError } from "./backtest"
 import { readCtraderSpotCandles } from "./ctraderSpot"
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
-import { STRATEGIES, strategyById } from "./strategies"
+import { EXIT_MODES, STRATEGIES, strategyById, type ExitMode } from "./strategies"
+
+export type { ExitMode }
 import type { BacktestTrade, CandleRow, StrategyBacktestRow } from "./types"
 
 export type SpotBacktestInterval = "1h" | "4h"
@@ -64,6 +66,8 @@ export interface SpotBacktestSuccess {
   source: "spot"
   provider: "ctrader"
   interval: SpotBacktestInterval
+  /** Exit mode actually computed ("fixed" legacy +2R, or "scale_out" legs). */
+  exitMode: ExitMode
   environment: string | null
   candleCount: number
   firstCandle: string
@@ -89,6 +93,9 @@ export type SpotBacktestOutcome =
   | { status: number; body: { ok: false; error: string } }
 
 export interface SpotBacktestOptions {
+  /** "fixed" (legacy single +2R target, default) or "scale_out"
+   *  (50% @ +1R, 25% @ +2R, 25% runner @ +3R with tightening stop). */
+  exitMode?: ExitMode
   /** Inclusive window start (ms). Null/undefined = earliest available. */
   fromMs?: number | null
   /** Exclusive window end (ms). Null/undefined = latest available. */
@@ -123,13 +130,18 @@ export function spotBacktestContentHash(
   toMs: number | null | undefined,
   candles: CandleRow[],
   strategyId: string,
+  exitMode: ExitMode = "fixed",
 ): string {
   const hash = createHash("sha256")
-  hash.update(JSON.stringify([
+  // Fixed-mode hashes stay byte-identical to the legacy scheme so already
+  // saved runs keep deduping; scale-out runs carry an explicit mode marker.
+  const identity: unknown[] = [
     "XAU/USD", "spot", interval, fromMs ?? null, toMs ?? null,
     strategyId,
     candles.map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume ?? null]),
-  ]))
+  ]
+  if (exitMode !== "fixed") identity.push(exitMode)
+  hash.update(JSON.stringify(identity))
   return hash.digest("hex")
 }
 
@@ -167,6 +179,7 @@ async function saveSpotBacktestRun(
   saveClient: any,
   ctx: {
     interval: SpotBacktestInterval
+    exitMode: ExitMode
     candles: CandleRow[]
     quality: { invalid: number; duplicates: number; excludedFuture: number; excludedIncomplete: number; validatedAt?: string } | null
     payloadRows: SpotBacktestAccountRow[]
@@ -249,7 +262,7 @@ async function saveSpotBacktestRun(
   // lookup keys off the first account's hash; identical re-runs resolve to
   // the run that is already stored.
   const rowHashes = rows.map((row) =>
-    spotBacktestContentHash(interval, ctx.fromMs, ctx.toMs, candles, String(row.strategy_id)),
+    spotBacktestContentHash(interval, ctx.fromMs, ctx.toMs, candles, String(row.strategy_id), ctx.exitMode),
   )
   const hash = rowHashes[0]
   const hasHash = await saveClientHasHashColumn(saveClient)
@@ -319,6 +332,10 @@ export async function runSpotBacktest(
   interval: SpotBacktestInterval,
   options: SpotBacktestOptions = {},
 ): Promise<SpotBacktestOutcome> {
+  const exitMode: ExitMode = options.exitMode ?? "fixed"
+  if (!(EXIT_MODES as readonly string[]).includes(exitMode)) {
+    return fail(400, `exit_mode must be fixed or scale_out`)
+  }
   const fromMs = options.fromMs ?? null
   const toMs = options.toMs ?? null
   const ranged = fromMs != null || toMs != null
@@ -358,6 +375,7 @@ export async function runSpotBacktest(
         interval,
         period: "1mo",
         backtest: true,
+        exit_mode: exitMode,
         candle_limit: candles.length,
         swing_length: 5,
         candles: candles.map((c) => ({
@@ -415,6 +433,7 @@ export async function runSpotBacktest(
     source: "spot",
     provider: "ctrader",
     interval,
+    exitMode,
     environment: read.environment,
     candleCount: candles.length,
     firstCandle: candles[0].time,
@@ -430,6 +449,7 @@ export async function runSpotBacktest(
   if (options.saveClient) {
     const outcome = await saveSpotBacktestRun(options.saveClient, {
       interval,
+      exitMode,
       candles,
       quality: read.quality,
       payloadRows: payload.backtests as SpotBacktestAccountRow[],

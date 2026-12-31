@@ -242,6 +242,10 @@ export interface Scene {
   seed: number
   /** Extra fills/events to mark during the run (index + label). */
   events: Array<{ index: number; label: string }>
+  /** Scale-out level slices (stop path + TP1/TP2/TP3), indices resolved by the modal. */
+  levelSegments: Array<{ kind: "stop" | "tp1" | "tp2" | "tp3"; price: number; fromIndex: number; toIndex: number }>
+  /** Scale-out leg-fill markers (index + fill price + label). */
+  legMarkers: Array<{ index: number; price: number; label: string }>
   /** Hindsight exit for a closed losing trade, bounded by the resolved exit. */
   bestExit: BestExit | null
   bestExitNeverInProfit: boolean
@@ -273,6 +277,8 @@ export function buildScene(input: {
   markPrice?: number | null
   callout: string
   update?: string | null
+  levelSegments?: Scene["levelSegments"]
+  legMarkers?: Scene["legMarkers"]
 }): Scene {
   const bars: SceneBar[] = input.bars.map((bar) => ({ ...bar, up: bar.c >= bar.o }))
   const exit = resolveExit({
@@ -372,6 +378,8 @@ export function buildScene(input: {
     update: input.update ?? null,
     seed: seedOf(`${input.accountLabel}:${input.entryTimeMs ?? 0}:${input.entryPrice}`),
     events: [],
+    levelSegments: input.levelSegments ?? [],
+    legMarkers: input.legMarkers ?? [],
     bestExit: bestExitAnalysis.bestExit,
     bestExitNeverInProfit: bestExitAnalysis.neverInProfit,
     bestExitResolution: bestExitAnalysis.resolution,

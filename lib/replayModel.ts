@@ -578,6 +578,81 @@ export function intervalMsOf(interval: string): number {
   return REPLAY_INTERVAL_MS[interval] ?? REPLAY_INTERVAL_MS["1h"]
 }
 
+/** One partial fill of a scale-out trade, as handed to the replay modal. */
+export interface ReplayLeg {
+  leg: number
+  fraction: number
+  quantity: number
+  targetPrice: number | null
+  exitTime: string | null
+  exitPrice: number
+  exitReason: string
+  pnl: number
+  pnlR: number
+}
+
+/** One stop tightening after a scale-out leg fill. */
+export interface ReplayStopAdjustment {
+  time: string | null
+  fromPrice: number
+  toPrice: number
+  reason: string
+}
+
+/** One horizontal level slice (TP1/TP2/TP3 or a stop segment) for the replay chart. */
+export interface ReplayLevelSegment {
+  kind: "stop" | "tp1" | "tp2" | "tp3"
+  price: number
+  fromTime: string | null
+  toTime: string | null
+}
+
+/** One leg-fill marker for the replay chart. */
+export interface ReplayLegMarker {
+  time: string | null
+  price: number
+  label: string
+}
+
+/**
+ * Pure decoration builder for scale-out replays: TP1/TP2/TP3 slices from
+ * entry to each leg's fill, the stop path as entry → −0.5R → break-even
+ * segments, and a marker per filled leg. Times are resolved to bar indices
+ * by the modal (bar coverage differs per resolution).
+ */
+export function scaleOutReplayDecor(trade: ReplayTrade): { segments: ReplayLevelSegment[]; markers: ReplayLegMarker[] } {
+  const segments: ReplayLevelSegment[] = []
+  const markers: ReplayLegMarker[] = []
+  if (trade.exitMode !== "scale_out") return { segments, markers }
+  const legs = trade.legs ?? []
+  const legAt = (n: number) => legs.find((leg) => leg.leg === n)
+  const tpDefs = [
+    { kind: "tp1" as const, price: trade.leg1TargetPrice, leg: 1 },
+    { kind: "tp2" as const, price: trade.leg2TargetPrice, leg: 2 },
+    { kind: "tp3" as const, price: trade.leg3TargetPrice ?? trade.targetPrice, leg: 3 },
+  ]
+  for (const def of tpDefs) {
+    if (def.price == null) continue
+    segments.push({ kind: def.kind, price: def.price, fromTime: trade.entryTime, toTime: legAt(def.leg)?.exitTime ?? trade.exitTime })
+  }
+  let stopPrice = trade.initialStopPrice ?? trade.stopPrice
+  let stopFrom = trade.entryTime
+  for (const adj of trade.stopAdjustments ?? []) {
+    if (stopPrice != null) segments.push({ kind: "stop", price: stopPrice, fromTime: stopFrom, toTime: adj.time })
+    stopPrice = adj.toPrice
+    stopFrom = adj.time
+  }
+  if (stopPrice != null) segments.push({ kind: "stop", price: stopPrice, fromTime: stopFrom, toTime: trade.exitTime })
+  for (const leg of legs) {
+    markers.push({
+      time: leg.exitTime,
+      price: leg.exitPrice,
+      label: `L${leg.leg} ${Math.round(leg.fraction * 100)}% ${leg.pnlR >= 0 ? "+" : "−"}${Math.abs(leg.pnlR).toFixed(2)}R`,
+    })
+  }
+  return { segments, markers }
+}
+
 /** One trade handed to the replay modal. Built by StrategyLab from a journal row. */
 export interface ReplayTrade {
   accountLabel: string
@@ -610,6 +685,15 @@ export interface ReplayTrade {
   bestR?: number | null
   bestExitAfterEntryMs?: number | null
   bestExitNeverInProfit?: boolean | null
+  /** Scale-out decoration: exit mode + leg targets + fills + stop path. */
+  exitMode?: "fixed" | "scale_out" | null
+  initialStopPrice?: number | null
+  currentStopPrice?: number | null
+  leg1TargetPrice?: number | null
+  leg2TargetPrice?: number | null
+  leg3TargetPrice?: number | null
+  legs?: ReplayLeg[]
+  stopAdjustments?: ReplayStopAdjustment[]
 }
 
 export interface ReplayPayload {
