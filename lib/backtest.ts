@@ -21,6 +21,7 @@ import {
   STARTING_EQUITY,
   STOP_ATRS,
   TARGET_R,
+  profileExitMode,
   strategyById,
   type ExitMode,
 } from "./strategies"
@@ -283,7 +284,7 @@ function tradeError(trade: BacktestTrade, row: StrategyBacktestRow, candles: Can
   return null
 }
 
-export function accountError(row: StrategyBacktestRow, candles: CandleRow[], interval: string, expectedExitMode?: ExitMode): string | null {
+export function accountError(row: StrategyBacktestRow, candles: CandleRow[], interval: string, expectedExitMode?: ExitMode | "auto"): string | null {
   if (!row || typeof row !== "object" || !Array.isArray(candles) || candles.length === 0) {
     return "account or candle window is missing"
   }
@@ -310,6 +311,11 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   if (expectedExitMode === "scale_out" && assumptionsExitMode !== "scale_out") {
     return "account assumptions do not confirm the requested scale-out exit mode"
   }
+  if (expectedExitMode === "auto" && assumptionsExitMode !== "auto") {
+    return "account assumptions do not confirm the requested per-strategy (auto) exit mode"
+  }
+  const rowExpectedExitMode: ExitMode | undefined =
+    expectedExitMode === "auto" ? profileExitMode(row.strategy_id) : expectedExitMode
   if (expectedExitMode === "fixed" && assumptionsExitMode != null && assumptionsExitMode !== "fixed") {
     return "account assumptions exit mode does not match the requested exit mode"
   }
@@ -358,7 +364,7 @@ export function accountError(row: StrategyBacktestRow, candles: CandleRow[], int
   for (const trade of row.trades) {
     if (!trade || setupKeys.has(trade.setup_key)) return "duplicate or missing trade setup identity"
     setupKeys.add(trade.setup_key)
-    const error = tradeError(trade, row, candles, interval, expectedExitMode)
+    const error = tradeError(trade, row, candles, interval, rowExpectedExitMode)
     if (error) return error
   }
   const roundingTolerance = (count: number) => 0.02 + Math.max(1, count) * 0.011

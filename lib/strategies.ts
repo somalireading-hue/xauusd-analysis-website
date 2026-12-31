@@ -20,18 +20,48 @@ export const SCALE_OUT_LEG_TARGETS_R = [1, 2, 3] as const
 export const SCALE_OUT_POST_LEG1_STOP_R = 0.5
 export const SCALE_OUT_RUNNER_TARGET_R = 3
 
+/** Run-level exit-mode request: "auto" applies each strategy's profile
+ *  (STRATEGY_EXIT_PROFILES); "fixed"/"scale_out" force one mode for all.
+ *  Per-trade/per-position modes remain ExitMode ("fixed" | "scale_out"). */
+export const RUN_EXIT_MODES = ["auto", "fixed", "scale_out"] as const
+export type RunExitMode = (typeof RUN_EXIT_MODES)[number]
+
+/** Default exit profile per strategy for "auto" runs: baseline and
+ *  high-frequency accounts bank scale-out legs; high-confluence trend/filter
+ *  accounts ride the fixed target so winners are not clipped at +1R. */
+export const STRATEGY_EXIT_PROFILES: Record<string, ExitMode> = {
+  "direction-baseline": "scale_out",
+  "two-of-three": "scale_out",
+  "full-confluence": "fixed",
+  "full-momentum": "fixed",
+  "two-momentum": "scale_out",
+  "full-ema": "fixed",
+  "full-rsi": "fixed",
+  "two-ema-rsi": "scale_out",
+  "strict-all": "fixed",
+}
+
+export function profileExitMode(strategyId: string | null | undefined): ExitMode {
+  return (strategyId && STRATEGY_EXIT_PROFILES[strategyId]) || "fixed"
+}
+
+/** Concrete per-strategy exit mode for a run-level request. */
+export function resolveRunExitMode(strategyId: string | null | undefined, runMode: RunExitMode): ExitMode {
+  return runMode === "auto" ? profileExitMode(strategyId) : runMode
+}
+
 /**
  * Timeframe-specific confluence freshness bound in closed bars (mirror of
- * Python `signal_fresh_bars`): 1H = 8 bars (8h), 4H = 2 bars (8h), any other
+ * Python `signal_fresh_bars`): 1H = 8 bars (8h), 4H = 3 bars (12h), any other
  * timeframe = 2. An older lit light is display context, never a new trade.
  */
-const FRESH_BARS_BY_INTERVAL: Record<string, number> = { "1h": 8, "60m": 8, "4h": 2, "240m": 2 }
+const FRESH_BARS_BY_INTERVAL: Record<string, number> = { "1h": 8, "60m": 8, "4h": 3, "240m": 3 }
 export function signalFreshBars(interval: string | null | undefined): number {
   if (interval == null) return 2
   return FRESH_BARS_BY_INTERVAL[String(interval).trim().toLowerCase()] ?? 2
 }
 
-/** Clock span a freshness bound covers, e.g. "8 bars (8h)" for 1H, "2 bars (8h)" for 4H. */
+/** Clock span a freshness bound covers, e.g. "8 bars (8h)" for 1H, "3 bars (12h)" for 4H. */
 export function freshnessLabel(interval: string | null | undefined): string {
   const bars = signalFreshBars(interval)
   const seconds = (INTERVAL_SECONDS[String(interval ?? "").trim().toLowerCase() as keyof typeof INTERVAL_SECONDS] ?? 3600) * bars

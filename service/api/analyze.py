@@ -76,8 +76,8 @@ def _request_params(body):
     if source == "cache" and symbol == "XAU/USD" and provider != "ctrader":
         raise ValueError("spot cache analysis requires provider ctrader")
     exit_mode = body.get("exit_mode", "fixed")
-    if exit_mode not in ("fixed", "scale_out"):
-        raise ValueError("exit_mode must be fixed or scale_out")
+    if exit_mode not in ("fixed", "scale_out", "auto"):
+        raise ValueError("exit_mode must be fixed, scale_out, or auto")
     return {
         "provider": provider,
         "symbol": symbol,

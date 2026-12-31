@@ -16,6 +16,7 @@ import pandas as pd
 from lib.feeds import INTERVAL_SECONDS, select_closed_candles
 from lib.strategy_rules import (
     ASSERTIONS,
+    EXIT_PROFILES,
     MIN_RANK_TRADES,
     RISK_PCT,
     SLIPPAGE_PCT,
@@ -23,10 +24,11 @@ from lib.strategy_rules import (
     STOP_ATRS,
     STRATEGIES,
     TARGET_R,
+    resolve_exit_mode,
     signal_fresh_bars,
 )
 
-EXIT_MODES = ("fixed", "scale_out")
+EXIT_MODES = ("fixed", "scale_out", "auto")
 # Scale-out ("proven runner") legs: fraction of the original quantity out at
 # each target. After leg 1 the stop tightens to -0.5R; after leg 2 it moves
 # to break-even (entry plus the slippage buffer). Leg 3 is the runner.
@@ -159,6 +161,7 @@ def _activate(state: dict[str, Any], setup: dict[str, Any], df: pd.DataFrame, ba
                 "leg1_target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[0],
                 "leg2_target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[1],
                 "leg3_target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[2],
+                "target_r": SCALE_OUT_LEG_TARGETS_R[2],
                 "target_price": entry + direction * stop_distance * SCALE_OUT_LEG_TARGETS_R[2],
                 "legs": [],
                 "stop_adjustments": [],
@@ -674,6 +677,13 @@ def _exit_mode_assumptions(exit_mode: str) -> dict[str, Any]:
             "ambiguous_bar": "stop first; gap-through fills at the slipped open",
             "open_pnl_basis": "unrealized fields cover the remaining quantity only; realized_pnl is banked per leg",
         }
+    if exit_mode == "auto":
+        return {
+            "exit_mode": "auto",
+            "exit_profiles": dict(EXIT_PROFILES),
+            "scale_out_legs": "per-strategy profiles: scale_out accounts bank 50% at +1R (stop to -0.5R), 25% at +2R (stop to break-even incl. slippage buffer), 25% runner at +3R; fixed accounts ride the single +2R target",
+            "ambiguous_bar": "stop first; gap-through fills at the slipped open",
+        }
     return {"exit_mode": "fixed", "scale_out_legs": "none (single +2R target)"}
 
 
@@ -806,7 +816,7 @@ def run_backtest(
         frame = frame.reset_index(drop=True).copy()
     n = len(frame)
     run_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    states = {spec["id"]: _new_state(spec, exit_mode) for spec in STRATEGIES}
+    states = {spec["id"]: _new_state(spec, resolve_exit_mode(spec["id"], exit_mode)) for spec in STRATEGIES}
     run_assumptions = {
         **ASSERTIONS,
         "signal_freshness_bars": signal_fresh_bars(interval),

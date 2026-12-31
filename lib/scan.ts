@@ -6,7 +6,7 @@ import { hasCompatibleCandleIdentity, validateCachedCandles } from "./candle-qua
 import { readSpotCandles } from "./candle-store"
 import { CTRADER_SPOT_PROVIDER, CTRADER_SPOT_SOURCE, readCtraderSpotCandles } from "./ctraderSpot"
 import { ensureSpotCandlesFresh, type SpotFreshnessVerdict } from "./spotFreshness"
-import { candleSeconds, SCALE_OUT_RUNNER_TARGET_R, STOP_ATRS, STRATEGIES, TARGET_R, type ExitMode } from "./strategies"
+import { candleSeconds, resolveRunExitMode, SCALE_OUT_RUNNER_TARGET_R, STOP_ATRS, STRATEGIES, TARGET_R, type RunExitMode } from "./strategies"
 import { MARKET_SOURCE, MARKET_SYMBOL } from "./market"
 import { resolveServiceIdentity, validateServiceTimestamps } from "./scanValidation"
 import { getPythonServiceHeaders, getPythonServiceUrl } from "./service"
@@ -349,7 +349,7 @@ async function confirmScanSave(supabase: any, runId: string, interval: string): 
 export function validateStrategySetups(
   setups: unknown,
   candles: Array<Pick<CandleRow, "time" | "close">>,
-  exitMode: ExitMode = "fixed",
+  exitMode: RunExitMode = "fixed",
 ): asserts setups is StrategySetup[] {
   const latestSeconds = candleSeconds(candles[candles.length - 1]?.time)
   const expectedIds = new Set(STRATEGIES.map((strategy) => strategy.id))
@@ -365,10 +365,11 @@ export function validateStrategySetups(
   for (const setup of setups) {
     const spec = STRATEGIES.find((strategy) => strategy.id === setup?.strategy_id)
     const setupMode = setup.exit_mode ?? "fixed"
+    const expectedMode = resolveRunExitMode(setup?.strategy_id, exitMode)
     if (!spec || setup.strategy_name !== spec.name || setup.account !== spec.account ||
         typeof setup.valid !== "boolean" || setup.rules?.id !== spec.id ||
-        setup.stop_atrs !== STOP_ATRS || setupMode !== exitMode ||
-        setup.target_r !== (exitMode === "scale_out" ? SCALE_OUT_RUNNER_TARGET_R : TARGET_R)) {
+        setup.stop_atrs !== STOP_ATRS || setupMode !== expectedMode ||
+        setup.target_r !== (expectedMode === "scale_out" ? SCALE_OUT_RUNNER_TARGET_R : TARGET_R)) {
       throw new Error(`Strategy setup identity/assumptions are malformed for ${setup?.strategy_id ?? "unknown account"}`)
     }
     if (!setup.valid) continue
@@ -643,7 +644,7 @@ export async function runSpotInterval(
   force = false,
   adminKey?: string,
   freshness?: SpotFreshnessVerdict | null,
-  exitMode: ExitMode = "fixed",
+  exitMode: RunExitMode = "fixed",
 ): Promise<RunResult> {
   const started = Date.now()
   const runId = randomUUID()
@@ -895,10 +896,10 @@ export async function runSpotInterval(
 }
 
 export interface RunOptions {
-  /** Exit mode stamped on every setup this run produces: "fixed" (default,
-   *  legacy +2R paper journal) or "scale_out" (50% @ +1R, 25% @ +2R, runner
-   *  @ +3R). Spot scans only; futures scans always run fixed. */
-  exitMode?: ExitMode
+  /** Exit mode requested for this run: "fixed" (default, legacy +2R),
+   *  "scale_out" (50% @ +1R, 25% @ +2R, runner @ +3R for all), or "auto"
+   *  (per-strategy profiles). Spot scans only; futures always run fixed. */
+  exitMode?: RunExitMode
   /** Explicit user-triggered refresh; still honors a 20-second cooldown. */
   force?: boolean
   /** Optional dedicated admin credential forwarded only to the server-side service call. */

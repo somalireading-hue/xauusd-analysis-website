@@ -64,10 +64,10 @@ export async function POST(req: Request) {
   const interval: SpotBacktestInterval = rawInterval === "4h" ? "4h" : "1h"
 
   const rawExitMode = (body as { exit_mode?: unknown } | null)?.exit_mode
-  if (rawExitMode != null && rawExitMode !== "fixed" && rawExitMode !== "scale_out") {
-    return json({ ok: false, error: "exit_mode must be fixed or scale_out" }, 400)
+  if (rawExitMode != null && rawExitMode !== "fixed" && rawExitMode !== "scale_out" && rawExitMode !== "auto") {
+    return json({ ok: false, error: "exit_mode must be fixed, scale_out, or auto" }, 400)
   }
-  const exitMode = rawExitMode === "scale_out" ? "scale_out" : "fixed"
+  const exitMode = rawExitMode === "scale_out" ? "scale_out" : rawExitMode === "auto" ? "auto" : "fixed"
 
   const fromMs = parseRangeMs((body as { from?: unknown } | null)?.from)
   const toMs = parseRangeMs((body as { to?: unknown } | null)?.to)

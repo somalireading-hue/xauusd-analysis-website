@@ -28,16 +28,16 @@ const approx = (actual: number, expected: number, tol = 0.02) =>
 
 /* ---------------- timeframe-specific freshness ---------------- */
 
-test("signalFreshBars: 1H = 8 bars, 4H = 2 bars, default 2", () => {
+test("signalFreshBars: 1H = 8 bars, 4H = 3 bars, default 2", () => {
   assert.equal(signalFreshBars("1h"), 8)
   assert.equal(signalFreshBars("60m"), 8)
-  assert.equal(signalFreshBars("4h"), 2)
-  assert.equal(signalFreshBars("240m"), 2)
+  assert.equal(signalFreshBars("4h"), 3)
+  assert.equal(signalFreshBars("240m"), 3)
   assert.equal(signalFreshBars("1d"), 2)
   assert.equal(signalFreshBars(null), 2)
   assert.equal(signalFreshBars(undefined), 2)
   assert.equal(freshnessLabel("1h"), "8 bars (8h)")
-  assert.equal(freshnessLabel("4h"), "2 bars (8h)")
+  assert.equal(freshnessLabel("4h"), "3 bars (12h)")
 })
 
 /* ---------------- backtest content hash separation ---------------- */
@@ -61,6 +61,9 @@ test("spotBacktestContentHash: fixed keeps legacy identity, scale_out is distinc
     scaled,
     spotBacktestContentHash("1h", null, null, hashCandles, "full-confluence", "scale_out"),
   )
+  const auto = spotBacktestContentHash("1h", null, null, hashCandles, "full-momentum", "auto")
+  assert.notEqual(auto, legacy)
+  assert.notEqual(auto, scaled)
 })
 
 /* ---------------- paper mirror: activation + scale-out bars ---------------- */
@@ -354,6 +357,32 @@ test("accountError enforces the requested exit mode (stale-engine guard)", () =>
   assert.match(accountError(staleRow, candles, "1h", "scale_out") ?? "", /exit mode does not match/)
   // Legacy fixed saves stay valid when no mode is enforced.
   assert.equal(accountError(row, candles, "1h"), null)
+})
+
+test("accountError auto mode enforces per-strategy profiles", () => {
+  const { row, candles, trade } = scaleOutSavedRow()
+  // direction-baseline profiles to scale_out: accepts with auto assumptions.
+  const soRow = structuredClone(row) as StrategyBacktestRow
+  soRow.assumptions.exit_mode = "auto"
+  assert.equal(accountError(soRow, candles, "1h", "auto"), null)
+  // Same scale-out trade under a fixed-profile strategy (full-momentum)
+  // must reject in auto mode.
+  const spec = STRATEGIES.find((item) => item.id === "full-momentum")!
+  const wrongProfileTrade = structuredClone(trade) as BacktestTrade
+  wrongProfileTrade.strategy_id = spec.id
+  wrongProfileTrade.strategy_name = spec.name
+  const wrongProfileRow = {
+    ...soRow,
+    strategy_id: spec.id,
+    strategy_name: spec.name,
+    account: spec.account,
+    rules: spec,
+    trades: [wrongProfileTrade],
+  } as unknown as StrategyBacktestRow
+  assert.match(accountError(wrongProfileRow, candles, "1h", "auto") ?? "", /exit mode does not match/)
+  // Auto run whose assumptions do not confirm "auto" (e.g. a global-mode
+  // payload) must fail closed.
+  assert.match(accountError(row, candles, "1h", "auto") ?? "", /assumptions/)
 })
 
 /* ---------------- replay decoration ---------------- */

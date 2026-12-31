@@ -16,6 +16,7 @@ import type { SpotBacktestSuccess } from "@/lib/spotBacktest"
 import {
   freshnessLabel,
   MIN_RANK_TRADES,
+  resolveRunExitMode,
   RISK_PCT,
   signalFreshBars,
   SLIPPAGE_PCT,
@@ -23,7 +24,7 @@ import {
   STOP_ATRS,
   STRATEGIES,
   TARGET_R,
-  type ExitMode,
+  type RunExitMode,
 } from "@/lib/strategies"
 import { paperRowR, unrealizedPaperPnl } from "@/lib/paper"
 import { AdminKeyCancelledError, fetchWithStrategyAdmin } from "@/lib/admin-client"
@@ -593,7 +594,7 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
   }, [coolUntil])
   const coolSecs = coolUntil ? Math.max(0, Math.ceil((coolUntil - nowTick) / 1000)) : 0
   const [tab, setTab] = useState<"backtest" | "forward">("backtest")
-  const [exitMode, setExitMode] = useState<ExitMode>("fixed")
+  const [exitMode, setExitMode] = useState<RunExitMode>("auto")
   const [selectedId, setSelectedId] = useState(STRATEGIES[0].id)
   const [showAllClosed, setShowAllClosed] = useState(false)
   const [showAllBt, setShowAllBt] = useState(false)
@@ -970,8 +971,18 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
               onChange={(e) => setToDate(e.target.value)}
             />
           </label>
-          <div className="lab-exitmode" role="radiogroup" aria-label="Exit mode">
-            <span>Exit mode</span>
+          <div className="lab-exitmode" role="radiogroup" aria-label="Execution mode">
+            <span>Execution mode</span>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={exitMode === "auto"}
+              className={exitMode === "auto" ? "active" : ""}
+              onClick={() => { setExitMode("auto"); setSpotResult(null) }}
+              title="Per-strategy optimal profiles: baseline/high-frequency accounts scale out; high-confluence accounts ride the fixed target"
+            >
+              Auto · Per-Strategy Optimal
+            </button>
             <button
               type="button"
               role="radio"
@@ -1027,9 +1038,12 @@ export default function StrategyLab({ lab, configured, preview = false }: Props)
                     const summary = row?.summary
                     const total = (summary?.net_pnl ?? 0) + (summary?.open_unrealized_pnl ?? 0)
                     const enough = (summary?.closed_trades ?? 0) >= MIN_RANK_TRADES
+                    const shownExitModeRaw = spotResult?.exitMode ?? (row?.assumptions as { exit_mode?: string } | undefined)?.exit_mode
+                    const shownExitMode: RunExitMode = shownExitModeRaw === "scale_out" || shownExitModeRaw === "auto" ? shownExitModeRaw : "fixed"
+                    const profileMode = resolveRunExitMode(spec.id, shownExitMode)
                     return (
                       <tr key={spec.id} className={selectedId === spec.id ? "is-selected" : ""}>
-                        <td data-label="Account">A{String(spec.account).padStart(2, "0")} · {spec.name}</td>
+                        <td data-label="Account">A{String(spec.account).padStart(2, "0")} · {spec.name} <span className={`lab-profile-badge mode-${profileMode}`} title={profileMode === "scale_out" ? "Scale-out exits: 50% @ +1R (stop to -0.5R), 25% @ +2R (stop to break-even), 25% runner @ +3R" : "Fixed target: full position to +2R"}>{profileMode === "scale_out" ? "[Scale-Out]" : "[Fixed 2R]"}</span></td>
                         <td data-label="Closed / open">{row ? `${summary?.closed_trades ?? 0} / ${summary?.open_trades ?? 0}` : "—"}</td>
                         <td data-label="Net P&L" className={(summary?.net_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.net_pnl) : "—"}</td>
                         <td data-label="Open P&L" className={(summary?.open_unrealized_pnl ?? 0) >= 0 ? "positive" : "negative"}>{row ? money(summary?.open_unrealized_pnl) : "—"}</td>

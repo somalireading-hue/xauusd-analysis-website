@@ -35,13 +35,13 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 })
   }
   const exitModeParam = new URL(req.url).searchParams.get("exit_mode")
-  if (exitModeParam != null && exitModeParam !== "fixed" && exitModeParam !== "scale_out") {
+  if (exitModeParam != null && exitModeParam !== "fixed" && exitModeParam !== "scale_out" && exitModeParam !== "auto") {
     return NextResponse.json(
-      { ok: false, error: "exit_mode must be fixed or scale_out" },
+      { ok: false, error: "exit_mode must be fixed, scale_out, or auto" },
       { status: 400 }
     )
   }
-  const exitMode = exitModeParam === "scale_out" ? "scale_out" : "fixed"
+  const exitMode = exitModeParam === "scale_out" ? "scale_out" : exitModeParam === "auto" ? "auto" : "fixed"
   const supabase = getServiceClient()
   if (!supabase) {
     return NextResponse.json(
