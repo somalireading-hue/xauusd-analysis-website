@@ -49,16 +49,16 @@ function hintFor(code: string): string {
     return `Missing Vercel environment variable(s): ${code.replace("EXEC_CONFIG_MISSING:", "")}. Add them (Preview environment) and redeploy — values stay in Vercel, never in code.`
   }
   if (code === "EXEC_DEMO_ACCOUNT_NOT_FOUND") {
-    return "No demo/sandbox account exists behind the configured token. Sandbox-app tokens must be paired with CTRADER_EXEC_HOST=sandbox; production-app tokens with a demo account."
+    return "No demo account exists behind the configured token. Sandbox/Playground trading tokens connect via the demo endpoint to the demo account selected when the token was generated — re-check that selection and the token pair in Vercel."
   }
   if (code === "EXEC_DEMO_ACCOUNT_AMBIGUOUS") {
     return "The token sees several demo/sandbox accounts. Set CTRADER_ACCOUNT_ID to the one you want to test with."
   }
   if (/CLIENT/.test(code)) {
-    return "The broker rejected the Client ID/Secret. Sandbox-app tokens only work with THAT Sandbox app's own Client ID and Client Secret — set CTRADER_CLIENT_ID / CTRADER_CLIENT_SECRET (Preview environment) to the values from the same Sandbox application that issued these tokens, keep CTRADER_EXEC_HOST=sandbox, then redeploy."
+    return "The broker rejected the Client ID/Secret. Tokens only work with the issuing app's own Client ID and Client Secret — set CTRADER_CLIENT_ID / CTRADER_CLIENT_SECRET (Preview environment) to the values from the same application that issued these tokens, then redeploy."
   }
   if (/UNAUTHORIZED|TOKEN/.test(code)) {
-    return "The access token was rejected (expired, wrong app, or wrong host for the token type). Check CTRADER_ACCESS_TOKEN / CTRADER_REFRESH_TOKEN and CTRADER_EXEC_HOST (sandbox for Sandbox-app tokens), and that the Client ID/Secret belong to the same app as the tokens."
+    return "The access token was rejected (expired, wrong app, or issued for a different account selection). Check CTRADER_ACCESS_TOKEN / CTRADER_REFRESH_TOKEN, and that the Client ID/Secret belong to the same app as the tokens."
   }
   if (code === "INSUFFICIENT_MARGIN") {
     return "The account does not have enough margin for 1 lot (100 oz) of XAUUSD. Top up the sandbox/demo balance or test with a smaller size later."

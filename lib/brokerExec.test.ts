@@ -387,8 +387,9 @@ test("resolveExecHost: demo default, sandbox selectable, live/garbage refused", 
   assert.equal(resolveExecHost(undefined), CTRADER_DEMO_WS_HOST)
   assert.equal(resolveExecHost(""), CTRADER_DEMO_WS_HOST)
   assert.equal(resolveExecHost("demo"), CTRADER_DEMO_WS_HOST)
-  assert.equal(resolveExecHost(" sandbox "), CTRADER_SANDBOX_WS_HOST)
-  assert.equal(resolveExecHost(CTRADER_SANDBOX_WS_HOST), CTRADER_SANDBOX_WS_HOST)
+  // No sandbox proxy exists; the keyword resolves to the demo endpoint.
+  assert.equal(resolveExecHost(" sandbox "), CTRADER_DEMO_WS_HOST)
+  assert.equal(resolveExecHost(CTRADER_SANDBOX_WS_HOST), CTRADER_DEMO_WS_HOST)
   assert.throws(() => resolveExecHost("wss://live.ctraderapi.com:5036"), /EXEC_HOST_NOT_ALLOWED/)
   assert.throws(() => resolveExecHost("live"), /EXEC_HOST_NOT_ALLOWED/)
   assert.throws(() => resolveExecHost("https://example.com"), /EXEC_HOST_NOT_ALLOWED/)

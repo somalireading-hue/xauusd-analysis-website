@@ -29,35 +29,42 @@
  *     from ProtoOAGetAccountsByTokenRes entries (isLive), exactly like the
  *     candle transport's account picker.
  *
- * NON-LIVE LOCK: only the demo and sandbox endpoints are legal hosts
- * (selectable via CTRADER_EXEC_HOST=demo|sandbox). The constructor refuses
- * every other host — including live — and the engine additionally asserts
- * the picked account reports isLive === false before anything is sent.
- * Sandbox-app tokens (openapi.ctrader.com "Sandbox" apps) authenticate
- * against the sandbox host; production-app tokens against demo accounts.
+ * NON-LIVE LOCK: the demo endpoint is the only legal execution host.
+ * The constructor refuses every other host — including live — and the
+ * engine additionally asserts the picked account reports isLive === false
+ * before anything is sent. Spotware documents only demo/live proxies (no
+ * sandbox.ctraderapi.com endpoint exists — verified live: the socket is
+ * refused before auth); portal Sandbox/Playground tokens are
+ * demo-environment tokens for the selected demo account, so
+ * CTRADER_EXEC_HOST=sandbox is accepted as an alias for the demo host.
  */
 
 export const CTRADER_DEMO_WS_HOST = "wss://demo.ctraderapi.com:5036"
-export const CTRADER_SANDBOX_WS_HOST = "wss://sandbox.ctraderapi.com:5036"
+/**
+ * @deprecated There is no sandbox proxy endpoint (Spotware lists only
+ * demo/live); Sandbox/Playground tokens connect via the demo host. Kept
+ * as an alias so existing env values ("sandbox") keep resolving.
+ */
+export const CTRADER_SANDBOX_WS_HOST = CTRADER_DEMO_WS_HOST
 
 /** The only legal execution hosts. Live endpoints can never appear here. */
 export const EXEC_WS_HOSTS = {
   demo: CTRADER_DEMO_WS_HOST,
-  sandbox: CTRADER_SANDBOX_WS_HOST,
+  sandbox: CTRADER_DEMO_WS_HOST,
 } as const
 
 export type ExecHostName = keyof typeof EXEC_WS_HOSTS
 
 /**
- * Resolve CTRADER_EXEC_HOST ("demo" | "sandbox", or a full allowlisted URL;
- * unset defaults to demo). Anything else — above all a live endpoint —
+ * Resolve CTRADER_EXEC_HOST ("demo" | "sandbox", or the demo URL; unset
+ * defaults to demo). "sandbox" is an alias for the demo endpoint (see
+ * CTRADER_SANDBOX_WS_HOST). Anything else — above all a live endpoint —
  * throws. Fail-closed by construction.
  */
 export function resolveExecHost(value?: string | null): string {
   const v = (value ?? "").trim().toLowerCase()
-  if (v === "" || v === "demo") return CTRADER_DEMO_WS_HOST
-  if (v === "sandbox") return CTRADER_SANDBOX_WS_HOST
-  if (v === CTRADER_DEMO_WS_HOST || v === CTRADER_SANDBOX_WS_HOST) return v
+  if (v === "" || v === "demo" || v === "sandbox") return CTRADER_DEMO_WS_HOST
+  if (v === CTRADER_DEMO_WS_HOST) return v
   throw new CTraderExecError("EXEC_HOST_NOT_ALLOWED", 0)
 }
 
@@ -395,7 +402,7 @@ export class CTraderExecSession {
   private heartbeat: ReturnType<typeof setInterval> | null = null
 
   constructor(opts: CTraderExecSessionOptions, factory: SocketFactory = defaultSocketFactory) {
-    if (opts.host !== CTRADER_DEMO_WS_HOST && opts.host !== CTRADER_SANDBOX_WS_HOST) {
+    if (opts.host !== CTRADER_DEMO_WS_HOST) {
       // Defense in depth: this client must never be pointed at a live host.
       throw new CTraderExecError("EXEC_HOST_NOT_ALLOWED", 0)
     }

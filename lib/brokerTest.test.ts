@@ -186,7 +186,8 @@ test("readBrokerTestConfig: test orders disabled unless explicitly 1", () => {
   assert.equal(readBrokerTestConfig({ CTRADER_TEST_ORDER_ENABLED: "0" }).testOrdersEnabled, false)
   assert.equal(readBrokerTestConfig({ CTRADER_TEST_ORDER_ENABLED: "1" }).testOrdersEnabled, true)
   assert.equal(readBrokerTestConfig({}).hostName, "demo")
-  assert.equal(readBrokerTestConfig({ CTRADER_EXEC_HOST: "sandbox" }).hostName, "sandbox")
+  // "sandbox" is an alias: there is no sandbox proxy, tokens use demo.
+  assert.equal(readBrokerTestConfig({ CTRADER_EXEC_HOST: "sandbox" }).hostName, "demo")
   assert.throws(() => readBrokerTestConfig({ CTRADER_EXEC_HOST: "wss://live.ctraderapi.com:5036" }))
 })
 
@@ -237,7 +238,7 @@ test("probe: connects, proves non-live, discovers XAUUSD and lists open position
   )
   const result = await runBrokerTestProbe(deps)
   assert.equal(result.action, "probe")
-  assert.equal(result.hostName, "sandbox")
+  assert.equal(result.hostName, "demo")
   assert.equal(result.accountIdMasked, "••••7001")
   assert.equal(result.permissionScope, "SCOPE_TRADE")
   assert.equal(result.symbol.symbolId, 41)

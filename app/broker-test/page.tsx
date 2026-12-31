@@ -40,9 +40,8 @@ export default function BrokerTestPage() {
           <strong>Close test position</strong> only ever closes positions this page opened (label <code>xau-test-…</code>) — never paper-mirror or manual cTrader positions.
         </li>
         <li>
-          Sandbox-app tokens must be paired with <code>CTRADER_EXEC_HOST=sandbox</code> <em>and that same Sandbox app&apos;s</em> <code>CTRADER_CLIENT_ID</code> /{" "}
-          <code>CTRADER_CLIENT_SECRET</code> (a production app&apos;s pair will be rejected by the sandbox host). Production-app tokens pair with a demo account instead. Credentials live
-          only in Vercel env vars.
+          Sandbox/Playground trading tokens connect through the <strong>demo</strong> endpoint (<code>demo.ctraderapi.com</code> — Spotware has no separate sandbox proxy){" "}
+          <em>and must be paired with the issuing app&apos;s</em> <code>CTRADER_CLIENT_ID</code> / <code>CTRADER_CLIENT_SECRET</code>. Credentials live only in Vercel env vars.
         </li>
       </ul>
     </main>
