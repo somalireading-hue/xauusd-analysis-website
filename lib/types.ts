@@ -314,6 +314,36 @@ export interface PaperPositionRow extends BestExitFields, WorstExitFields, Scale
   updated_at?: string
 }
 
+/**
+ * One row of `public.broker_executions`: the cTrader demo execution mirror
+ * of a paper position (see lib/brokerExec.ts). Service-role only in the
+ * database (RLS on, no anon policy); broker ids are bigint and may arrive
+ * as numbers via PostgREST.
+ */
+export interface BrokerExecutionRow {
+  id?: number
+  paper_position_id: number
+  mode: "dry_run" | "live"
+  status: "pending" | "open" | "closed" | "error" | "skipped"
+  side: string | null
+  broker_order_id: number | null
+  broker_position_id: number | null
+  symbol_id: number | null
+  /** Initial volume in broker protocol cents (0.01 unit; oz × 100). */
+  volume_cents: number | null
+  closed_volume_cents: number
+  entry_price: number | null
+  stop_loss: number | null
+  take_profit: number | null
+  legs_closed: number
+  last_stop_sent: number | null
+  intended_payload: unknown
+  last_event: unknown
+  error: string | null
+  created_at?: string
+  updated_at?: string
+}
+
 export interface PaperAccountRow {
   symbol: string
   interval: string
